@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
 import type { ArchivePlan, DupeGroup, Journal, Progress, ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
+import { shortenDir, splitPath } from "./pathParts";
+import { explainError } from "./errors";
 
 type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
@@ -25,6 +27,9 @@ export function App() {
   const [query, setQuery] = useState("");
   const [showNoise, setShowNoise] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [mtimes, setMtimes] = useState<Map<string, number>>(new Map()); // path -> modified time, for the dupes tab
+  const [pendingRule, setPendingRule] = useState<KeepRule | "">("");
+  const [ruled, setRuled] = useState<Map<string, string>>(new Map()); // group hash -> copy a RULE chose (not a manual pick)
   const [kept, setKept] = useState<Map<string, string>>(new Map()); // group hash -> copy a rule chose to keep
   const [plan, setPlan] = useState<ArchivePlan | null>(null);
   const [batches, setBatches] = useState<Journal[]>([]);
@@ -37,6 +42,23 @@ export function App() {
     const un = listen<string>("nexus:goto", (e) => { if (e.payload === "rules") setTab("rules"); });
     return () => { un.then((f) => f()); };
   }, []);
+
+  // Modified dates for every duplicate copy, so each row can show them. Metadata only; if it
+  // fails the rows simply show no date.
+  useEffect(() => {
+    if (!report) { setMtimes(new Map()); return; }
+    let live = true;
+    const files = report.duplicates.groups.flatMap((g) => g.paths);
+    invoke<{ path: string; mtime: number | null }[]>("file_times", { files, roots: report.roots })
+      .then((rows) => {
+        if (!live) return;
+        const m = new Map<string, number>();
+        rows.forEach((r) => { if (r.mtime !== null) m.set(r.path, r.mtime); });
+        setMtimes(m);
+      })
+      .catch(() => { if (live) setMtimes(new Map()); });
+    return () => { live = false; };
+  }, [report]);
 
   // Poll the backend while a scan runs (cheap: it only reads a few counters).
   useEffect(() => {
@@ -60,7 +82,7 @@ export function App() {
 
   async function runScan(keepNotice = false) {
     setBusy(true); setScanning(true); setCancelling(false); setProgress(null);
-    setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setPlan(null);
+    setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map()); setPendingRule(""); setPlan(null);
     try {
       setReport(await invoke<ScanReport>("scan", { paths: folders }));
     } catch (e) {
@@ -68,7 +90,7 @@ export function App() {
       if (msg.includes("cancelled")) {
         setNotice("Scan cancelled. Nothing was changed, and the work already done is saved so the next scan is faster.");
       } else {
-        setError(msg);
+        setError(explainError(msg, "scan"));
       }
     } finally {
       setBusy(false); setScanning(false); setCancelling(false); setProgress(null);
@@ -82,48 +104,13 @@ export function App() {
   const keepOnly = (g: DupeGroup, keep: string) =>
     setSelected((s) => { const n = new Set(s); n.delete(keep); g.paths.forEach((p) => { if (p !== keep) n.add(p); }); return n; });
 
-  // Apply one rule to every visible group. The rule names a single winner or leaves the
-  // group alone; nothing is archived until the user confirms the preview.
-  async function applyKeepRule(rule: KeepRule) {
-    if (!report) return;
-    setError(null);
-    try {
-      const groups = visibleGroups;
-      let mtimes = new Map<string, number>();
-      if (rule === "oldest") {
-        const times = await invoke<{ path: string; mtime: number | null }[]>(
-          "file_times", { files: groups.flatMap((g) => g.paths), roots: report.roots });
-        times.forEach((t) => { if (t.mtime !== null) mtimes.set(t.path, t.mtime); });
-      }
-      const { keepers, skipped } = planKeepRule(rule, groups, { mtimes, projects: report.projects });
-      setKept(keepers);
-      setSelected((s) => {
-        const n = new Set(s);
-        for (const g of groups) {
-          const keep = keepers.get(g.hash);
-          if (!keep) continue;
-          n.delete(keep);
-          g.paths.forEach((p) => { if (p !== keep) n.add(p); });
-        }
-        return n;
-      });
-      const label = KEEP_RULES.find((r) => r.id === rule)!.label.toLowerCase();
-      setNotice(
-        `Rule “${label}” chose a copy in ${keepers.size} of ${groups.length} group(s).` +
-        (skipped ? ` ${skipped} group(s) had no clear winner and were left for you to decide.` : "") +
-        " Review the ticks, then use Preview archive.");
-    } catch (e) {
-      setError(`Could not apply that rule. Nothing was changed. ${String(e)}`);
-    }
-  }
-
   async function previewArchive() {
     if (!report) return;
     setError(null);
     try {
       setPlan(await invoke<ArchivePlan>("archive_preview", { files: [...selected], roots: report.roots }));
     } catch (e) {
-      setError(`Could not prepare the preview. Nothing was moved. ${String(e)}`);
+      setError(explainError(e, "preview"));
     }
   }
 
@@ -134,10 +121,14 @@ export function App() {
       const r = await invoke<{ batch_id: string; moved: number; failed: { path: string; reason: string }[] }>(
         "archive_execute", { files: plan.moves.map((m) => m.from), roots: report.roots });
       setNotice(`Moved ${r.moved} file(s) to ~/NEXUS_Archive.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
-      setPlan(null); setSelected(new Set()); setKept(new Map());
+      setPlan(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map());
       await runScan(true);
     } catch (e) {
-      setError(String(e));
+      // Close the preview: its "nothing has moved yet" title is no longer true after a partial
+      // failure, and it would hide the error. The selection stays; a new preview will skip any
+      // file that already moved.
+      setPlan(null);
+      setError(explainError(e, "archive"));
     } finally {
       setBusy(false);
     }
@@ -153,7 +144,7 @@ export function App() {
       setNotice(`Restored ${r.restored} file(s).${r.failed.length ? ` ${r.failed.length} could not be restored (a file already exists there); they remain safe in the archive.` : ""}`);
       await loadHistory();
     } catch (e) {
-      setError(String(e));
+      setError(explainError(e, "undo"));
     }
   }
 
@@ -171,13 +162,17 @@ export function App() {
     [visibleGroups],
   );
 
-  // Safety: at least one copy of every duplicate group must stay. The backend validates
+  // Safety: at least one copy of every duplicate AND similar-name group must stay. The backend validates
   // paths but knows nothing about groups, so this guard lives here. It covers ALL groups,
   // including ones hidden by the filter, because selections survive filtering.
   const lastKeeper = useMemo(() => {
     const locked = new Map<string, string>(); // path -> why it cannot be ticked
-    for (const g of report?.duplicates.groups ?? []) {
-      const unticked = g.paths.filter((p) => !selected.has(p));
+    const lists = [
+      ...(report?.duplicates.groups ?? []).map((g) => g.paths),
+      ...(report?.similar ?? []).map((g) => g.paths), // candidates are riskier still: never allow all of them
+    ];
+    for (const paths of lists) {
+      const unticked = paths.filter((p) => !selected.has(p));
       if (unticked.length === 1) {
         locked.set(unticked[0], "This is the last copy kept. Untick another copy first, or leave this one.");
       }
@@ -196,6 +191,43 @@ export function App() {
     selected.forEach((p) => { if (!shown.has(p)) n++; });
     return n;
   }, [selected, visibleGroups, report, q]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A group the user has ticked by hand is theirs: rules never touch it. Ticks a rule made
+  // itself are re-decidable, so switching rules works without pressing Clear first.
+  const ruleOwned = (g: DupeGroup) => {
+    const k = ruled.get(g.hash);
+    return k !== undefined && g.paths.every((p) => selected.has(p) === (p !== k));
+  };
+  const handEdited = (g: DupeGroup) => g.paths.some((p) => selected.has(p)) && !ruleOwned(g);
+
+  // What the pending rule WOULD do. Nothing is ticked until the user presses Apply.
+  const rulePreview = useMemo(() => {
+    if (!report || !pendingRule) return null;
+    const open = visibleGroups.filter((g) => !handEdited(g));
+    const { keepers, skipped } = planKeepRule(pendingRule, open, { mtimes, projects: report.projects });
+    let copies = 0;
+    open.forEach((g) => { if (keepers.has(g.hash)) copies += g.paths.length - 1; });
+    return { keepers, skipped, copies, protectedGroups: visibleGroups.length - open.length };
+  }, [report, pendingRule, visibleGroups, selected, ruled, mtimes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function applyKeepRule() {
+    if (!rulePreview || !pendingRule) return;
+    const { keepers } = rulePreview;
+    setKept((m) => { const n = new Map(m); keepers.forEach((v, k) => n.set(k, v)); return n; });
+    setRuled((m) => { const n = new Map(m); keepers.forEach((v, k) => n.set(k, v)); return n; });
+    setSelected((s) => {
+      const n = new Set(s);
+      for (const g of visibleGroups) {
+        const keep = keepers.get(g.hash);
+        if (!keep) continue;
+        g.paths.forEach((p) => { if (p === keep) n.delete(p); else n.add(p); });
+      }
+      return n;
+    });
+    const label = KEEP_RULES.find((r) => r.id === pendingRule)!.label.toLowerCase();
+    setNotice(`Applied “${label}”: ${rulePreview.copies} copy(ies) ticked in ${keepers.size} group(s). Review them, then use Preview archive.`);
+    setPendingRule("");
+  }
 
   const pick = (t: Tab) => { setTab(t); if (t === "history") loadHistory(); };
 
@@ -240,11 +272,21 @@ export function App() {
       {(report || tab === "history" || tab === "rules") && (
         <>
           {report && (
-            <section className="stats">
-              <Stat label="Files scanned" value={report.files_scanned.toLocaleString()} />
-              <Stat label="Duplicate groups" value={String(visibleGroups.length)} />
-              <Stat label="Reclaimable" value={human(reclaimable)} />
-              <Stat label="Scan time" value={`${report.walk_ms + report.hash_ms} ms`} />
+            <section className="summary" aria-label="Scan summary">
+              <h2 className="summary-h">
+                {reclaimable > 0
+                  ? <><span className="summary-n">{human(reclaimable)}</span> is taken up by duplicate copies</>
+                  : "No duplicate copies found"}
+              </h2>
+              <p className="summary-p">
+                {reclaimable > 0
+                  ? `${visibleGroups.length} group${visibleGroups.length === 1 ? "" : "s"} of identical files. `
+                  : "No true duplicates in the groups shown. "}
+                Nothing is deleted: files move to <span className="mono">~/NEXUS_Archive</span> and every move can be undone in History.
+              </p>
+              <p className="summary-meta">
+                Scanned {report.files_scanned.toLocaleString()} files in {(report.walk_ms + report.hash_ms).toLocaleString()} ms
+              </p>
             </section>
           )}
 
@@ -272,12 +314,33 @@ export function App() {
                   </label>
                 </div>
                 {visibleGroups.length > 0 && (
-                  <div className="row keeprule">
-                    <label htmlFor="keep-rule" className="muted">Choose which copy to keep in every group:</label>
-                    <select id="keep-rule" value="" onChange={(e) => { if (e.target.value) applyKeepRule(e.target.value as KeepRule); }}>
-                      <option value="">Pick a rule…</option>
-                      {KEEP_RULES.map((r) => <option key={r.id} value={r.id} title={r.hint}>{r.label}</option>)}
-                    </select>
+                  <div className="keeprule">
+                    <div className="row">
+                      <label htmlFor="keep-rule" className="muted">
+                        Choose which copy to keep in the {visibleGroups.length} group{visibleGroups.length === 1 ? "" : "s"} shown:
+                      </label>
+                      <select id="keep-rule" value={pendingRule} onChange={(e) => setPendingRule(e.target.value as KeepRule | "")}>
+                        <option value="">Pick a rule…</option>
+                        {KEEP_RULES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+                      </select>
+                    </div>
+                    {pendingRule && rulePreview && (
+                      <div className="rule-summary" role="status">
+                        <p>
+                          {KEEP_RULES.find((r) => r.id === pendingRule)!.hint}
+                        </p>
+                        <p>
+                          <strong>{rulePreview.copies} copy(ies)</strong> would be ticked in {rulePreview.keepers.size} of {visibleGroups.length} group(s).
+                          {rulePreview.skipped > 0 && ` ${rulePreview.skipped} group(s) have no clear winner and stay for you to decide.`}
+                          {rulePreview.protectedGroups > 0 && ` ${rulePreview.protectedGroups} group(s) already have your ticks and stay as they are.`}
+                          {pendingRule === "oldest" && mtimes.size === 0 && " Modified dates are not available yet, so nothing can be decided."}
+                        </p>
+                        <div className="row">
+                          <button className="primary" onClick={applyKeepRule} disabled={rulePreview.keepers.size === 0}>Apply rule</button>
+                          <button onClick={() => setPendingRule("")}>Cancel</button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {visibleGroups.length === 0 && (
@@ -297,7 +360,7 @@ export function App() {
                     </div>
                     {g.paths.map((p) => (
                       <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)}
-                        lockedReason={lastKeeper.get(p)} keep={kept.get(g.hash) === p}
+                        lockedReason={lastKeeper.get(p)} keep={kept.get(g.hash) === p} mtime={mtimes.get(p)}
                         onKeep={selected.has(p) || kept.get(g.hash) !== p ? () => { keepOnly(g, p); setKept((m) => new Map(m).set(g.hash, p)); } : undefined} />
                     ))}
                   </div>
@@ -327,7 +390,7 @@ export function App() {
                 {report.similar.filter((g) => match(g.paths)).map((g, i) => (
                   <div className="card" key={i}>
                     <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? "versions / copies" : "archive beside folder"}</span></div>
-                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
+                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
                   </div>
                 ))}
               </>
@@ -379,11 +442,14 @@ export function App() {
 
       {selected.size > 0 && !plan && (
         <div className="bar">
-          <span role="status">
-            {selected.size} file(s) selected
-            {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} hidden by the filter</span>}
-          </span>
-          <button onClick={() => { setSelected(new Set()); setKept(new Map()); }}>Clear</button>
+          <div className="bar-text">
+            <span role="status">
+              {selected.size} file(s) selected
+              {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} hidden by the filter</span>}
+            </span>
+            <span className="bar-note">Moves to ~/NEXUS_Archive. Nothing is deleted; undo anytime.</span>
+          </div>
+          <button onClick={() => { setSelected(new Set()); setKept(new Map()); setRuled(new Map()); }}>Clear</button>
           <button className="primary" onClick={previewArchive}>Preview archive…</button>
         </div>
       )}
@@ -439,9 +505,6 @@ function PreviewModal(props: { onClose: () => void; children: React.ReactNode })
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return <div className="stat"><div className="stat-v">{value}</div><div className="stat-l">{label}</div></div>;
-}
 function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; children: React.ReactNode }) {
   return (
     <button className={props.tab === props.id ? "tab active" : "tab"} onClick={() => props.set(props.id)}>
@@ -449,7 +512,11 @@ function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; c
     </button>
   );
 }
-function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string; lockedReason?: string; keep?: boolean; onKeep?: () => void }) {
+const fmtDate = (secs: number) =>
+  new Date(secs * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+
+function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string; lockedReason?: string; keep?: boolean; onKeep?: () => void; mtime?: number }) {
+  const { name, dir } = splitPath(short(props.p));
   return (
     <div className="prow">
       {props.onToggle && (
@@ -462,8 +529,12 @@ function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; n
           aria-label={props.lockedReason ? `${props.p} (kept: ${props.lockedReason})` : `Select ${props.p}`}
         />
       )}
-      <div className="mono path" title={props.p}>{short(props.p)}</div>
+      <div className="pinfo" title={props.p}>
+        <div className="pname">{name}</div>
+        {dir && <div className="pdir mono">{shortenDir(dir)}</div>}
+      </div>
       {props.keep && <span className="tag keep">Keep</span>}
+      {props.mtime !== undefined && <span className="muted pdate" title="Last modified">{fmtDate(props.mtime)}</span>}
       {props.note && <span className="muted">{props.note}</span>}
       {props.onKeep && !props.keep && <button className="link" onClick={props.onKeep}>Keep this one</button>}
       <button className="link" onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
