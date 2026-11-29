@@ -2,6 +2,16 @@ use nexus_core::*;
 use std::fs;
 use std::path::Path;
 
+/// Returns false when the OS refuses to create the link (Windows without privilege).
+fn make_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    return false;
+}
+
 fn w(root: &Path, rel: &str, data: &[u8]) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -102,13 +112,12 @@ fn excluded_dirs_and_symlinks_are_not_followed() {
     w(d.path(), "real/file.txt", b"hello");
     let outside = tempfile::tempdir().unwrap();
     w(outside.path(), "secret_elsewhere.txt", b"outside");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), d.path().join("link")).unwrap();
+    let _ = make_symlink(outside.path(), &d.path().join("link"));
     let r = scan(d.path());
-    let names: Vec<_> = r.files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
-    assert!(names.iter().any(|n| n.ends_with("real/file.txt")));
-    assert!(!names.iter().any(|n| n.contains("node_modules")));
-    assert!(!names.iter().any(|n| n.contains("secret_elsewhere")));
+    let has = |f: &dyn Fn(&Path) -> bool| r.files.iter().any(|e| f(&e.path));
+    assert!(has(&|p| p.ends_with(Path::new("real").join("file.txt"))));
+    assert!(!has(&|p| p.components().any(|c| c.as_os_str() == "node_modules")));
+    assert!(!has(&|p| p.to_string_lossy().contains("secret_elsewhere")));
 }
 
 #[test]
@@ -312,8 +321,8 @@ fn files_outside_chosen_folders_and_symlinks_are_rejected() {
     w(&root, "ok.txt", b"ok");
     let outside = d.path().canonicalize().unwrap().join("elsewhere.txt");
     fs::write(&outside, b"nope").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(root.join("ok.txt"), root.join("link.txt")).unwrap();
+    // Creating symlinks needs a privilege on Windows; if it is refused, skip only that part.
+    let made_symlink = make_symlink(&root.join("ok.txt"), &root.join("link.txt"));
 
     let plan = plan_archive(
         &[outside.clone(), root.join("link.txt"), root.join("ok.txt"), PathBuf::from("relative.txt")],
@@ -321,10 +330,14 @@ fn files_outside_chosen_folders_and_symlinks_are_rejected() {
         &archive,
     );
     assert_eq!(plan.moves.len(), 1);
-    assert_eq!(plan.rejected.len(), 3);
     let reasons: Vec<_> = plan.rejected.iter().map(|r| r.reason.as_str()).collect();
+    assert_eq!(plan.rejected.len(), if made_symlink { 3 } else { 2 });
     assert!(reasons.iter().any(|r| r.contains("outside")));
-    assert!(reasons.iter().any(|r| r.contains("symlink")));
+    if made_symlink {
+        assert!(reasons.iter().any(|r| r.contains("symlink")));
+    } else {
+        eprintln!("note: symlink creation not permitted here; symlink rejection not exercised");
+    }
     assert!(reasons.iter().any(|r| r.contains("absolute")));
 }
 
@@ -480,10 +493,12 @@ fn a_cancelled_scan_never_touches_user_files() {
 
 #[test]
 fn cancel_stops_in_the_middle_of_one_huge_file() {
-    // Two identical 96 MiB files hash on separate threads; cancelling after the first
-    // MiB must abort long before either file is fully read.
+    // The watcher thread polls the progress and cancels after the first MiB. Timer
+    // granularity differs a lot between OSes (Windows sleeps are ~15 ms), so the files are
+    // large enough that even a slow watcher fires long before hashing could finish, and the
+    // watcher spins (yields) instead of sleeping.
     let d = tempfile::tempdir().unwrap();
-    let big = vec![3u8; 96 * 1024 * 1024];
+    let big = vec![3u8; 256 * 1024 * 1024];
     w(d.path(), "a.bin", &big);
     w(d.path(), "b.bin", &big);
     let r = scan(d.path());
@@ -492,15 +507,16 @@ fn cancel_stops_in_the_middle_of_one_huge_file() {
     let ctl = Arc::new(ScanControl::new());
     let c2 = Arc::clone(&ctl);
     let t = std::thread::spawn(move || {
-        for _ in 0..200_000 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             let s = c2.snapshot();
             if s.phase == Phase::HashingFull && s.bytes_done >= 1024 * 1024 {
                 c2.cancel();
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_micros(50));
+            std::thread::yield_now();
         }
-        c2.cancel();
+        c2.cancel(); // safety net so the test cannot hang
     });
     let res = find_duplicates_with(&r.files, &mut HashCache::memory(), 1, &ctl);
     t.join().unwrap();
