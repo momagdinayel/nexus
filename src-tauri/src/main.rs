@@ -3,7 +3,12 @@
 use nexus_core::*;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// The scan currently running (at most one). Shared with the progress/cancel commands.
+#[derive(Default)]
+struct ScanState(Mutex<Option<Arc<ScanControl>>>);
 
 #[derive(Serialize)]
 struct ScanReport {
@@ -26,7 +31,10 @@ fn cache_path() -> PathBuf {
 /// Read-only scan of folders the user picked. Paths are re-validated here:
 /// the UI is not trusted to name arbitrary locations.
 #[tauri::command]
-async fn scan(paths: Vec<String>) -> Result<ScanReport, String> {
+async fn scan(
+    paths: Vec<String>,
+    state: tauri::State<'_, ScanState>,
+) -> Result<ScanReport, String> {
     if paths.is_empty() {
         return Err("Choose at least one folder to scan.".into());
     }
@@ -41,21 +49,39 @@ async fn scan(paths: Vec<String>) -> Result<ScanReport, String> {
         roots.push(c);
     }
 
-    // Heavy work off the UI thread.
-    tauri::async_runtime::spawn_blocking(move || {
+    // One scan at a time: a second click must not start a competing scan.
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is already running.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+
+    let ctl2 = Arc::clone(&ctl);
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<ScanReport, String> {
         let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
 
         let t = Instant::now();
-        let w = walk(&roots, &ScanOptions::default());
+        let w = walk_with(&roots, &ScanOptions::default(), &ctl2).map_err(|_| "cancelled".to_string())?;
         let walk_ms = t.elapsed().as_millis();
 
         let t = Instant::now();
-        let duplicates = find_duplicates(&w.files, &mut cache, 1);
+        let duplicates = match find_duplicates_with(&w.files, &mut cache, 1, &ctl2) {
+            Ok(d) => d,
+            Err(_) => {
+                let _ = cache.flush(); // keep the hashes already computed
+                return Err("cancelled".to_string());
+            }
+        };
         let hash_ms = t.elapsed().as_millis();
-        let duplicate_folders = find_duplicate_folders(&w.files, &duplicates, &roots, 0.8, 3);
 
+        ctl2.set_phase(Phase::Analyzing);
+        let duplicate_folders = find_duplicate_folders(&w.files, &duplicates, &roots, 0.8, 3);
         let _ = cache.flush();
-        ScanReport {
+        ctl2.set_phase(Phase::Done);
+        Ok(ScanReport {
             files_scanned: w.files.len(),
             walk_ms,
             hash_ms,
@@ -65,10 +91,27 @@ async fn scan(paths: Vec<String>) -> Result<ScanReport, String> {
             similar: find_similar(&w.files),
             projects: find_projects(&w.files, &w.git_roots),
             secret_name_warnings: find_secret_names(&w.files),
-        }
+        })
     })
-    .await
-    .map_err(|e| e.to_string())
+    .await;
+
+    // Always free the slot, even if the worker panicked.
+    *state.0.lock().unwrap() = None;
+    result.map_err(|e| e.to_string())?
+}
+
+/// Latest counters of the running scan (cheap; the UI polls this).
+#[tauri::command]
+fn scan_progress(state: tauri::State<'_, ScanState>) -> Option<Progress> {
+    state.0.lock().unwrap().as_ref().map(|c| c.snapshot())
+}
+
+/// Ask the running scan to stop. Safe to call when nothing is running.
+#[tauri::command]
+fn scan_cancel(state: tauri::State<'_, ScanState>) {
+    if let Some(c) = state.0.lock().unwrap().as_ref() {
+        c.cancel();
+    }
 }
 
 /// Where moved files go. One fixed folder, never user- or UI-supplied, so the UI
@@ -145,8 +188,9 @@ async fn pick_folders() -> Vec<String> {
 
 fn main() {
     tauri::Builder::default()
+        .manage(ScanState::default())
         .invoke_handler(tauri::generate_handler![
-            scan, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder
         ])
         .run(tauri::generate_context!())

@@ -1,3 +1,4 @@
+use crate::control::{Cancelled, Phase, ScanControl};
 use jwalk::WalkDirGeneric;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -50,16 +51,33 @@ type State = ((), Option<(u64, i64)>);
 
 /// Walk the given roots in parallel. Symlinks are never followed.
 pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
+    walk_with(roots, opts, &Arc::new(ScanControl::new())).expect("a fresh control is never cancelled")
+}
+
+/// Like `walk`, but reports progress and stops early (with `Err(Cancelled)`)
+/// when `ctl.cancel()` is called from another thread.
+pub fn walk_with(
+    roots: &[PathBuf],
+    opts: &ScanOptions,
+    ctl: &Arc<ScanControl>,
+) -> Result<WalkResult, Cancelled> {
+    ctl.set_phase(Phase::Walking);
     let mut out = WalkResult::default();
     let git_roots: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut pending = 0u64;
 
     for root in roots {
         let excludes = opts.excludes.clone();
         let git = Arc::clone(&git_roots);
+        let stop = Arc::clone(ctl);
         let walker = WalkDirGeneric::<State>::new(root)
             .follow_links(false)
             .skip_hidden(false)
             .process_read_dir(move |_depth, parent, _state, children| {
+                if stop.is_cancelled() {
+                    children.clear(); // do not descend any further
+                    return;
+                }
                 for child in children.iter_mut().flatten() {
                     let ft = child.file_type();
                     let name = child.file_name().to_string_lossy();
@@ -91,8 +109,17 @@ pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
                     size,
                     mtime,
                 });
+                pending += 1;
+                if pending >= 256 {
+                    ctl.add_found(pending);
+                    pending = 0;
+                    ctl.check()?;
+                }
             }
         }
+        ctl.add_found(pending);
+        pending = 0;
+        ctl.check()?;
     }
 
     // Do not `Arc::try_unwrap` here: jwalk's worker threads may still hold a clone of
@@ -100,5 +127,5 @@ pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
     out.git_roots = std::mem::take(&mut *git_roots.lock().unwrap());
     out.git_roots.sort();
     out.git_roots.dedup();
-    out
+    Ok(out)
 }

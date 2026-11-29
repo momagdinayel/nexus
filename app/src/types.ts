@@ -22,3 +22,8 @@ export interface ScanReport {
   duplicates: DupeReport; similar: SimilarGroup[]; projects: Project[];
   secret_name_warnings: SecretWarning[];
 }
+export type Phase = "idle" | "walking" | "hashing_quick" | "hashing_full" | "analyzing" | "done";
+export interface Progress {
+  phase: Phase; files_found: number; done: number; total: number;
+  bytes_done: number; bytes_total: number; cancelled: boolean;
+}

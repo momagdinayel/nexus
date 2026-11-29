@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ArchivePlan, DupeGroup, Journal, ScanReport } from "./types";
+import type { ArchivePlan, DupeGroup, Journal, Progress, ScanReport } from "./types";
 
 type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history";
 
@@ -24,6 +24,23 @@ export function App() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<ArchivePlan | null>(null);
   const [batches, setBatches] = useState<Journal[]>([]);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+
+  // Poll the backend while a scan runs (cheap: it only reads a few counters).
+  useEffect(() => {
+    if (!scanning) return;
+    const id = window.setInterval(async () => {
+      try { setProgress(await invoke<Progress | null>("scan_progress")); } catch { /* ignore */ }
+    }, 150);
+    return () => window.clearInterval(id);
+  }, [scanning]);
+
+  async function cancelScan() {
+    setCancelling(true);
+    try { await invoke("scan_cancel"); } catch { /* ignore */ }
+  }
 
   async function addFolder() {
     const list = await invoke<string[]>("pick_folders");
@@ -32,13 +49,19 @@ export function App() {
   }
 
   async function runScan(keepNotice = false) {
-    setBusy(true); setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setPlan(null);
+    setBusy(true); setScanning(true); setCancelling(false); setProgress(null);
+    setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setPlan(null);
     try {
       setReport(await invoke<ScanReport>("scan", { paths: folders }));
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      if (msg.includes("cancelled")) {
+        setNotice("Scan cancelled. Nothing was changed, and the work already done is saved so the next scan is faster.");
+      } else {
+        setError(msg);
+      }
     } finally {
-      setBusy(false);
+      setBusy(false); setScanning(false); setCancelling(false); setProgress(null);
     }
   }
 
@@ -111,8 +134,13 @@ export function App() {
         <div className="row">
           <button onClick={addFolder} disabled={busy}>Add folder…</button>
           <button className="primary" onClick={() => runScan()} disabled={busy || folders.length === 0}>
-            {busy ? "Working…" : "Scan"}
+            {scanning ? "Scanning…" : busy ? "Working…" : "Scan"}
           </button>
+          {scanning && (
+            <button className="danger" onClick={cancelScan} disabled={cancelling}>
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          )}
           <button className="ghost" onClick={() => pick("history")}>History</button>
         </div>
         {folders.length === 0 ? (
@@ -127,6 +155,7 @@ export function App() {
             ))}
           </ul>
         )}
+        {scanning && <ProgressBar p={progress} cancelling={cancelling} />}
         {error && <p className="error" role="alert">{error}</p>}
         {notice && <p className="ok" role="status">{notice}</p>}
       </section>
@@ -294,6 +323,59 @@ function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; n
       <div className="mono path" title={props.p}>{short(props.p)}</div>
       {props.note && <span className="muted">{props.note}</span>}
       <button className="link" onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
+    </div>
+  );
+}
+
+// ETA from the current phase only (not the whole scan), and only once it is trustworthy:
+// the phase must have run a moment and read a meaningful share of its bytes.
+function useEta(p: Progress | null): string {
+  const mark = useRef<{ phase: string; t: number; bytes: number } | null>(null);
+  if (!p || (p.phase !== "hashing_quick" && p.phase !== "hashing_full") || p.bytes_total === 0) {
+    mark.current = null;
+    return "";
+  }
+  if (!mark.current || mark.current.phase !== p.phase || p.bytes_done < mark.current.bytes) {
+    mark.current = { phase: p.phase, t: Date.now(), bytes: p.bytes_done };
+    return "";
+  }
+  const secs = (Date.now() - mark.current.t) / 1000;
+  const read = p.bytes_done - mark.current.bytes;
+  const share = p.bytes_done / p.bytes_total;
+  if (secs < 2 || read <= 0 || share < 0.05) return "";
+  const left = (p.bytes_total - p.bytes_done) / (read / secs);
+  if (!isFinite(left) || left < 3) return "";
+  return left < 90 ? ` · about ${Math.round(left)}s left` : ` · about ${Math.round(left / 60)} min left`;
+}
+
+function ProgressBar({ p, cancelling }: { p: Progress | null; cancelling: boolean }) {
+  const etaText = useEta(p);
+  let label = "Starting…";
+  let pct: number | null = null; // null = indeterminate
+  if (p) {
+    if (p.phase === "walking") {
+      label = `Looking through folders… ${p.files_found.toLocaleString()} files found`;
+    } else if (p.phase === "hashing_quick" || p.phase === "hashing_full") {
+      pct = p.bytes_total > 0 ? Math.min(100, (p.bytes_done / p.bytes_total) * 100) : 100;
+      const what = p.phase === "hashing_quick" ? "Comparing files" : "Verifying identical content";
+      label = `${what}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} files${etaText}`;
+    } else if (p.phase === "analyzing") {
+      label = "Finishing up…";
+    }
+  }
+  if (cancelling) label = "Stopping… (saving the work already done)";
+  return (
+    <div className="progress" role="status" aria-live="polite">
+      <div className="progress-label">{label}</div>
+      <div
+        className="progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct === null ? undefined : Math.round(pct)}
+      >
+        <div className={pct === null ? "progress-fill indeterminate" : "progress-fill"} style={pct === null ? undefined : { width: `${pct}%` }} />
+      </div>
     </div>
   );
 }

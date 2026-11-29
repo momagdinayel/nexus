@@ -6,6 +6,7 @@
 
 pub mod archive;
 pub mod cache;
+pub mod control;
 pub mod dupes;
 pub mod folders;
 pub mod noise;
@@ -16,11 +17,12 @@ pub mod similar;
 pub mod walk;
 
 pub use cache::HashCache;
-pub use dupes::{find_duplicates, DupeGroup, DupeReport};
+pub use control::{Cancelled, Phase, Progress, ScanControl};
+pub use dupes::{find_duplicates, find_duplicates_with, DupeGroup, DupeReport};
 pub use projects::{find_projects, Project};
 pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
-pub use walk::{walk, FileEntry, ScanOptions, WalkResult};
+pub use walk::{walk, walk_with, FileEntry, ScanOptions, WalkResult};
 pub use archive::{
     execute_archive, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,

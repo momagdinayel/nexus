@@ -1,10 +1,11 @@
 use crate::cache::HashCache;
+use crate::control::{Cancelled, Phase, ScanControl};
 use crate::walk::FileEntry;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Error, ErrorKind, Read};
 use std::path::PathBuf;
 
 const PARTIAL_BYTES: usize = 64 * 1024;
@@ -29,23 +30,36 @@ pub struct DupeReport {
     pub unreadable: Vec<PathBuf>,
 }
 
-fn partial_hash(path: &PathBuf) -> std::io::Result<String> {
+fn cancelled_err() -> Error {
+    Error::new(ErrorKind::Interrupted, "cancelled")
+}
+
+fn partial_hash(path: &PathBuf, ctl: &ScanControl) -> std::io::Result<String> {
+    if ctl.is_cancelled() {
+        return Err(cancelled_err());
+    }
     let mut f = File::open(path)?;
     let mut buf = vec![0u8; PARTIAL_BYTES];
     let n = f.read(&mut buf)?;
+    ctl.add_bytes(n as u64);
     Ok(blake3::hash(&buf[..n]).to_hex().to_string())
 }
 
-fn full_hash(path: &PathBuf) -> std::io::Result<String> {
+fn full_hash(path: &PathBuf, ctl: &ScanControl) -> std::io::Result<String> {
     let mut f = File::open(path)?;
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
+        // Checked once per MiB, so even a multi-GB file stops almost instantly.
+        if ctl.is_cancelled() {
+            return Err(cancelled_err());
+        }
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
+        ctl.add_bytes(n as u64);
     }
     Ok(h.finalize().to_hex().to_string())
 }
@@ -53,6 +67,19 @@ fn full_hash(path: &PathBuf) -> std::io::Result<String> {
 /// Find files with identical content. A pair is only reported when the full
 /// BLAKE3 hashes match; size and partial hash only narrow the candidates.
 pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64) -> DupeReport {
+    find_duplicates_with(files, cache, min_size, &ScanControl::new())
+        .expect("a fresh control is never cancelled")
+}
+
+/// Like `find_duplicates`, with progress and cancellation. On cancel it returns
+/// `Err(Cancelled)` but first stores every hash it already computed in `cache`, so
+/// the next scan resumes where this one stopped.
+pub fn find_duplicates_with(
+    files: &[FileEntry],
+    cache: &mut HashCache,
+    min_size: u64,
+    ctl: &ScanControl,
+) -> Result<DupeReport, Cancelled> {
     let mut report = DupeReport::default();
 
     // Stage 1: group by size. Zero-byte files are not meaningful duplicates.
@@ -66,6 +93,11 @@ pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64
         .flatten()
         .collect();
     report.files_considered = candidates.len();
+    ctl.begin_phase(
+        Phase::HashingQuick,
+        candidates.len() as u64,
+        candidates.iter().map(|e| e.size.min(PARTIAL_BYTES as u64)).sum(),
+    );
 
     // Stage 2: partial hash (cache hit when size+mtime unchanged).
     // Cache lookups are cheap and sequential (the SQLite connection is not Sync);
@@ -76,11 +108,28 @@ pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64
         .collect();
     let results: Vec<(&FileEntry, Option<String>, bool)> = cached_partial
         .into_par_iter()
-        .map(|(e, hit)| match hit {
-            Some(h) => (e, Some(h), false),
-            None => (e, partial_hash(&e.path).ok(), true),
+        .map(|(e, hit)| {
+            let r = match hit {
+                Some(h) => {
+                    ctl.add_bytes(e.size.min(PARTIAL_BYTES as u64));
+                    (e, Some(h), false)
+                }
+                None => (e, partial_hash(&e.path, ctl).ok(), true),
+            };
+            ctl.add_done(1);
+            r
         })
         .collect();
+
+    // Keep the work already done, even if we are about to stop.
+    if ctl.is_cancelled() {
+        for (e, h, fresh) in &results {
+            if let (Some(h), true) = (h, fresh) {
+                cache.record(e, false, h.clone());
+            }
+        }
+        return Err(Cancelled);
+    }
 
     let mut by_partial: HashMap<(u64, String), Vec<&FileEntry>> = HashMap::new();
     for (e, h, fresh) in results {
@@ -102,17 +151,38 @@ pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64
         .collect();
 
     // Stage 3: full hash on the survivors only.
+    ctl.begin_phase(
+        Phase::HashingFull,
+        survivors.len() as u64,
+        survivors.iter().map(|e| e.size).sum(),
+    );
     let cached_full: Vec<(&FileEntry, Option<String>)> = survivors
         .iter()
         .map(|e| (*e, cache.lookup(e).and_then(|r| r.full.clone())))
         .collect();
     let full: Vec<(&FileEntry, Option<String>, bool)> = cached_full
         .into_par_iter()
-        .map(|(e, hit)| match hit {
-            Some(h) => (e, Some(h), false),
-            None => (e, full_hash(&e.path).ok(), true),
+        .map(|(e, hit)| {
+            let r = match hit {
+                Some(h) => {
+                    ctl.add_bytes(e.size);
+                    (e, Some(h), false)
+                }
+                None => (e, full_hash(&e.path, ctl).ok(), true),
+            };
+            ctl.add_done(1);
+            r
         })
         .collect();
+
+    if ctl.is_cancelled() {
+        for (e, h, fresh) in &full {
+            if let (Some(h), true) = (h, fresh) {
+                cache.record(e, true, h.clone());
+            }
+        }
+        return Err(Cancelled);
+    }
 
     let mut by_full: HashMap<(u64, String), Vec<PathBuf>> = HashMap::new();
     for (e, h, fresh) in full {
@@ -145,5 +215,5 @@ pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64
     report
         .groups
         .sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes).then(a.hash.cmp(&b.hash)));
-    report
+    Ok(report)
 }

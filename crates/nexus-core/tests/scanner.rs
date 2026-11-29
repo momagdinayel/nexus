@@ -369,3 +369,142 @@ fn archive_paths_are_short_and_relative_to_the_scan_root() {
     let rel = plan.moves[0].to.strip_prefix(archive.join(&plan.batch_id)).unwrap();
     assert_eq!(rel, Path::new("scan/deep/er/file.txt"));
 }
+
+// ---------- progress and cancel ----------
+
+use std::sync::Arc;
+
+#[test]
+fn walk_reports_progress_counts() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..600 {
+        w(d.path(), &format!("d{}/f{i}.txt", i % 7), b"x");
+    }
+    let ctl = Arc::new(ScanControl::new());
+    let roots = vec![d.path().canonicalize().unwrap()];
+    let r = walk_with(&roots, &ScanOptions::default(), &ctl).unwrap();
+    assert_eq!(r.files.len(), 600);
+    assert_eq!(ctl.snapshot().files_found, 600);
+    assert_eq!(ctl.snapshot().phase, Phase::Walking);
+}
+
+#[test]
+fn cancel_before_walk_returns_cancelled_and_finds_little() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..300 {
+        w(d.path(), &format!("a/b/c{}/f{i}", i % 5), b"x");
+    }
+    let ctl = Arc::new(ScanControl::new());
+    ctl.cancel();
+    let roots = vec![d.path().canonicalize().unwrap()];
+    assert_eq!(walk_with(&roots, &ScanOptions::default(), &ctl).unwrap_err(), Cancelled);
+}
+
+#[test]
+fn cancel_during_hashing_returns_cancelled_not_a_partial_report() {
+    let d = tempfile::tempdir().unwrap();
+    let big = vec![5u8; 8 * 1024 * 1024];
+    for i in 0..6 {
+        w(d.path(), &format!("copy{i}.bin"), &big);
+    }
+    let r = scan(d.path());
+    let ctl = Arc::new(ScanControl::new());
+    let c2 = Arc::clone(&ctl);
+    // Cancel as soon as full hashing starts and some bytes have been read.
+    let t = std::thread::spawn(move || {
+        for _ in 0..5000 {
+            let s = c2.snapshot();
+            if s.phase == Phase::HashingFull && s.bytes_done > 0 {
+                c2.cancel();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        c2.cancel(); // safety net so the test cannot hang
+    });
+    let mut cache = HashCache::memory();
+    let res = find_duplicates_with(&r.files, &mut cache, 1, &ctl);
+    t.join().unwrap();
+    assert_eq!(res.unwrap_err(), Cancelled, "must not return a half-finished duplicate report");
+}
+
+#[test]
+fn work_done_before_cancel_is_kept_in_the_cache_and_resumes() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("c.db");
+    let data = tempfile::tempdir().unwrap();
+    for i in 0..40 {
+        // 20 pairs of identical files -> 40 candidates, all survive the partial stage
+        let body = vec![(i / 2) as u8; 200_000];
+        w(data.path(), &format!("f{i}.bin"), &body);
+    }
+    let r = scan(data.path());
+
+    // Cancel once the quick-hash phase is over, mid-way through full hashing.
+    let ctl = Arc::new(ScanControl::new());
+    let c2 = Arc::clone(&ctl);
+    let t = std::thread::spawn(move || {
+        for _ in 0..20000 {
+            let s = c2.snapshot();
+            if s.phase == Phase::HashingFull && s.done >= 5 {
+                c2.cancel();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+        c2.cancel();
+    });
+    let mut cache = HashCache::open(&db).unwrap();
+    let _ = find_duplicates_with(&r.files, &mut cache, 1, &ctl);
+    t.join().unwrap();
+    cache.flush().unwrap();
+
+    // Resume: the partial hashes (at least) must come from the cache.
+    let mut cache = HashCache::open(&db).unwrap();
+    let rep = find_duplicates(&r.files, &mut cache, 1);
+    assert_eq!(rep.groups.len(), 20, "resumed scan still finds every duplicate pair");
+    assert_eq!(rep.partial_hashed, 0, "quick hashes were kept from the cancelled run");
+}
+
+#[test]
+fn a_cancelled_scan_never_touches_user_files() {
+    let d = tempfile::tempdir().unwrap();
+    w(d.path(), "a.txt", b"same");
+    w(d.path(), "b.txt", b"same");
+    let r = scan(d.path());
+    let ctl = ScanControl::new();
+    ctl.cancel();
+    let _ = find_duplicates_with(&r.files, &mut HashCache::memory(), 1, &ctl);
+    assert!(d.path().join("a.txt").exists() && d.path().join("b.txt").exists());
+}
+
+#[test]
+fn cancel_stops_in_the_middle_of_one_huge_file() {
+    // Two identical 96 MiB files hash on separate threads; cancelling after the first
+    // MiB must abort long before either file is fully read.
+    let d = tempfile::tempdir().unwrap();
+    let big = vec![3u8; 96 * 1024 * 1024];
+    w(d.path(), "a.bin", &big);
+    w(d.path(), "b.bin", &big);
+    let r = scan(d.path());
+    let total: u64 = r.files.iter().map(|f| f.size).sum();
+
+    let ctl = Arc::new(ScanControl::new());
+    let c2 = Arc::clone(&ctl);
+    let t = std::thread::spawn(move || {
+        for _ in 0..200_000 {
+            let s = c2.snapshot();
+            if s.phase == Phase::HashingFull && s.bytes_done >= 1024 * 1024 {
+                c2.cancel();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
+        c2.cancel();
+    });
+    let res = find_duplicates_with(&r.files, &mut HashCache::memory(), 1, &ctl);
+    t.join().unwrap();
+    assert_eq!(res.unwrap_err(), Cancelled);
+    let read = ctl.snapshot().bytes_done;
+    assert!(read < total / 2, "read {read} of {total} bytes: cancel did not stop mid-file");
+}

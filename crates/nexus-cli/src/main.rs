@@ -1,7 +1,9 @@
 use clap::{Parser, Subcommand};
 use nexus_core::*;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::io::IsTerminal;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(name = "nexus", version, about = "NEXUS: workspace scanner and safe archiver (never deletes)")]
@@ -160,6 +162,46 @@ fn run_archive(roots: &[PathBuf], to: Option<PathBuf>, yes: bool, files: &[PathB
     }
 }
 
+/// Prints one self-updating progress line on stderr (only on a terminal and not in
+/// --json mode, so piped output and scripts stay clean). Returns a stop handle.
+fn start_progress(ctl: Arc<ScanControl>, enabled: bool) -> impl FnOnce() {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = if enabled {
+        let (stop2, ctl2) = (Arc::clone(&stop), ctl);
+        Some(std::thread::spawn(move || {
+            while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                let p = ctl2.snapshot();
+                let line = match p.phase {
+                    Phase::Walking => format!("Scanning folders... {} files found", p.files_found),
+                    Phase::HashingQuick | Phase::HashingFull => {
+                        let pct = if p.bytes_total > 0 {
+                            (p.bytes_done as f64 / p.bytes_total as f64 * 100.0).min(100.0)
+                        } else {
+                            100.0
+                        };
+                        let kind = if p.phase == Phase::HashingFull { "Verifying" } else { "Checking" };
+                        format!("{kind} {}/{} files, {:.0}%  (Ctrl-C to cancel)", p.done, p.total, pct)
+                    }
+                    _ => String::new(),
+                };
+                if !line.is_empty() {
+                    eprint!("\r\x1b[2K{line}");
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            eprint!("\r\x1b[2K");
+        }))
+    } else {
+        None
+    };
+    move || {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -213,8 +255,29 @@ fn main() {
     };
     let roots = check_paths(&paths);
 
+    // Ctrl-C asks the scan to stop cleanly (keeps work already hashed in the cache).
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let c = Arc::clone(&ctl);
+        let _ = ctrlc::set_handler(move || {
+            if c.is_cancelled() {
+                std::process::exit(130); // second Ctrl-C: leave immediately
+            }
+            c.cancel();
+        });
+    }
+    let show_progress = !cli.json && std::io::stderr().is_terminal();
+    let stop_progress = start_progress(Arc::clone(&ctl), show_progress);
+
     let t = Instant::now();
-    let w = walk(&roots, &ScanOptions::default());
+    let w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
+        Ok(w) => w,
+        Err(_) => {
+            stop_progress();
+            eprintln!("Cancelled while scanning folders. Nothing was changed.");
+            std::process::exit(130);
+        }
+    };
     let walk_ms = t.elapsed().as_millis();
 
     let is_scan = matches!(cli.cmd, Cmd::Scan { .. });
@@ -232,8 +295,21 @@ fn main() {
 
     let t = Instant::now();
     let need_dupes = want("dupes") || want("folders");
-    let dupes = need_dupes.then(|| find_duplicates(&w.files, &mut cache, min_size));
+    let dupes = if need_dupes {
+        match find_duplicates_with(&w.files, &mut cache, min_size, &ctl) {
+            Ok(d) => Some(d),
+            Err(_) => {
+                stop_progress();
+                let _ = cache.flush();
+                eprintln!("Cancelled. Work already done was saved, so the next scan resumes quickly. Nothing was changed.");
+                std::process::exit(130);
+            }
+        }
+    } else {
+        None
+    };
     let hash_ms = t.elapsed().as_millis();
+    stop_progress();
     let folders = match (&cli.cmd, &dupes) {
         (Cmd::Folders { min_similarity, min_files, .. }, Some(d)) => {
             Some(find_duplicate_folders(&w.files, d, &roots, *min_similarity, *min_files))
