@@ -603,6 +603,39 @@ mod tests {
         assert!(f.exists());
     }
 
+    #[test]
+    fn file_times_reports_mtimes_only_inside_the_chosen_folders() {
+        let inside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(inside.path(), "a.txt", b"a");
+        write(outside.path(), "b.txt", b"b");
+        let a = inside.path().canonicalize().unwrap().join("a.txt");
+        let b = outside.path().canonicalize().unwrap().join("b.txt");
+        let gone = inside.path().canonicalize().unwrap().join("missing.txt");
+        let app = app();
+
+        let r = call(
+            &app,
+            "file_times",
+            json!({ "files": [a, b, gone], "roots": [inside.path()] }),
+        )
+        .unwrap();
+        let rows = r.as_array().unwrap();
+        assert_eq!(rows.len(), 3, "one row per requested file, in order");
+        assert!(rows[0]["mtime"].as_i64().unwrap() > 1_500_000_000, "inside: a real date");
+        assert!(rows[1]["mtime"].is_null(), "outside the scanned folders: unknown, never read");
+        assert!(rows[2]["mtime"].is_null(), "missing file: unknown, not an error");
+    }
+
+    #[test]
+    fn file_times_with_no_roots_reveals_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a.txt", b"a");
+        let a = d.path().canonicalize().unwrap().join("a.txt");
+        let r = call(&app(), "file_times", json!({ "files": [a], "roots": [] })).unwrap();
+        assert!(r[0]["mtime"].is_null());
+    }
+
     // ---------- rules ----------
 
     /// Points the rules file and archive at a fresh temp dir.
