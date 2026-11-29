@@ -117,6 +117,10 @@ fn scan_cancel(state: tauri::State<'_, ScanState>) {
 /// Where moved files go. One fixed folder, never user- or UI-supplied, so the UI
 /// cannot redirect files elsewhere. It lives outside the scanned folders.
 fn archive_root() -> PathBuf {
+    // Tests point this at a temp folder so they never touch the real ~/NEXUS_Archive.
+    if let Some(p) = std::env::var_os("NEXUS_ARCHIVE_DIR_FOR_TESTS").filter(|_| cfg!(test)) {
+        return canonical_or_self(&PathBuf::from(p));
+    }
     canonical_or_self(&default_archive_dir())
 }
 
@@ -186,13 +190,171 @@ async fn pick_folders() -> Vec<String> {
         .collect()
 }
 
-fn main() {
-    tauri::Builder::default()
+/// Builds the app with every command registered. `main` and the tests share this, so
+/// the tests exercise the same IPC surface the UI uses.
+fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
+    tauri::Builder::<R>::new()
         .manage(ScanState::default())
         .invoke_handler(tauri::generate_handler![
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder
         ])
+}
+
+fn main() {
+    builder::<tauri::Wry>()
         .run(tauri::generate_context!())
         .expect("error while running NEXUS");
+}
+
+#[cfg(test)]
+mod tests {
+    //! These drive the real commands through Tauri's IPC layer (mock runtime), the same
+    //! path the UI uses, so a broken command name, argument name or result shape fails here.
+    use super::*;
+    use serde_json::{json, Value};
+    use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+    use tauri::webview::InvokeRequest;
+    use tauri::{ipc::CallbackFn, Manager, WebviewWindowBuilder};
+
+    fn app() -> tauri::App<MockRuntime> {
+        let b = mock_builder()
+            .manage(ScanState::default())
+            .invoke_handler(tauri::generate_handler![
+                scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                archive_batches, archive_undo, reveal_in_finder
+            ]);
+        b.build(mock_context(noop_assets())).expect("build app")
+    }
+
+    fn call(app: &tauri::App<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
+        let w = app.get_webview_window("main").unwrap_or_else(|| {
+            WebviewWindowBuilder::new(app, "main", Default::default()).build().unwrap()
+        });
+        tauri::test::get_ipc_response(
+            &w,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|r| r.deserialize::<Value>().unwrap())
+    }
+
+    fn write(dir: &std::path::Path, rel: &str, data: &[u8]) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn scan_returns_every_field_the_ui_reads() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a/one.txt", b"identical");
+        write(d.path(), "b/two.txt", b"identical");
+        let app = app();
+        let r = call(&app, "scan", json!({ "paths": [d.path()] })).expect("scan ok");
+        // Same field names as app/src/types.ts ScanReport:
+        for k in ["files_scanned", "walk_ms", "hash_ms", "duplicates", "duplicate_folders",
+                  "roots", "similar", "projects", "secret_name_warnings"] {
+            assert!(r.get(k).is_some(), "missing `{k}` in scan result: {r}");
+        }
+        let g = &r["duplicates"]["groups"][0];
+        for k in ["hash", "size", "paths", "wasted_bytes", "noise"] {
+            assert!(g.get(k).is_some(), "missing `{k}` in duplicate group: {g}");
+        }
+        assert_eq!(r["duplicates"]["groups"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scan_rejects_empty_and_missing_folders_with_readable_errors() {
+        let app = app();
+        let e = call(&app, "scan", json!({ "paths": [] })).unwrap_err();
+        assert!(e.to_string().contains("at least one folder"), "{e}");
+        let e = call(&app, "scan", json!({ "paths": ["/definitely/not/here"] })).unwrap_err();
+        assert!(e.to_string().contains("Not a readable folder"), "{e}");
+    }
+
+    #[test]
+    fn progress_is_null_when_idle_and_cancel_is_harmless() {
+        let app = app();
+        assert_eq!(call(&app, "scan_progress", json!({})).unwrap(), Value::Null);
+        call(&app, "scan_cancel", json!({})).expect("cancel with nothing running must not fail");
+    }
+
+    #[test]
+    fn a_second_scan_slot_is_refused_and_slot_is_freed_afterwards() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "x.txt", b"x");
+        let app = app();
+        // Occupy the slot as if a scan were running.
+        *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        let e = call(&app, "scan", json!({ "paths": [d.path()] })).unwrap_err();
+        assert!(e.to_string().contains("already running"), "{e}");
+        // Free it; a normal scan works and leaves the slot empty again.
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        call(&app, "scan", json!({ "paths": [d.path()] })).expect("scan ok");
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none(), "slot must be freed");
+    }
+
+    #[test]
+    fn archive_preview_execute_history_undo_round_trip_through_ipc() {
+        // The archive folder is fixed in production (the UI cannot choose it); under test
+        // it is redirected to a temp folder so ~/NEXUS_Archive is never touched.
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap().join("scan");
+        let arch = d.path().canonicalize().unwrap().join("archive");
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("NEXUS_ARCHIVE_DIR_FOR_TESTS", &arch);
+        write(&root, "keep/a.txt", b"alpha");
+        write(&root, "keep/b.txt", b"beta");
+        let files = json!([root.join("keep/a.txt"), root.join("keep/b.txt")]);
+        let roots = json!([root]);
+        let app = app();
+
+        let pv = call(&app, "archive_preview", json!({ "files": files, "roots": roots })).unwrap();
+        assert_eq!(pv["moves"].as_array().unwrap().len(), 2);
+        assert!(root.join("keep/a.txt").exists(), "preview must not move anything");
+
+        let ex = call(&app, "archive_execute", json!({ "files": files, "roots": roots })).unwrap();
+        assert_eq!(ex["moved"], 2);
+        let id = ex["batch_id"].as_str().unwrap().to_string();
+        assert!(!root.join("keep/a.txt").exists());
+
+        let hist = call(&app, "archive_batches", json!({})).unwrap();
+        assert!(hist.as_array().unwrap().iter().any(|b| b["batch_id"] == id.as_str()));
+
+        let un = call(&app, "archive_undo", json!({ "batchId": id })).unwrap();
+        assert_eq!(un["restored"], 2);
+        assert_eq!(std::fs::read(root.join("keep/a.txt")).unwrap(), b"alpha");
+        assert_eq!(std::fs::read(root.join("keep/b.txt")).unwrap(), b"beta");
+    }
+
+    #[test]
+    fn archive_refuses_files_outside_the_chosen_folders() {
+        let inside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "secret.txt", b"keep me");
+        let f = outside.path().canonicalize().unwrap().join("secret.txt");
+        let app = app();
+        let e = call(
+            &app,
+            "archive_execute",
+            json!({ "files": [f], "roots": [inside.path()] }),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("Nothing valid"), "{e}");
+        assert!(f.exists());
+    }
+
+    #[test]
+    fn unknown_command_is_an_error_not_a_panic() {
+        let app = app();
+        assert!(call(&app, "no_such_command", json!({})).is_err());
+    }
 }
