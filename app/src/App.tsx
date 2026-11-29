@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
-import type { ArchivePlan, DupeGroup, Journal, Progress, ScanReport } from "./types";
+import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Progress, type ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
@@ -424,16 +424,19 @@ export function App() {
               <>
                 <p className="muted">Everything NEXUS moved is in <span className="mono">~/NEXUS_Archive</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
                 {batches.length === 0 && <p className="muted">Nothing archived yet.</p>}
-                {batches.map((b) => (
-                  <div className="card" key={b.batch_id}>
-                    <div className="card-h">
-                      {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {b.moves.length} file(s){b.label ? ` · ${b.label}` : ""}</span>
-                      {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
+                {batches.map((b) => {
+                  const files = journalFiles(b);
+                  return (
+                    <div className="card" key={b.batch_id}>
+                      <div className="card-h">
+                        {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {files.length} file(s){b.label ? ` · ${b.label}` : ""}</span>
+                        {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
+                      </div>
+                      {files.slice(0, 5).map((m) => <div className="mono path" key={m.from} title={m.from}>{short(m.from)}</div>)}
+                      {files.length > 5 && <div className="muted">…and {files.length - 5} more</div>}
                     </div>
-                    {b.moves.slice(0, 5).map((m) => <div className="mono path" key={m.from} title={m.from}>{short(m.from)}</div>)}
-                    {b.moves.length > 5 && <div className="muted">…and {b.moves.length - 5} more</div>}
-                  </div>
-                ))}
+                  );
+                })}
               </>
             )}
           </main>

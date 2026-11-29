@@ -15,7 +15,10 @@ export interface Rejected { path: string; reason: string }
 export interface ArchivePlan { batch_id: string; moves: PlannedMove[]; rejected: Rejected[]; total_bytes: number }
 export interface ExecResult { batch_id: string; moved: number; failed: Rejected[] }
 export interface UndoResult { restored: number; failed: Rejected[] }
-export interface Journal { batch_id: string; created_at: number; moves: PlannedMove[]; undone: boolean; label?: string | null }
+// `moves` is what is still in the archive (it shrinks on undo); `moved` is everything the batch
+// moved, kept for History. Journals from before `moved` existed do not have it.
+export interface Journal { batch_id: string; created_at: number; moves: PlannedMove[]; moved?: PlannedMove[]; undone: boolean; label?: string | null }
+export const journalFiles = (j: Journal): PlannedMove[] => (j.moved && j.moved.length > 0 ? j.moved : j.moves);
 export interface ScanReport {
   duplicate_folders: FolderPair[]; roots: string[];
   files_scanned: number; walk_ms: number; hash_ms: number;

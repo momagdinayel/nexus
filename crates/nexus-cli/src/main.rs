@@ -327,7 +327,7 @@ fn main() {
                 println!("No batches in {}", archive.display());
             }
             for j in b {
-                println!("{}  {} files{}", j.batch_id, j.moves.len(), if j.undone { "  (undone)" } else { "" });
+                println!("{}  {} files{}", j.batch_id, j.files().len(), if j.undone { "  (undone)" } else { "" });
             }
             return;
         }

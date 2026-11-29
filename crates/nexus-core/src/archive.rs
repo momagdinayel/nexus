@@ -38,9 +38,26 @@ pub struct Journal {
     pub moves: Vec<PlannedMove>,
     /// Entries restored by `undo_batch`.
     pub undone: bool,
+    /// Every file this batch moved, kept for History. `moves` shrinks as `undo_batch` restores
+    /// files (it means "still in the archive"), so on its own it would show an undone batch as
+    /// empty. Absent in old journals; use `files()` to read whichever applies.
+    #[serde(default)]
+    pub moved: Vec<PlannedMove>,
     /// What created this batch (e.g. "Rules: Postman collections"). Absent in old journals.
     #[serde(default)]
     pub label: Option<String>,
+}
+
+impl Journal {
+    /// The files this batch moved, for display. Falls back to `moves` for journals written
+    /// before `moved` existed, and for a batch interrupted before it finished.
+    pub fn files(&self) -> &[PlannedMove] {
+        if self.moved.is_empty() {
+            &self.moves
+        } else {
+            &self.moved
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -224,6 +241,7 @@ pub fn execute_archive_labeled(
         created_at: now_secs(),
         moves: Vec::new(),
         undone: false,
+        moved: Vec::new(),
         label,
     };
     // Intent record first.
@@ -242,6 +260,7 @@ pub fn execute_archive_labeled(
         }
     }
     journal.moves = done.clone();
+    journal.moved = done.clone();
     write_journal(archive_root, &journal)?;
     Ok(ExecResult {
         batch_id: plan.batch_id.clone(),

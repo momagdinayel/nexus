@@ -316,6 +316,83 @@ fn archive_moves_files_and_undo_restores_them_exactly() {
 }
 
 #[test]
+fn history_still_lists_the_files_of_an_undone_batch() {
+    // Regression: undo used to empty the journal, so History showed "0 file(s) · undone".
+    let (_d, root, archive) = setup_archive();
+    w(&root, "docs/a.txt", b"alpha");
+    w(&root, "docs/b.txt", b"beta");
+    let files = [root.join("docs/a.txt"), root.join("docs/b.txt")];
+    let plan = plan_archive(&files, std::slice::from_ref(&root), &archive);
+    execute_archive(&plan, &archive).unwrap();
+
+    undo_batch(&archive, &plan.batch_id).unwrap();
+
+    let j = &list_batches(&archive)[0];
+    assert!(j.undone);
+    assert!(j.moves.is_empty(), "nothing is left in the archive to restore");
+    assert_eq!(j.files().len(), 2, "History still knows what the batch moved");
+    let mut froms: Vec<_> = j.files().iter().map(|m| m.from.clone()).collect();
+    froms.sort();
+    let mut want = files.to_vec();
+    want.sort();
+    assert_eq!(froms, want);
+}
+
+#[test]
+fn a_partly_undone_batch_stays_undoable_and_history_keeps_the_whole_record() {
+    let (_d, root, archive) = setup_archive();
+    w(&root, "a.txt", b"alpha");
+    w(&root, "b.txt", b"beta");
+    let plan = plan_archive(
+        &[root.join("a.txt"), root.join("b.txt")],
+        std::slice::from_ref(&root),
+        &archive,
+    );
+    execute_archive(&plan, &archive).unwrap();
+    // Something new took a.txt's place, so only b.txt can come back.
+    w(&root, "a.txt", b"NEW WORK");
+
+    let un = undo_batch(&archive, &plan.batch_id).unwrap();
+    assert_eq!(un.restored, 1);
+    assert_eq!(un.failed.len(), 1);
+
+    let j = &list_batches(&archive)[0];
+    assert!(!j.undone, "a file is still in the archive, so the batch is not fully undone");
+    assert_eq!(j.moves.len(), 1, "only the file that did not come back is still pending");
+    assert!(j.moves[0].from.ends_with("a.txt"));
+    assert_eq!(j.files().len(), 2, "History still shows both files the batch moved");
+
+    // After the user clears the way, a second undo finishes the job.
+    fs::remove_file(root.join("a.txt")).unwrap();
+    let again = undo_batch(&archive, &plan.batch_id).unwrap();
+    assert_eq!(again.restored, 1);
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"alpha");
+    let j = &list_batches(&archive)[0];
+    assert!(j.undone);
+    assert_eq!(j.files().len(), 2);
+}
+
+#[test]
+fn an_old_journal_without_the_moved_field_still_loads_and_shows_its_files() {
+    // Journals written before `moved` existed have no such key.
+    let (_d, root, archive) = setup_archive();
+    w(&root, "a.txt", b"alpha");
+    let plan = plan_archive(&[root.join("a.txt")], std::slice::from_ref(&root), &archive);
+    execute_archive(&plan, &archive).unwrap();
+
+    let jf = archive.join(".nexus-journal").join(format!("{}.json", plan.batch_id));
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("moved");
+    fs::write(&jf, serde_json::to_vec(&v).unwrap()).unwrap();
+
+    let j = &list_batches(&archive)[0];
+    assert!(j.moved.is_empty());
+    assert_eq!(j.files().len(), 1, "falls back to the pending list");
+    // ...and it can still be undone.
+    assert_eq!(undo_batch(&archive, &plan.batch_id).unwrap().restored, 1);
+}
+
+#[test]
 fn files_outside_chosen_folders_and_symlinks_are_rejected() {
     let (d, root, archive) = setup_archive();
     w(&root, "ok.txt", b"ok");
