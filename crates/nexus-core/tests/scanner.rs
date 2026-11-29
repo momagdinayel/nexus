@@ -415,9 +415,11 @@ fn cancel_before_walk_returns_cancelled_and_finds_little() {
 
 #[test]
 fn cancel_during_hashing_returns_cancelled_not_a_partial_report() {
+    // Windows sleeps are ~15 ms, so the watcher spins instead, and the files are big enough
+    // that hashing cannot finish before it fires.
     let d = tempfile::tempdir().unwrap();
-    let big = vec![5u8; 8 * 1024 * 1024];
-    for i in 0..6 {
+    let big = vec![5u8; 128 * 1024 * 1024];
+    for i in 0..3 {
         w(d.path(), &format!("copy{i}.bin"), &big);
     }
     let r = scan(d.path());
@@ -425,13 +427,14 @@ fn cancel_during_hashing_returns_cancelled_not_a_partial_report() {
     let c2 = Arc::clone(&ctl);
     // Cancel as soon as full hashing starts and some bytes have been read.
     let t = std::thread::spawn(move || {
-        for _ in 0..5000 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             let s = c2.snapshot();
             if s.phase == Phase::HashingFull && s.bytes_done > 0 {
                 c2.cancel();
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_micros(200));
+            std::thread::yield_now();
         }
         c2.cancel(); // safety net so the test cannot hang
     });
@@ -446,24 +449,25 @@ fn work_done_before_cancel_is_kept_in_the_cache_and_resumes() {
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("c.db");
     let data = tempfile::tempdir().unwrap();
-    for i in 0..40 {
-        // 20 pairs of identical files -> 40 candidates, all survive the partial stage
-        let body = vec![(i / 2) as u8; 200_000];
+    for i in 0..24 {
+        // 12 pairs of identical 16 MiB files -> all survive the partial stage
+        let body = vec![(i / 2) as u8; 16 * 1024 * 1024];
         w(data.path(), &format!("f{i}.bin"), &body);
     }
     let r = scan(data.path());
 
-    // Cancel once the quick-hash phase is over, mid-way through full hashing.
+    // Cancel once the quick-hash phase is over and full hashing has started.
     let ctl = Arc::new(ScanControl::new());
     let c2 = Arc::clone(&ctl);
     let t = std::thread::spawn(move || {
-        for _ in 0..20000 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             let s = c2.snapshot();
-            if s.phase == Phase::HashingFull && s.done >= 5 {
+            if s.phase == Phase::HashingFull && s.bytes_done > 0 {
                 c2.cancel();
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_micros(100));
+            std::thread::yield_now();
         }
         c2.cancel();
     });
@@ -472,10 +476,10 @@ fn work_done_before_cancel_is_kept_in_the_cache_and_resumes() {
     t.join().unwrap();
     cache.flush().unwrap();
 
-    // Resume: the partial hashes (at least) must come from the cache.
+    // Resume: the quick hashes must come from the cache, and the result must be complete.
     let mut cache = HashCache::open(&db).unwrap();
     let rep = find_duplicates(&r.files, &mut cache, 1);
-    assert_eq!(rep.groups.len(), 20, "resumed scan still finds every duplicate pair");
+    assert_eq!(rep.groups.len(), 12, "resumed scan still finds every duplicate pair");
     assert_eq!(rep.partial_hashed, 0, "quick hashes were kept from the cancelled run");
 }
 
