@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nexus-core", "crates/nexus-cli"]
+members = ["crates/nexus-core", "crates/nexus-cli", "src-tauri"]
 
 [profile.release]
 lto = true
