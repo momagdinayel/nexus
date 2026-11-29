@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
 import type { ArchivePlan, DupeGroup, Journal, Progress, ScanReport } from "./types";
+import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 
 type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
@@ -23,11 +25,18 @@ export function App() {
   const [query, setQuery] = useState("");
   const [showNoise, setShowNoise] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [kept, setKept] = useState<Map<string, string>>(new Map()); // group hash -> copy a rule chose to keep
   const [plan, setPlan] = useState<ArchivePlan | null>(null);
   const [batches, setBatches] = useState<Journal[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [scanning, setScanning] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+
+  // The menu-bar item asks us to open a tab (e.g. "Review and organize").
+  useEffect(() => {
+    const un = listen<string>("nexus:goto", (e) => { if (e.payload === "rules") setTab("rules"); });
+    return () => { un.then((f) => f()); };
+  }, []);
 
   // Poll the backend while a scan runs (cheap: it only reads a few counters).
   useEffect(() => {
@@ -51,7 +60,7 @@ export function App() {
 
   async function runScan(keepNotice = false) {
     setBusy(true); setScanning(true); setCancelling(false); setProgress(null);
-    setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setPlan(null);
+    setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setPlan(null);
     try {
       setReport(await invoke<ScanReport>("scan", { paths: folders }));
     } catch (e) {
@@ -69,14 +78,53 @@ export function App() {
   const toggle = (p: string) =>
     setSelected((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
 
-  // "Keep one": tick every copy in a group except the first, so at least one always stays.
-  const selectAllButFirst = (g: DupeGroup) =>
-    setSelected((s) => { const n = new Set(s); g.paths.slice(1).forEach((p) => n.add(p)); return n; });
+  // "Keep one" for a single group: the copy the user picks stays, every other copy is ticked.
+  const keepOnly = (g: DupeGroup, keep: string) =>
+    setSelected((s) => { const n = new Set(s); n.delete(keep); g.paths.forEach((p) => { if (p !== keep) n.add(p); }); return n; });
+
+  // Apply one rule to every visible group. The rule names a single winner or leaves the
+  // group alone; nothing is archived until the user confirms the preview.
+  async function applyKeepRule(rule: KeepRule) {
+    if (!report) return;
+    setError(null);
+    try {
+      const groups = visibleGroups;
+      let mtimes = new Map<string, number>();
+      if (rule === "oldest") {
+        const times = await invoke<{ path: string; mtime: number | null }[]>(
+          "file_times", { files: groups.flatMap((g) => g.paths), roots: report.roots });
+        times.forEach((t) => { if (t.mtime !== null) mtimes.set(t.path, t.mtime); });
+      }
+      const { keepers, skipped } = planKeepRule(rule, groups, { mtimes, projects: report.projects });
+      setKept(keepers);
+      setSelected((s) => {
+        const n = new Set(s);
+        for (const g of groups) {
+          const keep = keepers.get(g.hash);
+          if (!keep) continue;
+          n.delete(keep);
+          g.paths.forEach((p) => { if (p !== keep) n.add(p); });
+        }
+        return n;
+      });
+      const label = KEEP_RULES.find((r) => r.id === rule)!.label.toLowerCase();
+      setNotice(
+        `Rule “${label}” chose a copy in ${keepers.size} of ${groups.length} group(s).` +
+        (skipped ? ` ${skipped} group(s) had no clear winner and were left for you to decide.` : "") +
+        " Review the ticks, then use Preview archive.");
+    } catch (e) {
+      setError(`Could not apply that rule. Nothing was changed. ${String(e)}`);
+    }
+  }
 
   async function previewArchive() {
     if (!report) return;
     setError(null);
-    setPlan(await invoke<ArchivePlan>("archive_preview", { files: [...selected], roots: report.roots }));
+    try {
+      setPlan(await invoke<ArchivePlan>("archive_preview", { files: [...selected], roots: report.roots }));
+    } catch (e) {
+      setError(`Could not prepare the preview. Nothing was moved. ${String(e)}`);
+    }
   }
 
   async function confirmArchive() {
@@ -86,7 +134,7 @@ export function App() {
       const r = await invoke<{ batch_id: string; moved: number; failed: { path: string; reason: string }[] }>(
         "archive_execute", { files: plan.moves.map((m) => m.from), roots: report.roots });
       setNotice(`Moved ${r.moved} file(s) to ~/NEXUS_Archive.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
-      setPlan(null); setSelected(new Set());
+      setPlan(null); setSelected(new Set()); setKept(new Map());
       await runScan(true);
     } catch (e) {
       setError(String(e));
@@ -117,10 +165,37 @@ export function App() {
     [report, showNoise, q], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const hiddenNoise = (report?.duplicates.groups ?? []).filter((g) => g.noise).length;
+  // Same set as the group count, so the two numbers always agree with what the list shows.
   const reclaimable = useMemo(
-    () => (report?.duplicates.groups ?? []).filter((g) => showNoise || !g.noise).reduce((s, g) => s + g.wasted_bytes, 0),
-    [report, showNoise],
+    () => visibleGroups.reduce((s, g) => s + g.wasted_bytes, 0),
+    [visibleGroups],
   );
+
+  // Safety: at least one copy of every duplicate group must stay. The backend validates
+  // paths but knows nothing about groups, so this guard lives here. It covers ALL groups,
+  // including ones hidden by the filter, because selections survive filtering.
+  const lastKeeper = useMemo(() => {
+    const locked = new Map<string, string>(); // path -> why it cannot be ticked
+    for (const g of report?.duplicates.groups ?? []) {
+      const unticked = g.paths.filter((p) => !selected.has(p));
+      if (unticked.length === 1) {
+        locked.set(unticked[0], "This is the last copy kept. Untick another copy first, or leave this one.");
+      }
+    }
+    return locked;
+  }, [report, selected]);
+
+  // Selected files that are not visible right now (a group hidden by the filter or the
+  // system/cache toggle). They are still selected and would still be archived.
+  const hiddenSelected = useMemo(() => {
+    if (selected.size === 0) return 0;
+    const shown = new Set<string>();
+    visibleGroups.forEach((g) => g.paths.forEach((p) => shown.add(p)));
+    (report?.similar ?? []).filter((g) => match(g.paths)).forEach((g) => g.paths.forEach((p) => shown.add(p)));
+    let n = 0;
+    selected.forEach((p) => { if (!shown.has(p)) n++; });
+    return n;
+  }, [selected, visibleGroups, report, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (t: Tab) => { setTab(t); if (t === "history") loadHistory(); };
 
@@ -183,27 +258,48 @@ export function App() {
             </>}
             <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
-            <input className="search" placeholder="Filter by path…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input className="search" placeholder="Filter by path…" aria-label="Filter results by path" value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
 
           <main>
             {report && tab === "dupes" && (
               <>
                 <div className="row between">
-                  <p className="muted">Identical content (full BLAKE3 match), regardless of filename. Tick the copies to archive.</p>
+                  <p className="muted">Files with identical content, whatever they are named. Tick the copies you want to archive; at least one copy of each always stays.</p>
                   <label className="toggle">
                     <input type="checkbox" checked={showNoise} onChange={(e) => setShowNoise(e.target.checked)} />
                     Show system/cache files{hiddenNoise > 0 && !showNoise ? ` (${hiddenNoise} hidden)` : ""}
                   </label>
                 </div>
+                {visibleGroups.length > 0 && (
+                  <div className="row keeprule">
+                    <label htmlFor="keep-rule" className="muted">Choose which copy to keep in every group:</label>
+                    <select id="keep-rule" value="" onChange={(e) => { if (e.target.value) applyKeepRule(e.target.value as KeepRule); }}>
+                      <option value="">Pick a rule…</option>
+                      {KEEP_RULES.map((r) => <option key={r.id} value={r.id} title={r.hint}>{r.label}</option>)}
+                    </select>
+                  </div>
+                )}
+                {visibleGroups.length === 0 && (
+                  <p className="muted empty">
+                    {(report?.duplicates.groups.length ?? 0) === 0
+                      ? "No duplicate files found in the folders you scanned. Nothing to clean up here."
+                      : q
+                        ? "No duplicate groups match this filter. Clear the filter to see them again."
+                        : `Only system/cache duplicates were found (${hiddenNoise} hidden). Turn on “Show system/cache files” to see them.`}
+                  </p>
+                )}
                 {visibleGroups.map((g) => (
                   <div className="card" key={g.hash}>
                     <div className="card-h">
                       {human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span>
                       {g.noise && <span className="tag">system/cache</span>}
-                      <button className="link" onClick={() => selectAllButFirst(g)}>Keep first, tick the rest</button>
                     </div>
-                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)} />)}
+                    {g.paths.map((p) => (
+                      <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)}
+                        lockedReason={lastKeeper.get(p)} keep={kept.get(g.hash) === p}
+                        onKeep={selected.has(p) || kept.get(g.hash) !== p ? () => { keepOnly(g, p); setKept((m) => new Map(m).set(g.hash, p)); } : undefined} />
+                    ))}
                   </div>
                 ))}
               </>
@@ -283,30 +379,62 @@ export function App() {
 
       {selected.size > 0 && !plan && (
         <div className="bar">
-          <span>{selected.size} file(s) selected</span>
-          <button onClick={() => setSelected(new Set())}>Clear</button>
+          <span role="status">
+            {selected.size} file(s) selected
+            {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} hidden by the filter</span>}
+          </span>
+          <button onClick={() => { setSelected(new Set()); setKept(new Map()); }}>Clear</button>
           <button className="primary" onClick={previewArchive}>Preview archive…</button>
         </div>
       )}
 
       {plan && (
-        <div className="modal-bg" role="dialog" aria-modal="true" aria-label="Archive preview">
-          <div className="modal">
-            <h2>Preview: nothing has moved yet</h2>
-            <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">~/NEXUS_Archive</span>. Nothing is deleted, and you can undo this.</p>
-            <div className="scroll">
-              {plan.moves.map((m) => <div key={m.from} className="mono path" title={m.from}>{short(m.from)}</div>)}
-              {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>Skipped {short(r.path)}: {r.reason}</div>)}
-            </div>
-            <div className="row end">
-              <button onClick={() => setPlan(null)}>Cancel</button>
-              <button className="primary" disabled={busy || plan.moves.length === 0} onClick={confirmArchive}>
-                {busy ? "Moving…" : `Move ${plan.moves.length} file(s)`}
-              </button>
-            </div>
+        <PreviewModal onClose={() => { if (!busy) setPlan(null); }}>
+          <h2>Preview: nothing has moved yet</h2>
+          <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">~/NEXUS_Archive</span>. Nothing is deleted, and you can undo this.</p>
+          <div className="scroll">
+            {plan.moves.map((m) => <div key={m.from} className="mono path" title={m.from}>{short(m.from)}</div>)}
+            {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>Skipped {short(r.path)}: {r.reason}</div>)}
           </div>
-        </div>
+          <div className="row end">
+            <button onClick={() => setPlan(null)} disabled={busy}>Cancel</button>
+            <button className="primary" disabled={busy || plan.moves.length === 0} onClick={confirmArchive}>
+              {busy ? "Moving…" : `Move ${plan.moves.length} file(s)`}
+            </button>
+          </div>
+        </PreviewModal>
       )}
+    </div>
+  );
+}
+
+// Dialog shell: Esc closes, focus moves inside on open and returns to the opener on close,
+// and Tab stays within the dialog.
+function PreviewModal(props: { onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onClose = useRef(props.onClose);
+  onClose.current = props.onClose;
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const box = ref.current;
+    const focusables = () =>
+      Array.from(box?.querySelectorAll<HTMLElement>("button:not(:disabled), [href], input, [tabindex]:not([tabindex='-1'])") ?? []);
+    (focusables().find((el) => el.classList.contains("primary")) ?? box)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); onClose.current(); return; }
+      if (e.key !== "Tab") return;
+      const f = focusables();
+      if (f.length === 0) { e.preventDefault(); return; }
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); opener?.focus?.(); };
+  }, []);
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-label="Archive preview">
+      <div className="modal" ref={ref} tabIndex={-1}>{props.children}</div>
     </div>
   );
 }
@@ -321,12 +449,23 @@ function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; c
     </button>
   );
 }
-function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string }) {
+function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string; lockedReason?: string; keep?: boolean; onKeep?: () => void }) {
   return (
     <div className="prow">
-      {props.onToggle && <input type="checkbox" checked={!!props.checked} onChange={props.onToggle} aria-label={`Select ${props.p}`} />}
+      {props.onToggle && (
+        <input
+          type="checkbox"
+          checked={!!props.checked}
+          onChange={props.onToggle}
+          disabled={!!props.lockedReason}
+          title={props.lockedReason}
+          aria-label={props.lockedReason ? `${props.p} (kept: ${props.lockedReason})` : `Select ${props.p}`}
+        />
+      )}
       <div className="mono path" title={props.p}>{short(props.p)}</div>
+      {props.keep && <span className="tag keep">Keep</span>}
       {props.note && <span className="muted">{props.note}</span>}
+      {props.onKeep && !props.keep && <button className="link" onClick={props.onKeep}>Keep this one</button>}
       <button className="link" onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
     </div>
   );

@@ -4,3 +4,4 @@
 node_modules/
 app/dist/
 src-tauri/gen/
+.claude/

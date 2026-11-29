@@ -37,3 +37,6 @@ export interface RuleMove { rule: string; from: string; to: string; size: number
 export interface RulePlan {
   batch_id: string; moves: RuleMove[]; skipped: Rejected[]; rule_errors: string[]; total_bytes: number;
 }
+export interface MonitorStatus {
+  pending: number; pending_bytes: number; watching: string[]; problems: string[]; checks: number;
+}

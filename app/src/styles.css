@@ -71,3 +71,15 @@ main { padding-bottom: 70px; }
 .field input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
 .modal { overflow: auto; }
 .card-h { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.monitor { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin: 8px 0 4px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.monitor .login { margin-left: auto; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.on { background: #f79009; }
+.empty { padding: 24px 4px; }
+.prow input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.modal:focus { outline: none; }
+.keeprule { align-items: center; margin: 4px 0 10px; }
+.keeprule select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
+.tag.keep { background: var(--accent); color: #fff; margin-left: 0; }

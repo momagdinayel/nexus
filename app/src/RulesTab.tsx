@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Rule, RulePlan, RulesState } from "./types";
+import { listen } from "@tauri-apps/api/event";
+import type { MonitorStatus, Rule, RulePlan, RulesState } from "./types";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -29,12 +30,22 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const [mon, setMon] = useState<MonitorStatus | null>(null);
+  const [login, setLogin] = useState<boolean | null>(null);
+
   async function load() { setState(await invoke<RulesState>("rules_get")); }
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    invoke<MonitorStatus>("monitor_status").then(setMon).catch(() => {});
+    invoke<boolean>("autostart_get").then(setLogin).catch(() => setLogin(null));
+    // Live updates pushed by the background monitor.
+    const un = listen<MonitorStatus>("nexus:monitor", (e) => setMon(e.payload));
+    return () => { un.then((f) => f()); };
+  }, []);
 
   async function persist(rules: Rule[]) {
     setErr(null);
-    try { await invoke("rules_save", { rules }); await load(); setPlan(null); }
+    try { await invoke("rules_save", { rules }); await load(); setPlan(null); invoke("monitor_refresh").catch(() => {}); }
     catch (e) { setErr(String(e)); }
   }
 
@@ -50,7 +61,7 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
     try {
       const r = await invoke<{ moved: number; failed: { path: string; reason: string }[] }>("rules_apply");
       setMsg(`Moved ${r.moved} file(s).${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
-      setPlan(null); onChanged();
+      setPlan(null); onChanged(); invoke("monitor_refresh").catch(() => {});
     } catch (e) { setErr(String(e)); }
     finally { setBusy(false); }
   }
@@ -78,6 +89,21 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
         A rule moves matching files from one folder to another. It only looks at files directly in the watched folder (not inside project folders),
         never overwrites anything, and never deletes. You always preview first, and every run can be undone in History.
       </p>
+
+      <div className="monitor" role="status">
+        <span className={mon && mon.pending > 0 ? "dot on" : "dot"} />
+        {mon === null ? "Checking…"
+          : mon.problems.length ? `Watcher: ${mon.problems[0]}`
+          : mon.watching.length === 0 ? "Watcher is idle: turn on a rule to start watching a folder."
+          : mon.pending === 0 ? `Watching ${mon.watching.length} folder(s). Nothing to organize.`
+          : `${mon.pending} file(s) waiting to be organized. Press Preview to review them.`}
+        <label className="toggle login">
+          <input type="checkbox" checked={!!login} disabled={login === null}
+            onChange={async (e) => { try { setLogin(await invoke<boolean>("autostart_set", { enabled: e.target.checked })); } catch (x) { setErr(String(x)); } }} />
+          Start NEXUS at login (stays in the menu bar)
+        </label>
+      </div>
+      <p className="muted">The watcher only tells you; it never moves a file by itself.</p>
 
       {state.error && <p className="error" role="alert">Your rules file has a problem and was not loaded: {state.error}</p>}
       {err && <p className="error" role="alert">{err}</p>}

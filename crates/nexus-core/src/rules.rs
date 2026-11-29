@@ -215,6 +215,36 @@ fn matches(rule: &Rule, f: &FileEntry, now: i64) -> bool {
     true
 }
 
+/// Direct files of each folder the enabled rules watch, plus the marker-file check the
+/// project protection needs. Rules only ever look at direct children, so this is all the
+/// data planning needs, and it is far cheaper than a recursive scan (it is what the menu-bar
+/// monitor runs on every change).
+pub fn list_watched_files(set: &RuleSet) -> Vec<FileEntry> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for rule in set.rules.iter().filter(|r| r.enabled) {
+        let dir = canonical_or_self(&expand_home(&rule.watch));
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            if !md.is_file() {
+                continue; // folders and symlinks-to-folders are not listed
+            }
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            out.push(FileEntry { path: e.path(), size: md.len(), mtime });
+        }
+    }
+    out
+}
+
 /// Build a preview of everything the enabled rules would move. Touches nothing.
 ///
 /// `files` must come from a scan that covers each rule's `watch` folder; files outside

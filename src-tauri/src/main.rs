@@ -4,7 +4,10 @@ use nexus_core::*;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{Emitter, Manager};
+use std::time::{Duration, Instant};
 
 /// The scan currently running (at most one). Shared with the progress/cancel commands.
 #[derive(Default)]
@@ -167,6 +170,42 @@ fn archive_undo(batch_id: String) -> Result<UndoResult, String> {
     undo_batch(&archive_root(), &batch_id)
 }
 
+#[derive(Serialize)]
+struct FileTime {
+    path: String,
+    /// Modified time (unix seconds); None if unreadable or outside the scanned folders.
+    mtime: Option<i64>,
+}
+
+/// Modified times for files inside the scanned folders. Metadata only: contents are never
+/// read, and anything outside `roots` is reported as unknown.
+#[tauri::command]
+async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTime>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots: Vec<PathBuf> = to_paths(roots)
+            .into_iter()
+            .filter_map(|r| r.canonicalize().ok())
+            .collect();
+        files
+            .into_iter()
+            .map(|f| {
+                let p = PathBuf::from(&f);
+                let mtime = p
+                    .canonicalize()
+                    .ok()
+                    .filter(|c| roots.iter().any(|r| c.starts_with(r)))
+                    .and_then(|c| std::fs::metadata(c).ok())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64);
+                FileTime { path: f, mtime }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Show a file in Finder (reveal, never open or run it).
 #[tauri::command]
 fn reveal_in_finder(path: String) -> Result<(), String> {
@@ -224,16 +263,7 @@ fn rules_add_examples() -> Result<RulesState, String> {
 /// supplies a plan or a file list, so it cannot ask for anything the rules do not allow.
 fn plan_from_disk() -> Result<RulePlan, String> {
     let set = load_rules(&rules_path())?;
-    let roots: Vec<PathBuf> = set
-        .rules
-        .iter()
-        .filter(|r| r.enabled)
-        .map(|r| canonical_or_self(&expand_home(&r.watch)))
-        .filter(|p| p.is_dir())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let files = if roots.is_empty() { Vec::new() } else { walk(&roots, &ScanOptions::default()).files };
+    let files = list_watched_files(&set);
     Ok(plan_rules(&set, &files, now_unix()))
 }
 
@@ -273,19 +303,150 @@ async fn pick_folders() -> Vec<String> {
         .collect()
 }
 
+
+// ---------- menu-bar monitor ----------
+
+/// Holds the running monitor and the tray handle so menu text can be updated.
+#[derive(Default)]
+struct MonitorState {
+    monitor: Mutex<Option<Monitor>>,
+}
+
+/// Status line shown in the menu and used for the tray tooltip. Pure, so it is tested.
+fn tray_text(st: &MonitorStatus) -> (String, String) {
+    if !st.problems.is_empty() {
+        return ("Rules need attention".into(), "NEXUS: a rule has a problem".into());
+    }
+    match st.pending {
+        0 => ("Nothing to organize".into(), "NEXUS: nothing to organize".into()),
+        1 => ("1 file waiting to be organized".into(), "NEXUS: 1 file waiting".into()),
+        n => (format!("{n} files waiting to be organized"), format!("NEXUS: {n} files waiting")),
+    }
+}
+
+fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tab: Option<&str>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if let Some(t) = tab {
+            let _ = w.emit("nexus:goto", t);
+        }
+    }
+}
+
+#[tauri::command]
+fn monitor_status(state: tauri::State<'_, MonitorState>) -> MonitorStatus {
+    state.monitor.lock().unwrap().as_ref().map(|m| m.status()).unwrap_or_default()
+}
+
+/// Called by the UI after it saved rules or applied a plan, so the count updates at once.
+#[tauri::command]
+fn monitor_refresh(state: tauri::State<'_, MonitorState>) {
+    if let Some(m) = state.monitor.lock().unwrap().as_ref() {
+        m.refresh();
+    }
+}
+
+#[tauri::command]
+fn autostart_get<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+/// Start at login is OFF until the user turns it on here.
+#[tauri::command]
+fn autostart_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let l = app.autolaunch();
+    if enabled { l.enable() } else { l.disable() }.map_err(|e| e.to_string())?;
+    l.is_enabled().map_err(|e| e.to_string())
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let handle = app.handle().clone();
+
+    let status_item = MenuItem::with_id(app, "status", "Checking…", false, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open NEXUS", true, None::<&str>)?;
+    let review = MenuItem::with_id(app, "review", "Review and organize…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit NEXUS", true, Some("CmdOrCtrl+Q"))?;
+    let menu = Menu::with_items(
+        app,
+        &[&status_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
+
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
+    let tray: TrayIcon<tauri::Wry> = TrayIconBuilder::with_id("nexus")
+        .icon_templated(icon) // a template image: adapts to light/dark menu bars
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .tooltip("NEXUS")
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main(app, None),
+            "review" => show_main(app, Some("rules")),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+
+    // The monitor thread updates the menu text and tooltip when the count changes.
+    let (status_item2, tray2, h2) = (status_item.clone(), tray.clone(), handle.clone());
+    let monitor = Monitor::start(
+        rules_path(),
+        Duration::from_millis(1500),
+        Duration::from_secs(15 * 60),
+        move |st| {
+            let (line, tip) = tray_text(st);
+            let _ = status_item2.set_text(line);
+            let _ = tray2.set_tooltip(Some(tip));
+            // macOS shows a short text next to the icon; nothing when there is nothing to do.
+            #[cfg(target_os = "macos")]
+            let _ = tray2.set_title(if st.pending > 0 && st.problems.is_empty() { Some(st.pending.to_string()) } else { None });
+            let _ = h2.emit("nexus:monitor", st.clone());
+        },
+    );
+    *handle.state::<MonitorState>().monitor.lock().unwrap() = Some(monitor);
+    Ok(())
+}
+
 /// Builds the app with every command registered. `main` and the tests share this, so
 /// the tests exercise the same IPC surface the UI uses.
 fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
     tauri::Builder::<R>::new()
         .manage(ScanState::default())
+        .manage(MonitorState::default())
         .invoke_handler(tauri::generate_handler![
+            monitor_status, monitor_refresh, autostart_get, autostart_set,
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
-            reveal_in_finder, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
+            reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
 
 fn main() {
     builder::<tauri::Wry>()
+        // A second launch (Dock click, login item, `open`) shows the running app instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--background"]),
+        ))
+        .setup(|app| {
+            setup_tray(app)?;
+            // Started at login with --background: stay in the menu bar, no window.
+            if std::env::args().any(|a| a == "--background") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            Ok(())
+        })
+        // Closing the window hides it; the monitor keeps running. Quit lives in the menu.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running NEXUS");
 }
@@ -306,9 +467,11 @@ mod tests {
     fn app() -> tauri::App<MockRuntime> {
         let b = mock_builder()
             .manage(ScanState::default())
+            .manage(MonitorState::default())
             .invoke_handler(tauri::generate_handler![
+                monitor_status, monitor_refresh,
                 scan, scan_progress, scan_cancel, archive_preview, archive_execute,
-                archive_batches, archive_undo, reveal_in_finder, rules_get, rules_save,
+                archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
         b.build(mock_context(noop_assets())).expect("build app")
@@ -536,6 +699,44 @@ mod tests {
         let e = call(&app, "rules_apply", json!({})).unwrap_err();
         assert!(e.to_string().contains("Fix the rule problems"), "{e}");
         assert!(watch.join("a.pdf").exists());
+    }
+
+    #[test]
+    fn tray_text_covers_every_state() {
+        let mut st = MonitorStatus::default();
+        assert_eq!(tray_text(&st).0, "Nothing to organize");
+        st.pending = 1;
+        assert_eq!(tray_text(&st).0, "1 file waiting to be organized");
+        st.pending = 12;
+        assert_eq!(tray_text(&st).0, "12 files waiting to be organized");
+        assert_eq!(tray_text(&st).1, "NEXUS: 12 files waiting");
+        st.problems.push("x".into());
+        assert_eq!(tray_text(&st).0, "Rules need attention", "problems win over counts");
+    }
+
+    #[test]
+    fn monitor_commands_work_before_and_after_a_monitor_exists() {
+        let (_g, _d, root) = rules_env();
+        let watch = root.join("W");
+        write(&watch, "a.pdf", b"1");
+        let app = app();
+        // No monitor running (tests do not start the tray): an empty status, never an error.
+        assert_eq!(call(&app, "monitor_status", json!({})).unwrap()["pending"], 0);
+        call(&app, "monitor_refresh", json!({})).expect("refresh with no monitor must not fail");
+        // With one running, the command reports its live status.
+        call(&app, "rules_save", json!({ "rules": [pdf_rule(&watch, &root.join("X"), true)] })).unwrap();
+        let m = Monitor::start(rules_path(), Duration::from_millis(50), Duration::from_secs(3600), |_| {});
+        *app.state::<MonitorState>().monitor.lock().unwrap() = Some(m);
+        let start = Instant::now();
+        loop {
+            let st = call(&app, "monitor_status", json!({})).unwrap();
+            if st["pending"] == 1 {
+                assert!(st["watching"].as_array().unwrap().len() == 1);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "monitor never reported the file: {st}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     #[test]

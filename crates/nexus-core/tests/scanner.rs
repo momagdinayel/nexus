@@ -767,3 +767,224 @@ fn home_expansion() {
     assert_eq!(expand_home("/abs/path"), PathBuf::from("/abs/path"));
     assert_eq!(expand_home("relative"), PathBuf::from("relative"));
 }
+
+#[test]
+fn shallow_listing_gives_the_same_plan_and_keeps_project_protection() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, proj, dest) = (root.join("W"), root.join("proj"), root.join("X"));
+    w(&watch, "a.pdf", b"1");
+    w(&watch, "sub/deep.pdf", b"2");
+    w(&proj, "package.json", b"{}");
+    w(&proj, "spec.pdf", b"3");
+    let mk = |dir: &Path| {
+        let mut r = rule("PDF", dir, &dest);
+        r.extensions = vec!["pdf".into()];
+        RuleSet { rules: vec![r] }
+    };
+
+    // Normal folder: shallow listing sees only direct files and plans exactly the same moves.
+    let set = mk(&watch);
+    let shallow = list_watched_files(&set);
+    assert_eq!(shallow.len(), 1, "direct files only: {shallow:?}");
+    let a = plan_rules(&set, &shallow, now_unix());
+    let b = plan_rules(&set, &scan_files(&watch), now_unix());
+    let from = |p: &RulePlan| p.moves.iter().map(|m| m.from.clone()).collect::<Vec<_>>();
+    assert_eq!(from(&a), from(&b));
+
+    // Project folder: the marker file is a direct file, so protection still applies.
+    let set = mk(&proj);
+    let plan = plan_rules(&set, &list_watched_files(&set), now_unix());
+    assert!(plan.moves.is_empty(), "{plan:?}");
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("software project")));
+
+    // Disabled rules and missing folders list nothing and do not panic.
+    let mut off = mk(&watch);
+    off.rules[0].enabled = false;
+    assert!(list_watched_files(&off).is_empty());
+    assert!(list_watched_files(&mk(&root.join("nope"))).is_empty());
+}
+
+// ---------- monitor (menu-bar watcher) ----------
+
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(20) {
+        if cond() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+fn write_rules(path: &Path, watch: &Path, to: &Path) {
+    let mut r = rule("PDFs", watch, to);
+    r.extensions = vec!["pdf".into()];
+    save_rules(path, &RuleSet { rules: vec![r] }).unwrap();
+}
+
+#[test]
+fn check_now_counts_pending_files_and_reports_problems() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, rules) = (root.join("W"), root.join("rules.json"));
+    w(&watch, "a.pdf", b"1");
+    w(&watch, "b.pdf", b"22");
+    w(&watch, "c.txt", b"3");
+    assert_eq!(check_now(&rules).pending, 0, "no rules file = nothing pending");
+    write_rules(&rules, &watch, &root.join("X"));
+    let st = check_now(&rules);
+    assert_eq!((st.pending, st.pending_bytes), (2, 3));
+    assert_eq!(st.watching, vec![watch.clone()]);
+    fs::write(&rules, "{ broken").unwrap();
+    assert!(!check_now(&rules).problems.is_empty(), "a broken rules file is surfaced");
+}
+
+#[test]
+fn monitor_notices_new_files_and_removed_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, rules) = (root.join("W"), root.join("rules.json"));
+    fs::create_dir_all(&watch).unwrap();
+    write_rules(&rules, &watch, &root.join("X"));
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let s2 = Arc::clone(&seen);
+    let m = Monitor::start(rules.clone(), std::time::Duration::from_millis(100), HOUR, move |st| {
+        s2.lock().unwrap().push(st.pending);
+    });
+    wait_until("initial status", || !seen.lock().unwrap().is_empty());
+    assert_eq!(m.status().pending, 0);
+
+    // A new matching file appears -> pending becomes 1 without anyone asking.
+    fs::write(watch.join("new.pdf"), b"x").unwrap();
+    wait_until("pending to become 1", || m.status().pending == 1);
+
+    // A non-matching file changes nothing.
+    fs::write(watch.join("note.txt"), b"x").unwrap();
+    // The file goes away -> back to 0.
+    fs::remove_file(watch.join("new.pdf")).unwrap();
+    wait_until("pending back to 0", || m.status().pending == 0);
+    assert!(seen.lock().unwrap().contains(&1), "the callback saw the pending file");
+    m.stop();
+}
+
+#[test]
+fn a_burst_of_writes_is_debounced_into_few_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, rules) = (root.join("W"), root.join("rules.json"));
+    fs::create_dir_all(&watch).unwrap();
+    write_rules(&rules, &watch, &root.join("X"));
+    let m = Monitor::start(rules, std::time::Duration::from_millis(300), HOUR, |_| {});
+    wait_until("first check", || m.status().checks >= 1);
+    let before = m.status().checks;
+
+    // A download-like burst: one file written 200 times in quick succession.
+    for i in 0..200 {
+        fs::write(watch.join("big.pdf"), vec![1u8; 1024 + i]).unwrap();
+    }
+    wait_until("the burst to be noticed", || m.status().pending == 1);
+    std::thread::sleep(std::time::Duration::from_millis(800)); // let any stragglers settle
+    let extra = m.status().checks - before;
+    assert!((1..=8).contains(&extra), "200 writes caused {extra} re-checks (should be a handful)");
+    m.stop();
+}
+
+#[test]
+fn editing_the_rules_file_changes_what_is_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (w1, w2, rules) = (root.join("W1"), root.join("W2"), root.join("rules.json"));
+    w(&w1, "a.pdf", b"1");
+    fs::create_dir_all(&w2).unwrap();
+    write_rules(&rules, &w1, &root.join("X"));
+    let m = Monitor::start(rules.clone(), std::time::Duration::from_millis(100), HOUR, |_| {});
+    wait_until("watching W1", || m.status().watching == vec![w1.clone()]);
+    assert_eq!(m.status().pending, 1);
+
+    // The user edits the rules to watch W2 instead.
+    write_rules(&rules, &w2, &root.join("X"));
+    wait_until("watching W2", || m.status().watching == vec![w2.clone()]);
+    assert_eq!(m.status().pending, 0);
+    // New files in the OLD folder must no longer matter, and new files in W2 must.
+    fs::write(w2.join("n.pdf"), b"x").unwrap();
+    wait_until("W2 file noticed", || m.status().pending == 1);
+    m.stop();
+}
+
+#[test]
+fn the_monitor_never_moves_or_deletes_anything() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, dest, rules) = (root.join("W"), root.join("X"), root.join("rules.json"));
+    w(&watch, "a.pdf", b"keep me");
+    write_rules(&rules, &watch, &dest);
+    let m = Monitor::start(rules, std::time::Duration::from_millis(50), HOUR, |_| {});
+    wait_until("pending 1", || m.status().pending == 1);
+    fs::write(watch.join("b.pdf"), b"x").unwrap();
+    wait_until("pending 2", || m.status().pending == 2);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    m.stop();
+    assert_eq!(fs::read(watch.join("a.pdf")).unwrap(), b"keep me");
+    assert!(watch.join("b.pdf").exists());
+    assert!(!dest.exists(), "the destination folder must not even be created");
+}
+
+#[test]
+fn stop_returns_promptly_and_drop_does_not_hang() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let rules = root.join("rules.json");
+    write_rules(&rules, &root.join("W"), &root.join("X"));
+    let t = std::time::Instant::now();
+    let m = Monitor::start(rules.clone(), std::time::Duration::from_millis(100), HOUR, |_| {});
+    m.stop();
+    let m2 = Monitor::start(rules, std::time::Duration::from_millis(100), HOUR, |_| {});
+    drop(m2);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn the_monitor_rechecks_periodically_even_without_file_events() {
+    // Age-based rules start matching purely because time passes, with no file event.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, rules) = (root.join("W"), root.join("rules.json"));
+    fs::create_dir_all(&watch).unwrap();
+    write_rules(&rules, &watch, &root.join("X"));
+    let m = Monitor::start(rules, std::time::Duration::from_millis(50), std::time::Duration::from_millis(150), |_| {});
+    wait_until("several timer-driven checks", || m.status().checks >= 4);
+    m.stop();
+}
+
+#[test]
+fn writes_to_the_hash_cache_next_to_rules_json_do_not_wake_the_monitor() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, rules) = (root.join("W"), root.join("cfg").join("rules.json"));
+    fs::create_dir_all(&watch).unwrap();
+    write_rules(&rules, &watch, &root.join("X"));
+    let m = Monitor::start(rules.clone(), std::time::Duration::from_millis(50), HOUR, |_| {});
+    wait_until("first check", || m.status().checks >= 1);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let before = m.status().checks;
+
+    // A scan writing the hash cache (the same folder as rules.json).
+    for i in 0..100 {
+        fs::write(rules.parent().unwrap().join("cache.db"), vec![0u8; 100 + i]).unwrap();
+        fs::write(rules.parent().unwrap().join("cache.db-wal"), vec![0u8; 50 + i]).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(m.status().checks, before, "cache writes must not trigger re-checks");
+
+    // ...but saving rules.json itself must.
+    let mut r = rule("PDFs", &watch, &root.join("Y"));
+    r.extensions = vec!["pdf".into()];
+    save_rules(&rules, &RuleSet { rules: vec![r] }).unwrap();
+    wait_until("a re-check after rules.json changed", || m.status().checks > before);
+    m.stop();
+}

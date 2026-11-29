@@ -156,18 +156,7 @@ fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             });
-            // Scan only the folders the enabled rules watch (direct files only matter, but
-            // the project check needs marker files, so a normal walk of that folder is used).
-            let roots: Vec<PathBuf> = set
-                .rules
-                .iter()
-                .filter(|r| r.enabled)
-                .map(|r| canonical_or_self(&expand_home(&r.watch)))
-                .filter(|p| p.is_dir())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let files = if roots.is_empty() { Vec::new() } else { walk(&roots, &ScanOptions::default()).files };
+            let files = list_watched_files(&set);
             let plan = plan_rules(&set, &files, now_unix());
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan).unwrap());
