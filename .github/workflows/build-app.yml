@@ -1,0 +1,49 @@
+name: build-app
+
+# Manual only: Actions tab -> "build-app" -> Run workflow. Nothing is published; the
+# installers are attached to the run as downloadable artifacts (kept 14 days).
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: app
+      # Run from the repo root: the tauri CLI finds src-tauri/ from there, and it runs
+      # `npm run build --prefix app` itself via beforeBuildCommand.
+      - run: ./app/node_modules/.bin/tauri build --bundles nsis
+        shell: bash
+      - name: List what was built
+        shell: bash
+        run: find target/release/bundle -type f \( -name "*.exe" -o -name "*.msi" \) -exec ls -l {} \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-windows-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: app
+      - run: ./app/node_modules/.bin/tauri build --bundles dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-macos-dmg
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
