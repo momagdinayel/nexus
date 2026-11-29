@@ -16,6 +16,8 @@ pub struct DupeGroup {
     pub paths: Vec<PathBuf>,
     /// Bytes recoverable if all but one copy were removed (informational only).
     pub wasted_bytes: u64,
+    /// Every copy is a system/cache/temp file (`.DS_Store`, `.lastUpdated`, ...).
+    pub noise: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -130,11 +132,13 @@ pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64
         if paths.len() > 1 {
             paths.sort();
             let wasted_bytes = size * (paths.len() as u64 - 1);
+            let noise = paths.iter().all(|p| crate::noise::is_noise(p));
             report.groups.push(DupeGroup {
                 hash,
                 size,
                 paths,
                 wasted_bytes,
+                noise,
             });
         }
     }

@@ -95,9 +95,9 @@ pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
         }
     }
 
-    out.git_roots = Arc::try_unwrap(git_roots)
-        .map(|m| m.into_inner().unwrap())
-        .unwrap_or_default();
+    // Do not `Arc::try_unwrap` here: jwalk's worker threads may still hold a clone of
+    // the closure, which made this silently return an empty list (a race).
+    out.git_roots = std::mem::take(&mut *git_roots.lock().unwrap());
     out.git_roots.sort();
     out.git_roots.dedup();
     out

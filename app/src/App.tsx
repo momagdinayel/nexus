@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ScanReport } from "./types";
+import type { ArchivePlan, DupeGroup, Journal, ScanReport } from "./types";
 
-type Tab = "dupes" | "similar" | "projects" | "secrets";
+type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -17,8 +17,13 @@ export function App() {
   const [report, setReport] = useState<ScanReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("dupes");
   const [query, setQuery] = useState("");
+  const [showNoise, setShowNoise] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [plan, setPlan] = useState<ArchivePlan | null>(null);
+  const [batches, setBatches] = useState<Journal[]>([]);
 
   async function addFolder() {
     const list = await invoke<string[]>("pick_folders");
@@ -26,8 +31,8 @@ export function App() {
     setFolders((f) => Array.from(new Set([...f, ...list])));
   }
 
-  async function runScan() {
-    setBusy(true); setError(null);
+  async function runScan(keepNotice = false) {
+    setBusy(true); setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setPlan(null);
     try {
       setReport(await invoke<ScanReport>("scan", { paths: folders }));
     } catch (e) {
@@ -37,27 +42,78 @@ export function App() {
     }
   }
 
+  const toggle = (p: string) =>
+    setSelected((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
+
+  // "Keep one": tick every copy in a group except the first, so at least one always stays.
+  const selectAllButFirst = (g: DupeGroup) =>
+    setSelected((s) => { const n = new Set(s); g.paths.slice(1).forEach((p) => n.add(p)); return n; });
+
+  async function previewArchive() {
+    if (!report) return;
+    setError(null);
+    setPlan(await invoke<ArchivePlan>("archive_preview", { files: [...selected], roots: report.roots }));
+  }
+
+  async function confirmArchive() {
+    if (!report || !plan) return;
+    setBusy(true); setError(null);
+    try {
+      const r = await invoke<{ batch_id: string; moved: number; failed: { path: string; reason: string }[] }>(
+        "archive_execute", { files: plan.moves.map((m) => m.from), roots: report.roots });
+      setNotice(`Moved ${r.moved} file(s) to ~/NEXUS_Archive.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
+      setPlan(null); setSelected(new Set());
+      await runScan(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadHistory() {
+    setBatches(await invoke<Journal[]>("archive_batches"));
+  }
+  async function undo(id: string) {
+    setError(null);
+    try {
+      const r = await invoke<{ restored: number; failed: { path: string; reason: string }[] }>("archive_undo", { batchId: id });
+      setNotice(`Restored ${r.restored} file(s).${r.failed.length ? ` ${r.failed.length} could not be restored (a file already exists there); they remain safe in the archive.` : ""}`);
+      await loadHistory();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   const q = query.trim().toLowerCase();
   const match = (paths: string[]) => !q || paths.some((p) => p.toLowerCase().includes(q));
 
-  const reclaimable = useMemo(
-    () => report?.duplicates.groups.reduce((s, g) => s + g.wasted_bytes, 0) ?? 0,
-    [report],
+  const visibleGroups = useMemo(
+    () => (report?.duplicates.groups ?? []).filter((g) => (showNoise || !g.noise) && match(g.paths)),
+    [report, showNoise, q], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  const hiddenNoise = (report?.duplicates.groups ?? []).filter((g) => g.noise).length;
+  const reclaimable = useMemo(
+    () => (report?.duplicates.groups ?? []).filter((g) => showNoise || !g.noise).reduce((s, g) => s + g.wasted_bytes, 0),
+    [report, showNoise],
+  );
+
+  const pick = (t: Tab) => { setTab(t); if (t === "history") loadHistory(); };
 
   return (
     <div className="app">
       <header>
         <h1>NEXUS</h1>
-        <span className="badge">read-only</span>
+        <span className="badge">never deletes</span>
       </header>
 
       <section className="panel">
         <div className="row">
           <button onClick={addFolder} disabled={busy}>Add folder…</button>
-          <button className="primary" onClick={runScan} disabled={busy || folders.length === 0}>
-            {busy ? "Scanning…" : "Scan"}
+          <button className="primary" onClick={() => runScan()} disabled={busy || folders.length === 0}>
+            {busy ? "Working…" : "Scan"}
           </button>
+          <button className="ghost" onClick={() => pick("history")}>History</button>
         </div>
         {folders.length === 0 ? (
           <p className="muted">NEXUS scans only folders you choose. Nothing is scanned by default.</p>
@@ -72,49 +128,84 @@ export function App() {
           </ul>
         )}
         {error && <p className="error" role="alert">{error}</p>}
+        {notice && <p className="ok" role="status">{notice}</p>}
       </section>
 
-      {report && (
+      {(report || tab === "history") && (
         <>
-          <section className="stats">
-            <Stat label="Files scanned" value={report.files_scanned.toLocaleString()} />
-            <Stat label="Duplicate groups" value={String(report.duplicates.groups.length)} />
-            <Stat label="Reclaimable" value={human(reclaimable)} />
-            <Stat label="Scan time" value={`${report.walk_ms + report.hash_ms} ms`} />
-          </section>
+          {report && (
+            <section className="stats">
+              <Stat label="Files scanned" value={report.files_scanned.toLocaleString()} />
+              <Stat label="Duplicate groups" value={String(visibleGroups.length)} />
+              <Stat label="Reclaimable" value={human(reclaimable)} />
+              <Stat label="Scan time" value={`${report.walk_ms + report.hash_ms} ms`} />
+            </section>
+          )}
 
           <nav className="tabs">
-            <TabBtn id="dupes" tab={tab} set={setTab} n={report.duplicates.groups.length}>True duplicates</TabBtn>
-            <TabBtn id="similar" tab={tab} set={setTab} n={report.similar.length}>Similar names</TabBtn>
-            <TabBtn id="projects" tab={tab} set={setTab} n={report.projects.length}>Projects</TabBtn>
-            <TabBtn id="secrets" tab={tab} set={setTab} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
+            {report && <>
+              <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>True duplicates</TabBtn>
+              <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>Duplicate folders</TabBtn>
+              <TabBtn id="similar" tab={tab} set={pick} n={report.similar.length}>Similar names</TabBtn>
+              <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>Projects</TabBtn>
+              <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
+            </>}
+            <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
             <input className="search" placeholder="Filter by path…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
 
           <main>
-            {tab === "dupes" && (
+            {report && tab === "dupes" && (
               <>
-                <p className="muted">Identical content (full BLAKE3 match), regardless of filename.</p>
-                {report.duplicates.groups.filter((g) => match(g.paths)).map((g) => (
+                <div className="row between">
+                  <p className="muted">Identical content (full BLAKE3 match), regardless of filename. Tick the copies to archive.</p>
+                  <label className="toggle">
+                    <input type="checkbox" checked={showNoise} onChange={(e) => setShowNoise(e.target.checked)} />
+                    Show system/cache files{hiddenNoise > 0 && !showNoise ? ` (${hiddenNoise} hidden)` : ""}
+                  </label>
+                </div>
+                {visibleGroups.map((g) => (
                   <div className="card" key={g.hash}>
-                    <div className="card-h">{human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span></div>
-                    {g.paths.map((p) => <Path key={p} p={p} />)}
+                    <div className="card-h">
+                      {human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span>
+                      {g.noise && <span className="tag">system/cache</span>}
+                      <button className="link" onClick={() => selectAllButFirst(g)}>Keep first, tick the rest</button>
+                    </div>
+                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)} />)}
                   </div>
                 ))}
               </>
             )}
-            {tab === "similar" && (
+
+            {report && tab === "folders" && (
+              <>
+                <p className="muted">Folders whose files are mostly byte-identical copies of each other (any filename). Open both and decide which to keep.</p>
+                {report.duplicate_folders.filter((f) => match([f.a, f.b])).map((f) => (
+                  <div className="card" key={f.a + f.b}>
+                    <div className="card-h">
+                      {(f.similarity * 100).toFixed(0)}% identical <span className="muted">· {f.matched_files} files match · {human(f.shared_bytes)} shared</span>
+                    </div>
+                    <PathRow p={f.a} note={`${f.files_a} files`} />
+                    <PathRow p={f.b} note={`${f.files_b} files`} />
+                  </div>
+                ))}
+                {report.duplicate_folders.length === 0 && <p className="muted">No mirrored folders found.</p>}
+              </>
+            )}
+
+            {report && tab === "similar" && (
               <>
                 <p className="muted">Candidates only. NEXUS does not decide which file is newest or correct.</p>
                 {report.similar.filter((g) => match(g.paths)).map((g, i) => (
                   <div className="card" key={i}>
                     <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? "versions / copies" : "archive beside folder"}</span></div>
-                    {g.paths.map((p) => <Path key={p} p={p} />)}
+                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
                   </div>
                 ))}
               </>
             )}
-            {tab === "projects" && (
+
+            {report && tab === "projects" && (
               <table>
                 <thead><tr><th>Project</th><th>Stack</th><th>Git</th><th>Location</th></tr></thead>
                 <tbody>
@@ -126,16 +217,61 @@ export function App() {
                 </tbody>
               </table>
             )}
-            {tab === "secrets" && (
+
+            {report && tab === "secrets" && (
               <>
                 <p className="muted">Filename hints only. File contents are never read, so this is a hint, not a guarantee.</p>
                 {report.secret_name_warnings.filter((s) => match([s.path])).map((s) => (
-                  <div className="row-item" key={s.path}><Path p={s.path} /><span className="tag">{s.reason}</span></div>
+                  <div className="row-item" key={s.path}><PathRow p={s.path} /><span className="tag">{s.reason}</span></div>
+                ))}
+              </>
+            )}
+
+            {tab === "history" && (
+              <>
+                <p className="muted">Everything NEXUS moved is in <span className="mono">~/NEXUS_Archive</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
+                {batches.length === 0 && <p className="muted">Nothing archived yet.</p>}
+                {batches.map((b) => (
+                  <div className="card" key={b.batch_id}>
+                    <div className="card-h">
+                      {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {b.moves.length} file(s)</span>
+                      {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
+                    </div>
+                    {b.moves.slice(0, 5).map((m) => <div className="mono path" key={m.from} title={m.from}>{short(m.from)}</div>)}
+                    {b.moves.length > 5 && <div className="muted">…and {b.moves.length - 5} more</div>}
+                  </div>
                 ))}
               </>
             )}
           </main>
         </>
+      )}
+
+      {selected.size > 0 && !plan && (
+        <div className="bar">
+          <span>{selected.size} file(s) selected</span>
+          <button onClick={() => setSelected(new Set())}>Clear</button>
+          <button className="primary" onClick={previewArchive}>Preview archive…</button>
+        </div>
+      )}
+
+      {plan && (
+        <div className="modal-bg" role="dialog" aria-modal="true" aria-label="Archive preview">
+          <div className="modal">
+            <h2>Preview: nothing has moved yet</h2>
+            <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">~/NEXUS_Archive</span>. Nothing is deleted, and you can undo this.</p>
+            <div className="scroll">
+              {plan.moves.map((m) => <div key={m.from} className="mono path" title={m.from}>{short(m.from)}</div>)}
+              {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>Skipped {short(r.path)}: {r.reason}</div>)}
+            </div>
+            <div className="row end">
+              <button onClick={() => setPlan(null)}>Cancel</button>
+              <button className="primary" disabled={busy || plan.moves.length === 0} onClick={confirmArchive}>
+                {busy ? "Moving…" : `Move ${plan.moves.length} file(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -151,6 +287,13 @@ function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n: number; ch
     </button>
   );
 }
-function Path({ p }: { p: string }) {
-  return <div className="mono path" title={p}>{short(p)}</div>;
+function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string }) {
+  return (
+    <div className="prow">
+      {props.onToggle && <input type="checkbox" checked={!!props.checked} onChange={props.onToggle} aria-label={`Select ${props.p}`} />}
+      <div className="mono path" title={props.p}>{short(props.p)}</div>
+      {props.note && <span className="muted">{props.note}</span>}
+      <button className="link" onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
+    </div>
+  );
 }

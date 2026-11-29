@@ -1,0 +1,287 @@
+//! Safe cleanup: files are MOVED into an archive folder (never deleted), with a
+//! journal that records every original path so a whole batch can be undone.
+//!
+//! Flow: `plan_archive` (pure preview, touches nothing) -> `execute_archive`
+//! (moves, writes journal) -> `undo_batch` (moves everything back).
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlannedMove {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Rejected {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchivePlan {
+    pub batch_id: String,
+    pub moves: Vec<PlannedMove>,
+    pub rejected: Vec<Rejected>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Journal {
+    pub batch_id: String,
+    pub created_at: i64,
+    pub moves: Vec<PlannedMove>,
+    /// Entries restored by `undo_batch`.
+    pub undone: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExecResult {
+    pub batch_id: String,
+    pub moved: usize,
+    pub failed: Vec<Rejected>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UndoResult {
+    pub restored: usize,
+    pub failed: Vec<Rejected>,
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn journal_dir(archive_root: &Path) -> PathBuf {
+    archive_root.join(".nexus-journal")
+}
+
+fn new_batch_id() -> String {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{:x}", now_secs(), t & 0xffff_ffff)
+}
+
+/// Build a preview. Nothing on disk is touched.
+///
+/// Every file must be a regular file (symlinks refused) that lies inside one of
+/// `allowed_roots` (the folders the user chose to scan) and outside `archive_root`.
+pub fn plan_archive(
+    paths: &[PathBuf],
+    allowed_roots: &[PathBuf],
+    archive_root: &Path,
+) -> ArchivePlan {
+    let archive_root = &crate::platform::canonical_or_self(archive_root);
+    let batch_id = new_batch_id();
+    let mut plan = ArchivePlan {
+        batch_id: batch_id.clone(),
+        moves: Vec::new(),
+        rejected: Vec::new(),
+        total_bytes: 0,
+    };
+    let mut seen = std::collections::HashSet::new();
+
+    for p in paths {
+        let reject = |plan: &mut ArchivePlan, why: &str| {
+            plan.rejected.push(Rejected {
+                path: p.clone(),
+                reason: why.to_string(),
+            })
+        };
+        if !p.is_absolute() {
+            reject(&mut plan, "path must be absolute");
+            continue;
+        }
+        let Ok(md) = fs::symlink_metadata(p) else {
+            reject(&mut plan, "file no longer exists");
+            continue;
+        };
+        if md.file_type().is_symlink() {
+            reject(&mut plan, "symlinks are never moved");
+            continue;
+        }
+        if !md.is_file() {
+            reject(&mut plan, "not a regular file");
+            continue;
+        }
+        let Ok(canon) = p.canonicalize() else {
+            reject(&mut plan, "cannot resolve path");
+            continue;
+        };
+        if canon.starts_with(archive_root) {
+            reject(&mut plan, "already inside the archive");
+            continue;
+        }
+        if !allowed_roots.iter().any(|r| canon.starts_with(r)) {
+            reject(&mut plan, "outside the folders you chose to scan");
+            continue;
+        }
+        if !seen.insert(canon.clone()) {
+            continue;
+        }
+        // Mirror the path RELATIVE to its scan root (prefixed with the root's folder
+        // name) under the batch folder, so names never collide and paths stay short.
+        let root = allowed_roots
+            .iter()
+            .filter(|r| canon.starts_with(r))
+            .max_by_key(|r| r.components().count())
+            .expect("checked above");
+        let mut rel = PathBuf::from(root.file_name().unwrap_or_default());
+        rel.push(canon.strip_prefix(root).unwrap_or(&canon));
+        let to = archive_root.join(&batch_id).join(rel);
+        plan.total_bytes += md.len();
+        plan.moves.push(PlannedMove {
+            from: canon,
+            to,
+            size: md.len(),
+        });
+    }
+    plan
+}
+
+fn hash_file(p: &Path) -> std::io::Result<blake3::Hash> {
+    let mut f = fs::File::open(p)?;
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize())
+}
+
+/// Move `from` to `to` without ever losing data. Same-volume uses rename;
+/// otherwise copy, verify the hash, and only then remove the original.
+fn safe_move(from: &Path, to: &Path) -> Result<(), String> {
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
+    }
+    if to.exists() {
+        return Err("destination already exists".into());
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to).map_err(|e| format!("copy: {e}"))?;
+    let ok = match (hash_file(from), hash_file(to)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !ok {
+        let _ = fs::remove_file(to);
+        return Err("copy verification failed; original left untouched".into());
+    }
+    fs::remove_file(from).map_err(|e| format!("remove original after verified copy: {e}"))
+}
+
+fn write_journal(archive_root: &Path, j: &Journal) -> Result<(), String> {
+    let dir = journal_dir(archive_root);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("{}.json.tmp", j.batch_id));
+    let fin = dir.join(format!("{}.json", j.batch_id));
+    fs::write(&tmp, serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    // Windows `rename` fails if the target exists (Unix replaces it atomically).
+    // Journals are rewritten (intent -> final), so remove the old one first on Windows.
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_file(&fin);
+    }
+    fs::rename(&tmp, &fin).map_err(|e| e.to_string())
+}
+
+/// Execute a previously previewed plan. The journal is written BEFORE any move
+/// (listing intended moves) and rewritten after, so a crash never loses track of files.
+pub fn execute_archive(plan: &ArchivePlan, archive_root: &Path) -> Result<ExecResult, String> {
+    let mut journal = Journal {
+        batch_id: plan.batch_id.clone(),
+        created_at: now_secs(),
+        moves: Vec::new(),
+        undone: false,
+    };
+    // Intent record first.
+    journal.moves = plan.moves.clone();
+    write_journal(archive_root, &journal)?;
+
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for m in &plan.moves {
+        match safe_move(&m.from, &m.to) {
+            Ok(()) => done.push(m.clone()),
+            Err(e) => failed.push(Rejected {
+                path: m.from.clone(),
+                reason: e,
+            }),
+        }
+    }
+    journal.moves = done.clone();
+    write_journal(archive_root, &journal)?;
+    Ok(ExecResult {
+        batch_id: plan.batch_id.clone(),
+        moved: done.len(),
+        failed,
+    })
+}
+
+pub fn list_batches(archive_root: &Path) -> Vec<Journal> {
+    let mut out: Vec<Journal> = fs::read_dir(journal_dir(archive_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.path()).ok()?).ok())
+        .collect();
+    out.sort_by_key(|j| std::cmp::Reverse(j.created_at));
+    out
+}
+
+/// Put every file of a batch back where it came from. Never overwrites: if the
+/// original location is occupied now, that file is reported and left in the archive.
+pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, String> {
+    if batch_id.contains('/') || batch_id.contains("..") {
+        return Err("invalid batch id".into());
+    }
+    let path = journal_dir(archive_root).join(format!("{batch_id}.json"));
+    let mut j: Journal =
+        serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?)
+            .map_err(|e| e.to_string())?;
+    let mut restored = 0;
+    let mut failed = Vec::new();
+    let mut remaining = Vec::new();
+    for m in j.moves.drain(..) {
+        if !m.to.exists() {
+            failed.push(Rejected {
+                path: m.from.clone(),
+                reason: "archived copy is missing".into(),
+            });
+            continue;
+        }
+        match safe_move(&m.to, &m.from) {
+            Ok(()) => restored += 1,
+            Err(e) => {
+                failed.push(Rejected {
+                    path: m.from.clone(),
+                    reason: e,
+                });
+                remaining.push(m);
+            }
+        }
+    }
+    j.undone = remaining.is_empty();
+    j.moves = remaining;
+    write_journal(archive_root, &j)?;
+    Ok(UndoResult { restored, failed })
+}

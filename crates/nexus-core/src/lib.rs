@@ -1,10 +1,15 @@
-//! NEXUS core: read-only workspace scanner.
+//! NEXUS core.
 //!
-//! Nothing in this crate writes to, moves, or deletes scanned files.
-//! The only thing it writes is its own SQLite hash cache.
+//! Scanning (walk, dupes, similar, projects, secrets) is strictly read-only.
+//! The only code that touches user files is `archive`: it never deletes, only moves
+//! files into an archive folder after an explicit plan, with a journal for undo.
 
+pub mod archive;
 pub mod cache;
 pub mod dupes;
+pub mod folders;
+pub mod noise;
+pub mod platform;
 pub mod projects;
 pub mod secrets;
 pub mod similar;
@@ -16,3 +21,10 @@ pub use projects::{find_projects, Project};
 pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
 pub use walk::{walk, FileEntry, ScanOptions, WalkResult};
+pub use archive::{
+    execute_archive, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
+    PlannedMove, Rejected, UndoResult,
+};
+pub use folders::{find_duplicate_folders, FolderPair};
+pub use noise::is_noise;
+pub use platform::{canonical_or_self, data_dir, default_archive_dir, default_cache_path, home_dir, reveal_in_file_manager};
