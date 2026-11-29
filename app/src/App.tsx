@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { RulesTab } from "./RulesTab";
 import type { ArchivePlan, DupeGroup, Journal, Progress, ScanReport } from "./types";
 
-type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history";
+type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -141,6 +142,7 @@ export function App() {
               {cancelling ? "Cancelling…" : "Cancel"}
             </button>
           )}
+          <button className="ghost" onClick={() => pick("rules")}>Rules</button>
           <button className="ghost" onClick={() => pick("history")}>History</button>
         </div>
         {folders.length === 0 ? (
@@ -160,7 +162,7 @@ export function App() {
         {notice && <p className="ok" role="status">{notice}</p>}
       </section>
 
-      {(report || tab === "history") && (
+      {(report || tab === "history" || tab === "rules") && (
         <>
           {report && (
             <section className="stats">
@@ -179,6 +181,7 @@ export function App() {
               <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>Projects</TabBtn>
               <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
             </>}
+            <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
             <input className="search" placeholder="Filter by path…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
@@ -256,6 +259,8 @@ export function App() {
               </>
             )}
 
+            {tab === "rules" && <RulesTab onChanged={loadHistory} />}
+
             {tab === "history" && (
               <>
                 <p className="muted">Everything NEXUS moved is in <span className="mono">~/NEXUS_Archive</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
@@ -263,7 +268,7 @@ export function App() {
                 {batches.map((b) => (
                   <div className="card" key={b.batch_id}>
                     <div className="card-h">
-                      {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {b.moves.length} file(s)</span>
+                      {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {b.moves.length} file(s){b.label ? ` · ${b.label}` : ""}</span>
                       {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
                     </div>
                     {b.moves.slice(0, 5).map((m) => <div className="mono path" key={m.from} title={m.from}>{short(m.from)}</div>)}
@@ -309,10 +314,10 @@ export function App() {
 function Stat({ label, value }: { label: string; value: string }) {
   return <div className="stat"><div className="stat-v">{value}</div><div className="stat-l">{label}</div></div>;
 }
-function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n: number; children: React.ReactNode }) {
+function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; children: React.ReactNode }) {
   return (
     <button className={props.tab === props.id ? "tab active" : "tab"} onClick={() => props.set(props.id)}>
-      {props.children} <span className="count">{props.n}</span>
+      {props.children}{props.n !== undefined && <> <span className="count">{props.n}</span></>}
     </button>
   );
 }

@@ -38,6 +38,9 @@ pub struct Journal {
     pub moves: Vec<PlannedMove>,
     /// Entries restored by `undo_batch`.
     pub undone: bool,
+    /// What created this batch (e.g. "Rules: Postman collections"). Absent in old journals.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,7 +67,7 @@ fn journal_dir(archive_root: &Path) -> PathBuf {
     archive_root.join(".nexus-journal")
 }
 
-fn new_batch_id() -> String {
+pub(crate) fn new_batch_id() -> String {
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -206,11 +209,22 @@ fn write_journal(archive_root: &Path, j: &Journal) -> Result<(), String> {
 /// Execute a previously previewed plan. The journal is written BEFORE any move
 /// (listing intended moves) and rewritten after, so a crash never loses track of files.
 pub fn execute_archive(plan: &ArchivePlan, archive_root: &Path) -> Result<ExecResult, String> {
+    execute_archive_labeled(plan, archive_root, None)
+}
+
+/// Same as `execute_archive`, recording what created the batch. The planned
+/// destinations may be anywhere; `archive_root` is only where the journal lives.
+pub fn execute_archive_labeled(
+    plan: &ArchivePlan,
+    archive_root: &Path,
+    label: Option<String>,
+) -> Result<ExecResult, String> {
     let mut journal = Journal {
         batch_id: plan.batch_id.clone(),
         created_at: now_secs(),
         moves: Vec::new(),
         undone: false,
+        label,
     };
     // Intent record first.
     journal.moves = plan.moves.clone();

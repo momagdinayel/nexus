@@ -62,10 +62,34 @@ enum Cmd {
         /// Files to archive (absolute paths).
         files: Vec<PathBuf>,
     },
+    /// Auto-organize rules: list, create a starter file, preview, apply. Always previews first.
+    Rules {
+        #[command(subcommand)]
+        action: RulesCmd,
+        /// Rules file (default: the app's rules.json).
+        #[arg(long, global = true)]
+        file: Option<PathBuf>,
+    },
     /// List archive batches.
     Batches { archive: PathBuf },
     /// Restore every file of a batch to its original location.
     Undo { archive: PathBuf, batch_id: String },
+}
+
+#[derive(Subcommand)]
+enum RulesCmd {
+    /// Show the rules and whether each is on.
+    List,
+    /// Write a starter rules file (all rules OFF). Refuses to overwrite an existing file.
+    Init,
+    /// Show what the enabled rules would move. Moves NOTHING.
+    Preview,
+    /// Move the files shown by `preview`. Undo with `nexus undo`.
+    Apply {
+        /// Required: confirms you reviewed the preview.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn default_cache() -> PathBuf {
@@ -99,6 +123,103 @@ fn check_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     ok
+}
+
+fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
+    let path = file.unwrap_or_else(rules_file_path);
+    match action {
+        RulesCmd::Init => {
+            if path.exists() {
+                eprintln!("error: {} already exists; not overwriting it.", path.display());
+                std::process::exit(1);
+            }
+            if let Err(e) = save_rules(&path, &example_rules()) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+            println!("Wrote {}\nAll starter rules are OFF. Edit the file, set \"enabled\": true, then run `nexus rules preview`.", path.display());
+        }
+        RulesCmd::List => {
+            let set = load_rules(&path).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            });
+            if set.rules.is_empty() {
+                println!("No rules in {} (create a starter file with `nexus rules init`).", path.display());
+            }
+            for r in &set.rules {
+                println!("{} {}\n    {} -> {}", if r.enabled { "[on ]" } else { "[off]" }, r.name, r.watch, r.move_to);
+            }
+        }
+        RulesCmd::Preview | RulesCmd::Apply { .. } => {
+            let set = load_rules(&path).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            });
+            // Scan only the folders the enabled rules watch (direct files only matter, but
+            // the project check needs marker files, so a normal walk of that folder is used).
+            let roots: Vec<PathBuf> = set
+                .rules
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| canonical_or_self(&expand_home(&r.watch)))
+                .filter(|p| p.is_dir())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let files = if roots.is_empty() { Vec::new() } else { walk(&roots, &ScanOptions::default()).files };
+            let plan = plan_rules(&set, &files, now_unix());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan).unwrap());
+                if !matches!(action, RulesCmd::Apply { .. }) {
+                    return;
+                }
+            } else {
+                println!("== Rules preview: {} files, {} ==", plan.moves.len(), human(plan.total_bytes));
+                for m in &plan.moves {
+                    println!("  [{}] {}\n      -> {}", m.rule, m.from.display(), m.to.display());
+                }
+                for s in &plan.skipped {
+                    println!("  SKIPPED {}  ({})", s.path.display(), s.reason);
+                }
+                for e in &plan.rule_errors {
+                    println!("  RULE PROBLEM: {e}");
+                }
+            }
+            let RulesCmd::Apply { yes } = action else {
+                if !json {
+                    println!("\nNothing was moved. Run `nexus rules apply --yes` to move these files (nothing is deleted; undo with `nexus undo`).");
+                }
+                return;
+            };
+            if !yes {
+                eprintln!("\nerror: `apply` needs --yes after you have reviewed the preview above. Nothing was moved.");
+                std::process::exit(2);
+            }
+            if !plan.rule_errors.is_empty() {
+                eprintln!("\nerror: fix the rule problems above first. Nothing was moved.");
+                std::process::exit(2);
+            }
+            if plan.moves.is_empty() {
+                println!("\nNothing to move.");
+                return;
+            }
+            let journal = canonical_or_self(&default_archive_dir());
+            match execute_rule_plan(&plan, &journal) {
+                Ok(r) => {
+                    println!("\nMoved {} files. Batch id: {}", r.moved, r.batch_id);
+                    for f in &r.failed {
+                        println!("  FAILED {}  ({})", f.path.display(), f.reason);
+                    }
+                    println!("Undo with: nexus undo \"{}\" {}", journal.display(), r.batch_id);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
 }
 
 fn show_dupes(d: &DupeReport, hide_noise: bool) {
@@ -207,6 +328,7 @@ fn main() {
 
     // Commands that do not scan.
     match &cli.cmd {
+        Cmd::Rules { action, file } => return run_rules(action, file.clone(), cli.json),
         Cmd::Archive { root, to, yes, files } => return run_archive(root, to.clone(), *yes, files, cli.json),
         Cmd::Batches { archive } => {
             let b = list_batches(archive);

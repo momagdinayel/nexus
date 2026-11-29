@@ -524,3 +524,242 @@ fn cancel_stops_in_the_middle_of_one_huge_file() {
     let read = ctl.snapshot().bytes_done;
     assert!(read < total / 2, "read {read} of {total} bytes: cancel did not stop mid-file");
 }
+
+// ---------- auto-organize rules ----------
+
+const DAY: i64 = 86_400;
+
+fn rule(name: &str, watch: &Path, to: &Path) -> Rule {
+    Rule {
+        name: name.into(),
+        enabled: true,
+        watch: watch.to_string_lossy().into_owned(),
+        extensions: vec![],
+        name_contains: vec![],
+        older_than_days: None,
+        min_size_mb: None,
+        move_to: to.to_string_lossy().into_owned(),
+    }
+}
+
+fn scan_files(root: &Path) -> Vec<FileEntry> {
+    scan(root).files
+}
+
+fn set_mtime(p: &Path, secs_ago: i64) {
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago as u64);
+    fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn rule_matches_by_extension_and_name_and_moves_only_those() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, dest) = (root.join("Downloads"), root.join("Work/Postman"));
+    w(&watch, "RTA39.postman_collection.json", b"{}");
+    w(&watch, "other.json", b"{}");
+    w(&watch, "notes.txt", b"x");
+    let mut r = rule("Postman", &watch, &dest);
+    r.extensions = vec!["JSON".into()];            // case-insensitive
+    r.name_contains = vec!["Postman".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 1, "{plan:?}");
+    assert!(plan.moves[0].from.ends_with("RTA39.postman_collection.json"));
+    assert!(watch.join("other.json").exists() && watch.join("notes.txt").exists());
+}
+
+#[test]
+fn a_rule_with_no_conditions_is_rejected_not_applied() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "a.txt", b"1");
+    w(&watch, "b.pdf", b"2");
+    let r = rule("Everything", &watch, &root.join("X"));
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert!(plan.moves.is_empty());
+    assert!(plan.rule_errors.iter().any(|e| e.contains("at least one condition")), "{plan:?}");
+}
+
+#[test]
+fn disabled_rules_do_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "a.pdf", b"1");
+    let mut r = rule("R", &watch, &root.join("X"));
+    r.extensions = vec!["pdf".into()];
+    r.enabled = false;
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert!(plan.moves.is_empty() && plan.rule_errors.is_empty());
+}
+
+#[test]
+fn older_than_and_min_size_conditions() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "old.dmg", &vec![0u8; 3 * 1024 * 1024]);
+    w(&watch, "new.dmg", &vec![0u8; 3 * 1024 * 1024]);
+    w(&watch, "small_old.dmg", b"tiny");
+    set_mtime(&watch.join("old.dmg"), 40 * DAY);
+    set_mtime(&watch.join("small_old.dmg"), 40 * DAY);
+    let mut r = rule("Installers", &watch, &root.join("Review"));
+    r.extensions = vec!["dmg".into()];
+    r.older_than_days = Some(30);
+    r.min_size_mb = Some(1);
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    let names: Vec<_> = plan.moves.iter().map(|m| m.from.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["old.dmg"], "only the old AND big one");
+}
+
+#[test]
+fn subfolders_hidden_files_and_noise_are_never_touched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "top.pdf", b"1");
+    w(&watch, "sub/inner.pdf", b"2");       // direct children only
+    w(&watch, ".hidden.pdf", b"3");
+    w(&watch, "x.pdf.lastUpdated", b"4");   // noise
+    let mut r = rule("PDF", &watch, &root.join("X"));
+    r.name_contains = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 1);
+    assert!(plan.moves[0].from.ends_with("top.pdf"));
+}
+
+#[test]
+fn files_in_a_project_folder_are_protected() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let proj = root.join("my-app");
+    w(&proj, "package.json", b"{}");
+    w(&proj, "report.pdf", b"1");
+    let mut r = rule("PDFs", &proj, &root.join("X"));
+    r.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&proj), now_unix());
+    assert!(plan.moves.is_empty());
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("software project")), "{plan:?}");
+}
+
+#[test]
+fn an_existing_destination_file_is_never_overwritten_or_renamed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, dest) = (root.join("W"), root.join("Dest"));
+    w(&watch, "a.pdf", b"NEW");
+    w(&dest, "a.pdf", b"PRECIOUS");
+    let mut r = rule("R", &watch, &dest);
+    r.extensions = vec!["pdf".into()];
+    let set = RuleSet { rules: vec![r] };
+    let plan = plan_rules(&set, &scan_files(&watch), now_unix());
+    assert!(plan.moves.is_empty());
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("already exists")));
+    assert_eq!(fs::read(dest.join("a.pdf")).unwrap(), b"PRECIOUS");
+}
+
+#[test]
+fn a_file_moves_at_most_once_when_two_rules_match() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "a.pdf", b"1");
+    let mut r1 = rule("First", &watch, &root.join("One"));
+    r1.extensions = vec!["pdf".into()];
+    let mut r2 = rule("Second", &watch, &root.join("Two"));
+    r2.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r1, r2] }, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 1);
+    assert_eq!(plan.moves[0].rule, "First", "earlier rule wins");
+}
+
+#[test]
+fn same_watch_and_destination_and_missing_folder_are_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "a.pdf", b"1");
+    let mut same = rule("Same", &watch, &watch);
+    same.extensions = vec!["pdf".into()];
+    let mut missing = rule("Missing", &root.join("nope"), &root.join("X"));
+    missing.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![same, missing] }, &scan_files(&watch), now_unix());
+    assert!(plan.moves.is_empty());
+    assert!(plan.rule_errors.iter().any(|e| e.contains("same folder")));
+    assert!(plan.rule_errors.iter().any(|e| e.contains("folder not found")));
+}
+
+#[test]
+fn symlinks_are_never_moved_by_rules() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let watch = root.join("W");
+    w(&watch, "real.pdf", b"1");
+    if !make_symlink(&watch.join("real.pdf"), &watch.join("link.pdf")) {
+        return; // Windows without symlink privilege
+    }
+    let mut r = rule("PDF", &watch, &root.join("X"));
+    r.extensions = vec!["pdf".into()];
+    let files: Vec<FileEntry> = vec![
+        FileEntry { path: watch.join("link.pdf"), size: 1, mtime: 0 },
+        FileEntry { path: watch.join("real.pdf"), size: 1, mtime: 0 },
+    ];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &files, now_unix());
+    assert_eq!(plan.moves.len(), 1);
+    assert!(plan.moves[0].from.ends_with("real.pdf"));
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("symlink")));
+}
+
+#[test]
+fn preview_touches_nothing_apply_moves_and_undo_restores_exactly() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, dest, journal) = (root.join("W"), root.join("Sorted"), root.join("J"));
+    w(&watch, "a.pdf", b"alpha");
+    w(&watch, "b.pdf", b"beta");
+    w(&watch, "c.txt", b"gamma");
+    let mut r = rule("PDFs", &watch, &dest);
+    r.extensions = vec!["pdf".into()];
+    let set = RuleSet { rules: vec![r] };
+
+    let plan = plan_rules(&set, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 2);
+    assert!(watch.join("a.pdf").exists() && !dest.exists(), "preview must not move or create anything");
+
+    let res = execute_rule_plan(&plan, &journal).unwrap();
+    assert_eq!(res.moved, 2);
+    assert!(!watch.join("a.pdf").exists() && dest.join("a.pdf").exists());
+    assert!(watch.join("c.txt").exists());
+    let batches = list_batches(&journal);
+    assert_eq!(batches[0].label.as_deref(), Some("Rules: PDFs"));
+
+    let un = undo_batch(&journal, &plan.batch_id).unwrap();
+    assert_eq!(un.restored, 2);
+    assert_eq!(fs::read(watch.join("a.pdf")).unwrap(), b"alpha");
+    assert_eq!(fs::read(watch.join("b.pdf")).unwrap(), b"beta");
+}
+
+#[test]
+fn rules_file_round_trips_and_rejects_typos_and_bad_json() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("rules.json");
+    assert!(load_rules(&path).unwrap().rules.is_empty(), "missing file = no rules");
+    let set = example_rules();
+    assert!(set.rules.iter().all(|r| !r.enabled), "starter rules ship disabled");
+    save_rules(&path, &set).unwrap();
+    assert_eq!(load_rules(&path).unwrap(), set);
+
+    // A misspelled field must be an error, never silently ignored.
+    let typo = r#"{"rules":[{"name":"x","enabled":true,"watch":"~/D","extentions":["pdf"],"move_to":"~/X"}]}"#;
+    assert!(parse_rules(typo).is_err());
+    fs::write(&path, "{ not json").unwrap();
+    assert!(load_rules(&path).is_err(), "a broken file must not look like 'no rules'");
+}
+
+#[test]
+fn home_expansion() {
+    assert_eq!(expand_home("~/Downloads"), home_dir().join("Downloads"));
+    assert_eq!(expand_home("/abs/path"), PathBuf::from("/abs/path"));
+    assert_eq!(expand_home("relative"), PathBuf::from("relative"));
+}

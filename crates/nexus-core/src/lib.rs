@@ -12,6 +12,7 @@ pub mod folders;
 pub mod noise;
 pub mod platform;
 pub mod projects;
+pub mod rules;
 pub mod secrets;
 pub mod similar;
 pub mod walk;
@@ -24,9 +25,13 @@ pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
 pub use walk::{walk, walk_with, FileEntry, ScanOptions, WalkResult};
 pub use archive::{
-    execute_archive, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
+    execute_archive, execute_archive_labeled, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,
 };
 pub use folders::{find_duplicate_folders, FolderPair};
 pub use noise::is_noise;
 pub use platform::{canonical_or_self, data_dir, default_archive_dir, default_cache_path, home_dir, reveal_in_file_manager};
+pub use rules::{
+    example_rules, execute_rule_plan, expand_home, load_rules, now_unix, parse_rules, plan_rules,
+    rules_file_path, save_rules, Rule, RuleMove, RulePlan, RuleSet,
+};

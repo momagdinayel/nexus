@@ -11,6 +11,11 @@ pub struct Project {
     pub has_git: bool,
 }
 
+/// True for files that mark a folder as a software project (package.json, pom.xml, ...).
+pub fn is_project_marker(file_name: &str) -> bool {
+    stack_for(file_name).is_some()
+}
+
 fn stack_for(file_name: &str) -> Option<&'static str> {
     Some(match file_name {
         "package.json" => "Node/JS",

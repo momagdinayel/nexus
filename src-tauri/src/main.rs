@@ -177,6 +177,89 @@ fn reveal_in_finder(path: String) -> Result<(), String> {
     reveal_in_file_manager(&p).map_err(|e| e.to_string())
 }
 
+// ---------- auto-organize rules ----------
+
+fn rules_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("NEXUS_RULES_FILE_FOR_TESTS").filter(|_| cfg!(test)) {
+        return PathBuf::from(p);
+    }
+    rules_file_path()
+}
+
+#[derive(Serialize)]
+struct RulesState {
+    rules: Vec<Rule>,
+    /// Set when rules.json exists but is broken; the UI shows it instead of "no rules".
+    error: Option<String>,
+}
+
+#[tauri::command]
+fn rules_get() -> RulesState {
+    match load_rules(&rules_path()) {
+        Ok(set) => RulesState { rules: set.rules, error: None },
+        Err(e) => RulesState { rules: vec![], error: Some(e) },
+    }
+}
+
+/// Replaces the whole rule list. Validation of what a rule may do happens at planning time.
+#[tauri::command]
+fn rules_save(rules: Vec<Rule>) -> Result<(), String> {
+    save_rules(&rules_path(), &RuleSet { rules })
+}
+
+/// Adds the (disabled) starter rules. Never overwrites existing rules.
+#[tauri::command]
+fn rules_add_examples() -> Result<RulesState, String> {
+    let mut set = load_rules(&rules_path())?;
+    for r in example_rules().rules {
+        if !set.rules.iter().any(|x| x.name == r.name) {
+            set.rules.push(r);
+        }
+    }
+    save_rules(&rules_path(), &set)?;
+    Ok(RulesState { rules: set.rules, error: None })
+}
+
+/// Reads the saved rules and plans from a fresh scan of the watched folders. The UI never
+/// supplies a plan or a file list, so it cannot ask for anything the rules do not allow.
+fn plan_from_disk() -> Result<RulePlan, String> {
+    let set = load_rules(&rules_path())?;
+    let roots: Vec<PathBuf> = set
+        .rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| canonical_or_self(&expand_home(&r.watch)))
+        .filter(|p| p.is_dir())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let files = if roots.is_empty() { Vec::new() } else { walk(&roots, &ScanOptions::default()).files };
+    Ok(plan_rules(&set, &files, now_unix()))
+}
+
+#[tauri::command]
+async fn rules_preview() -> Result<RulePlan, String> {
+    tauri::async_runtime::spawn_blocking(plan_from_disk).await.map_err(|e| e.to_string())?
+}
+
+/// Applies a FRESH plan (re-planned now, not the one the user previewed), so a stale
+/// preview can never move files that changed since. Refuses while any rule has problems.
+#[tauri::command]
+async fn rules_apply() -> Result<ExecResult, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let plan = plan_from_disk()?;
+        if !plan.rule_errors.is_empty() {
+            return Err(format!("Fix the rule problems first: {}", plan.rule_errors.join("; ")));
+        }
+        if plan.moves.is_empty() {
+            return Err("Nothing to move.".to_string());
+        }
+        execute_rule_plan(&plan, &archive_root())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Native folder picker. Returns the folders the user selected (possibly none).
 #[tauri::command]
 async fn pick_folders() -> Vec<String> {
@@ -197,7 +280,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ScanState::default())
         .invoke_handler(tauri::generate_handler![
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
-            reveal_in_finder
+            reveal_in_finder, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
 
@@ -217,12 +300,16 @@ mod tests {
     use tauri::webview::InvokeRequest;
     use tauri::{ipc::CallbackFn, Manager, WebviewWindowBuilder};
 
+    /// Env vars are process-wide, so every test that sets one takes this lock.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn app() -> tauri::App<MockRuntime> {
         let b = mock_builder()
             .manage(ScanState::default())
             .invoke_handler(tauri::generate_handler![
                 scan, scan_progress, scan_cancel, archive_preview, archive_execute,
-                archive_batches, archive_undo, reveal_in_finder
+                archive_batches, archive_undo, reveal_in_finder, rules_get, rules_save,
+                rules_add_examples, rules_preview, rules_apply
             ]);
         b.build(mock_context(noop_assets())).expect("build app")
     }
@@ -306,6 +393,7 @@ mod tests {
     fn archive_preview_execute_history_undo_round_trip_through_ipc() {
         // The archive folder is fixed in production (the UI cannot choose it); under test
         // it is redirected to a temp folder so ~/NEXUS_Archive is never touched.
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap().join("scan");
         let arch = d.path().canonicalize().unwrap().join("archive");
@@ -350,6 +438,104 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("Nothing valid"), "{e}");
         assert!(f.exists());
+    }
+
+    // ---------- rules ----------
+
+    /// Points the rules file and archive at a fresh temp dir.
+    fn rules_env() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir, PathBuf) {
+        let g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::env::set_var("NEXUS_RULES_FILE_FOR_TESTS", root.join("rules.json"));
+        std::env::set_var("NEXUS_ARCHIVE_DIR_FOR_TESTS", root.join("archive"));
+        (g, d, root)
+    }
+
+    fn pdf_rule(watch: &std::path::Path, to: &std::path::Path, enabled: bool) -> Value {
+        json!({ "name": "PDFs", "enabled": enabled, "watch": watch, "extensions": ["pdf"],
+                "name_contains": [], "older_than_days": null, "min_size_mb": null, "move_to": to })
+    }
+
+    #[test]
+    fn rules_get_save_roundtrip_and_examples_never_overwrite() {
+        let (_g, _d, root) = rules_env();
+        let app = app();
+        let r = call(&app, "rules_get", json!({})).unwrap();
+        assert_eq!(r["rules"], json!([]));
+        assert!(r["error"].is_null());
+
+        let mine = pdf_rule(&root.join("W"), &root.join("X"), true);
+        call(&app, "rules_save", json!({ "rules": [mine.clone()] })).unwrap();
+        let r = call(&app, "rules_get", json!({})).unwrap();
+        assert_eq!(r["rules"][0]["name"], "PDFs");
+
+        let r = call(&app, "rules_add_examples", json!({})).unwrap();
+        let names: Vec<_> = r["rules"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names[0], "PDFs", "existing rule kept");
+        assert!(names.contains(&"Old installers".to_string()));
+        assert!(r["rules"].as_array().unwrap().iter().skip(1).all(|x| x["enabled"] == false), "examples are off");
+        // Adding examples twice must not duplicate.
+        let again = call(&app, "rules_add_examples", json!({})).unwrap();
+        assert_eq!(again["rules"].as_array().unwrap().len(), names.len());
+    }
+
+    #[test]
+    fn a_broken_rules_file_is_reported_not_treated_as_no_rules() {
+        let (_g, _d, root) = rules_env();
+        std::fs::write(root.join("rules.json"), "{ nope").unwrap();
+        let app = app();
+        let r = call(&app, "rules_get", json!({})).unwrap();
+        assert!(r["error"].as_str().unwrap().contains("not valid"), "{r}");
+        assert!(call(&app, "rules_apply", json!({})).is_err(), "must not apply with a broken file");
+    }
+
+    #[test]
+    fn rules_preview_apply_and_undo_through_ipc() {
+        let (_g, _d, root) = rules_env();
+        let (watch, dest) = (root.join("W"), root.join("Sorted"));
+        write(&watch, "a.pdf", b"alpha");
+        write(&watch, "keep.txt", b"text");
+        let app = app();
+        call(&app, "rules_save", json!({ "rules": [pdf_rule(&watch, &dest, true)] })).unwrap();
+
+        let pv = call(&app, "rules_preview", json!({})).unwrap();
+        assert_eq!(pv["moves"].as_array().unwrap().len(), 1, "{pv}");
+        for k in ["batch_id", "moves", "skipped", "rule_errors", "total_bytes"] {
+            assert!(pv.get(k).is_some(), "missing `{k}`: {pv}");
+        }
+        assert!(watch.join("a.pdf").exists() && !dest.exists(), "preview must not move anything");
+
+        let ex = call(&app, "rules_apply", json!({})).unwrap();
+        assert_eq!(ex["moved"], 1);
+        assert!(!watch.join("a.pdf").exists() && dest.join("a.pdf").exists());
+        assert!(watch.join("keep.txt").exists());
+
+        let hist = call(&app, "archive_batches", json!({})).unwrap();
+        assert_eq!(hist[0]["label"], "Rules: PDFs");
+        let id = ex["batch_id"].as_str().unwrap();
+        let un = call(&app, "archive_undo", json!({ "batchId": id })).unwrap();
+        assert_eq!(un["restored"], 1);
+        assert_eq!(std::fs::read(watch.join("a.pdf")).unwrap(), b"alpha");
+    }
+
+    #[test]
+    fn disabled_rules_and_unsafe_rules_move_nothing_through_ipc() {
+        let (_g, _d, root) = rules_env();
+        let watch = root.join("W");
+        write(&watch, "a.pdf", b"1");
+        let app = app();
+        // disabled -> nothing to move
+        call(&app, "rules_save", json!({ "rules": [pdf_rule(&watch, &root.join("X"), false)] })).unwrap();
+        let e = call(&app, "rules_apply", json!({})).unwrap_err();
+        assert!(e.to_string().contains("Nothing to move"), "{e}");
+        // "move everything" rule is a rule problem and blocks the whole apply
+        let all = json!({ "name": "All", "enabled": true, "watch": watch, "extensions": [], "name_contains": [],
+                          "older_than_days": null, "min_size_mb": null, "move_to": root.join("X") });
+        call(&app, "rules_save", json!({ "rules": [all] })).unwrap();
+        let e = call(&app, "rules_apply", json!({})).unwrap_err();
+        assert!(e.to_string().contains("Fix the rule problems"), "{e}");
+        assert!(watch.join("a.pdf").exists());
     }
 
     #[test]

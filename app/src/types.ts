@@ -15,7 +15,7 @@ export interface Rejected { path: string; reason: string }
 export interface ArchivePlan { batch_id: string; moves: PlannedMove[]; rejected: Rejected[]; total_bytes: number }
 export interface ExecResult { batch_id: string; moved: number; failed: Rejected[] }
 export interface UndoResult { restored: number; failed: Rejected[] }
-export interface Journal { batch_id: string; created_at: number; moves: PlannedMove[]; undone: boolean }
+export interface Journal { batch_id: string; created_at: number; moves: PlannedMove[]; undone: boolean; label?: string | null }
 export interface ScanReport {
   duplicate_folders: FolderPair[]; roots: string[];
   files_scanned: number; walk_ms: number; hash_ms: number;
@@ -26,4 +26,14 @@ export type Phase = "idle" | "walking" | "hashing_quick" | "hashing_full" | "ana
 export interface Progress {
   phase: Phase; files_found: number; done: number; total: number;
   bytes_done: number; bytes_total: number; cancelled: boolean;
+}
+export interface Rule {
+  name: string; enabled: boolean; watch: string;
+  extensions: string[]; name_contains: string[];
+  older_than_days: number | null; min_size_mb: number | null; move_to: string;
+}
+export interface RulesState { rules: Rule[]; error: string | null }
+export interface RuleMove { rule: string; from: string; to: string; size: number }
+export interface RulePlan {
+  batch_id: string; moves: RuleMove[]; skipped: Rejected[]; rule_errors: string[]; total_bytes: number;
 }
