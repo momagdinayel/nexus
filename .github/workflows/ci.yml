@@ -13,7 +13,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Core + CLI only: no GUI system libraries needed, runs the full test suite per OS.
-      # --nocapture + a per-test line means a hang points at the test that never finished.
+      # The test harness prints "test X has been running for over 60 seconds" for a test that
+      # hangs, and the job timeout above makes the job FAIL (with its log) instead of being
+      # cancelled silently, so a hang names itself.
       - run: cargo test -p nexus-core -p nexus-cli -- --test-threads=4
       - run: cargo clippy -p nexus-core -p nexus-cli --all-targets -- -D warnings
   app:

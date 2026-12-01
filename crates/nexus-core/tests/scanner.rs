@@ -1172,7 +1172,7 @@ mod windows_only {
         assert!(r.files.iter().any(|f| f.path.ends_with("long.pdf")), "scan must find a >260 char path");
 
         let archive = root.join("A");
-        let plan = plan_archive(&[file.clone()], std::slice::from_ref(&root), &archive);
+        let plan = plan_archive(std::slice::from_ref(&file), std::slice::from_ref(&root), &archive);
         assert_eq!(plan.moves.len(), 1, "{:?}", plan.rejected);
         let res = execute_archive(&plan, &archive).unwrap();
         assert_eq!(res.moved, 1, "{:?}", res.failed);
@@ -1421,4 +1421,20 @@ fn path_comparison_helpers_behave_like_std_off_windows() {
     assert!(!path_starts_with(Path::new("/a/bc"), Path::new("/a/b")), "component-wise, not text prefix");
     assert_eq!(path_strip_prefix(Path::new("/a/b/c.txt"), Path::new("/a/b")).unwrap(), Path::new("c.txt"));
     assert!(path_strip_prefix(Path::new("/x/y"), Path::new("/a/b")).is_none());
+}
+
+#[test]
+fn a_scan_root_that_sits_inside_an_excluded_name_still_returns_its_files() {
+    // CI temp folders live under ...\AppData\Local\Temp. The excluded names only prune
+    // folders met while descending, never the folder the user chose to scan.
+    let d = tempfile::tempdir().unwrap();
+    let base = canonicalize(d.path()).unwrap();
+    let root = base.join("AppData").join("Local").join("Library").join("scanme");
+    w(&root, "keep.txt", b"1");
+    w(&root, "sub/also.txt", b"2");
+    w(&root, "node_modules/skipped.txt", b"3"); // an excluded folder BELOW the root still prunes
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    let mut names: Vec<_> = r.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, vec!["also.txt", "keep.txt"], "{names:?}");
 }
