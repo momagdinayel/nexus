@@ -53,7 +53,8 @@ This is the part to read if you are deciding whether to trust it with your files
 - **At least one copy always stays.** The app will not let you tick the last remaining copy of a duplicate group.
 - **Only folders you choose are scanned.** There is no default scan. Symlinks are never followed out of a chosen folder, and are never moved.
 - **Cross-drive moves are verified.** If a file must be copied to another drive, the copy is hash-checked against the original before the original is removed. A failed, partial or corrupted copy is cleaned up and the original is left alone. A file held open by another program is not removed.
-- **Cloud-only files are skipped.** OneDrive / iCloud "online-only" placeholders are never read, so a scan cannot silently download gigabytes.
+- **Cloud-only files are skipped.** OneDrive / iCloud "online-only" placeholders are never read, scanned or moved (by the scan, by archiving and by rules), so nothing can silently download gigabytes.
+- **An incomplete scan says so.** If a folder cannot be read (permissions, a drive that went away), the app and the CLI show a warning listing it. Nothing is silently left out.
 - **No overwrite, no rename.** If a destination file with the same name exists, that file is skipped and reported.
 - **Local only.** There is no account, no telemetry and no network access in the app. No AI is used, and file contents are never sent anywhere. File *names* flagged as sensitive are shown only to you.
 - **The watcher never moves files.** The menu-bar monitor only counts what is waiting. Moving always needs your preview and confirmation.
@@ -106,13 +107,14 @@ NEXUS keeps running in the menu bar (macOS) or system tray (Windows) after you c
 
 ## Auto-organize rules
 
-A rule says: *files like this, directly in that folder, go there.* Example conditions: file types (`pdf, docx`), words in the name (`postman`), older than N days, at least N MB. You can build rules in the **Rules** tab with plain form fields, or edit the JSON file.
+A rule says: *files like this, directly in that folder, go there.* Example conditions: file types (`pdf, docx`), words in the name (`postman`), older than N days, at least N MB. You can build rules in the **Rules** tab with plain form fields, or edit the JSON file (Notepad's UTF-8 byte-order mark is accepted).
 
 What keeps rules safe:
 
 - A rule needs **at least one condition**, so "move everything" is impossible.
 - Rules look only at files **directly inside** the watched folder, never in subfolders and never inside a software project.
-- Hidden files, system files and symlinks are never touched.
+- Hidden files (including Windows hidden/system attributes), cloud-only placeholders and symlinks are never touched.
+- `watch` and `move_to` must be full paths (or start with `~/`); a relative folder is refused, because it would depend on where the program was started from.
 - A name clash skips the file; nothing is overwritten or renamed.
 - A misspelled field in the rules file is an **error**, not silently ignored, and a broken file is reported instead of being treated as "no rules".
 - The example rules ship **switched off**.
@@ -163,7 +165,7 @@ Deleting the cache is always safe; it is rebuilt on the next scan. The archive f
 
 **Windows** — Per-user installer. Long paths (over 260 characters) are handled. Paths are shown as `C:\Users\You\...` (never the `\\?\` form) and as `~\...` under your home folder. OneDrive "files on demand" placeholders are skipped. `AppData`, the Recycle Bin and `System Volume Information` are not scanned. The tray icon is the coloured logo, because a black icon would disappear on a dark taskbar. **Reveal** opens File Explorer with the file selected.
 
-Both platforms run the same automated test suite in CI (macOS, Windows and Linux), including tests that only run on Windows: long paths, a file locked by another program, and hidden/system file attributes.
+The automated tests run in CI on macOS, Windows and Linux (the Windows-only tests cover long paths, a file locked by another program, and hidden/system attributes). CI proves the logic and that the app builds, **not** that the window looks right on a real Windows PC, which is still untested by a person.
 
 ## Build from source
 
@@ -244,6 +246,16 @@ Ideas and bug reports are welcome as GitHub issues.
 - The "keep the oldest copy" rule trusts file modified times, which copying can reset. When dates tie or are unknown, NEXUS leaves the choice to you.
 - File dates and the menu-bar count rely on operating-system file events, which can be delayed on network drives.
 - The app has no accessibility audit beyond contrast checks and keyboard focus styling; screen-reader support is untested.
+
+## What was checked, and what was not
+
+Checked by automated tests (and by deliberately breaking each safeguard to confirm a test fails): moves that fail halfway, a corrupted copy, a file held open by another program, a folder that cannot be read, cloud placeholders, paths over 260 characters, `\\?\` path spellings, Windows home-folder detection, the Match-system theme logic, and the menu-bar watcher.
+
+Known gaps:
+- Windows has not been run by a person on a real PC (see above).
+- On Linux a file name that is not valid text is skipped and reported; macOS and Windows cannot produce such names.
+- Moving a file to another drive copies it and removes the original only after the copy is proven identical. If the machine loses power in the middle, you can end up with both copies (never with neither); the undo journal is written before the move, so nothing is forgotten.
+- The tray / menu-bar item is optional: if the system refuses it, the app still opens, and closing the window then quits instead of hiding.
 
 ## License
 
