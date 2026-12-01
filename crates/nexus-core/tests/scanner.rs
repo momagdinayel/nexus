@@ -1354,3 +1354,16 @@ mod move_failures {
         assert!(!to.exists(), "no duplicate left behind");
     }
 }
+
+#[test]
+fn windows_system_and_app_data_folders_are_not_scanned() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    w(&root, "Docs/keep.txt", b"1");
+    w(&root, "AppData/Local/huge/cache.bin", b"2");
+    w(&root, "$RECYCLE.BIN/S-1-5/trash.txt", b"3");
+    w(&root, "System Volume Information/restore.dat", b"4");
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    let names: Vec<_> = r.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["keep.txt"], "{names:?}");
+}

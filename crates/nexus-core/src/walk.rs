@@ -33,6 +33,10 @@ impl Default for ScanOptions {
             "Library",
             ".Trash",
             ".cache",
+            // Windows: per-user app data, the recycle bin and the system restore store.
+            "AppData",
+            "$RECYCLE.BIN",
+            "System Volume Information",
         ];
         Self {
             excludes: excludes.iter().map(|s| s.to_string()).collect(),
