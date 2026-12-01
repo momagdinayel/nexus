@@ -142,11 +142,11 @@ pub fn plan_archive(
             reject(&mut plan, "cannot resolve path");
             continue;
         };
-        if canon.starts_with(archive_root) {
+        if crate::platform::path_starts_with(&canon, archive_root) {
             reject(&mut plan, "already inside the archive");
             continue;
         }
-        if !allowed_roots.iter().any(|r| canon.starts_with(r)) {
+        if !allowed_roots.iter().any(|r| crate::platform::path_starts_with(&canon, r)) {
             reject(&mut plan, "outside the folders you chose to scan");
             continue;
         }
@@ -157,11 +157,14 @@ pub fn plan_archive(
         // name) under the batch folder, so names never collide and paths stay short.
         let root = allowed_roots
             .iter()
-            .filter(|r| canon.starts_with(r))
+            .filter(|r| crate::platform::path_starts_with(&canon, r))
             .max_by_key(|r| r.components().count())
             .expect("checked above");
         let mut rel = PathBuf::from(root.file_name().unwrap_or_default());
-        rel.push(canon.strip_prefix(root).unwrap_or(&canon));
+        match crate::platform::path_strip_prefix(&canon, root) {
+            Some(r) => rel.push(r),
+            None => rel.push(&canon),
+        }
         let to = archive_root.join(&batch_id).join(rel);
         plan.total_bytes += md.len();
         plan.moves.push(PlannedMove {

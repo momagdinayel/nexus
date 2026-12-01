@@ -33,7 +33,8 @@ pub use folders::{find_duplicate_folders, FolderPair};
 pub use noise::is_noise;
 pub use platform::{
     canonical_or_self, canonicalize, data_dir, default_archive_dir, default_cache_path, home_dir,
-    is_cloud_placeholder, is_hidden_or_system, reveal_in_file_manager,
+    is_cloud_placeholder, is_hidden_or_system, path_starts_with, path_strip_prefix, reveal_in_file_manager,
+    strip_verbatim_str,
 };
 pub use rules::{
     example_rules, execute_rule_plan, expand_home, list_watched_files, load_rules, now_unix, parse_rules, plan_rules,

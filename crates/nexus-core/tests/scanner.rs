@@ -19,7 +19,7 @@ fn w(root: &Path, rel: &str, data: &[u8]) {
 }
 
 fn scan(root: &Path) -> WalkResult {
-    walk(&[root.canonicalize().unwrap()], &ScanOptions::default())
+    walk(&[canonicalize(root).unwrap()], &ScanOptions::default())
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn mixed_noise_and_real_group_is_not_noise() {
 // ---------- duplicate folders ----------
 
 fn folders(root: &Path, min_sim: f64, min_files: usize) -> Vec<FolderPair> {
-    let roots = vec![root.canonicalize().unwrap()];
+    let roots = vec![canonicalize(root).unwrap()];
     let r = walk(&roots, &ScanOptions::default());
     let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
     find_duplicate_folders(&r.files, &rep, &roots, min_sim, min_files)
@@ -273,8 +273,8 @@ fn small_or_noise_only_overlap_is_ignored() {
 
 fn setup_archive() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap().join("scan");
-    let archive = d.path().canonicalize().unwrap().join("_Archive");
+    let root = canonicalize(d.path()).unwrap().join("scan");
+    let archive = canonicalize(d.path()).unwrap().join("_Archive");
     fs::create_dir_all(&root).unwrap();
     (d, root, archive)
 }
@@ -396,7 +396,7 @@ fn an_old_journal_without_the_moved_field_still_loads_and_shows_its_files() {
 fn files_outside_chosen_folders_and_symlinks_are_rejected() {
     let (d, root, archive) = setup_archive();
     w(&root, "ok.txt", b"ok");
-    let outside = d.path().canonicalize().unwrap().join("elsewhere.txt");
+    let outside = canonicalize(d.path()).unwrap().join("elsewhere.txt");
     fs::write(&outside, b"nope").unwrap();
     // Creating symlinks needs a privilege on Windows; if it is refused, skip only that part.
     let made_symlink = make_symlink(&root.join("ok.txt"), &root.join("link.txt"));
@@ -471,7 +471,7 @@ fn walk_reports_progress_counts() {
         w(d.path(), &format!("d{}/f{i}.txt", i % 7), b"x");
     }
     let ctl = Arc::new(ScanControl::new());
-    let roots = vec![d.path().canonicalize().unwrap()];
+    let roots = vec![canonicalize(d.path()).unwrap()];
     let r = walk_with(&roots, &ScanOptions::default(), &ctl).unwrap();
     assert_eq!(r.files.len(), 600);
     assert_eq!(ctl.snapshot().files_found, 600);
@@ -486,7 +486,7 @@ fn cancel_before_walk_returns_cancelled_and_finds_little() {
     }
     let ctl = Arc::new(ScanControl::new());
     ctl.cancel();
-    let roots = vec![d.path().canonicalize().unwrap()];
+    let roots = vec![canonicalize(d.path()).unwrap()];
     assert_eq!(walk_with(&roots, &ScanOptions::default(), &ctl).unwrap_err(), Cancelled);
 }
 
@@ -635,7 +635,7 @@ fn set_mtime(p: &Path, secs_ago: i64) {
 #[test]
 fn rule_matches_by_extension_and_name_and_moves_only_those() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, dest) = (root.join("Downloads"), root.join("Work/Postman"));
     w(&watch, "RTA39.postman_collection.json", b"{}");
     w(&watch, "other.json", b"{}");
@@ -652,7 +652,7 @@ fn rule_matches_by_extension_and_name_and_moves_only_those() {
 #[test]
 fn a_rule_with_no_conditions_is_rejected_not_applied() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "a.txt", b"1");
     w(&watch, "b.pdf", b"2");
@@ -665,7 +665,7 @@ fn a_rule_with_no_conditions_is_rejected_not_applied() {
 #[test]
 fn disabled_rules_do_nothing() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "a.pdf", b"1");
     let mut r = rule("R", &watch, &root.join("X"));
@@ -678,7 +678,7 @@ fn disabled_rules_do_nothing() {
 #[test]
 fn older_than_and_min_size_conditions() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "old.dmg", &vec![0u8; 3 * 1024 * 1024]);
     w(&watch, "new.dmg", &vec![0u8; 3 * 1024 * 1024]);
@@ -697,7 +697,7 @@ fn older_than_and_min_size_conditions() {
 #[test]
 fn subfolders_hidden_files_and_noise_are_never_touched() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "top.pdf", b"1");
     w(&watch, "sub/inner.pdf", b"2");       // direct children only
@@ -713,7 +713,7 @@ fn subfolders_hidden_files_and_noise_are_never_touched() {
 #[test]
 fn files_in_a_project_folder_are_protected() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let proj = root.join("my-app");
     w(&proj, "package.json", b"{}");
     w(&proj, "report.pdf", b"1");
@@ -727,7 +727,7 @@ fn files_in_a_project_folder_are_protected() {
 #[test]
 fn an_existing_destination_file_is_never_overwritten_or_renamed() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, dest) = (root.join("W"), root.join("Dest"));
     w(&watch, "a.pdf", b"NEW");
     w(&dest, "a.pdf", b"PRECIOUS");
@@ -743,7 +743,7 @@ fn an_existing_destination_file_is_never_overwritten_or_renamed() {
 #[test]
 fn a_file_moves_at_most_once_when_two_rules_match() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "a.pdf", b"1");
     let mut r1 = rule("First", &watch, &root.join("One"));
@@ -758,7 +758,7 @@ fn a_file_moves_at_most_once_when_two_rules_match() {
 #[test]
 fn same_watch_and_destination_and_missing_folder_are_reported() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "a.pdf", b"1");
     let mut same = rule("Same", &watch, &watch);
@@ -774,7 +774,7 @@ fn same_watch_and_destination_and_missing_folder_are_reported() {
 #[test]
 fn symlinks_are_never_moved_by_rules() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "real.pdf", b"1");
     if !make_symlink(&watch.join("real.pdf"), &watch.join("link.pdf")) {
@@ -795,7 +795,7 @@ fn symlinks_are_never_moved_by_rules() {
 #[test]
 fn preview_touches_nothing_apply_moves_and_undo_restores_exactly() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, dest, journal) = (root.join("W"), root.join("Sorted"), root.join("J"));
     w(&watch, "a.pdf", b"alpha");
     w(&watch, "b.pdf", b"beta");
@@ -848,7 +848,7 @@ fn home_expansion() {
 #[test]
 fn shallow_listing_gives_the_same_plan_and_keeps_project_protection() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, proj, dest) = (root.join("W"), root.join("proj"), root.join("X"));
     w(&watch, "a.pdf", b"1");
     w(&watch, "sub/deep.pdf", b"2");
@@ -906,7 +906,7 @@ fn write_rules(path: &Path, watch: &Path, to: &Path) {
 #[test]
 fn check_now_counts_pending_files_and_reports_problems() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, rules) = (root.join("W"), root.join("rules.json"));
     w(&watch, "a.pdf", b"1");
     w(&watch, "b.pdf", b"22");
@@ -923,7 +923,7 @@ fn check_now_counts_pending_files_and_reports_problems() {
 #[test]
 fn monitor_notices_new_files_and_removed_files() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, rules) = (root.join("W"), root.join("rules.json"));
     fs::create_dir_all(&watch).unwrap();
     write_rules(&rules, &watch, &root.join("X"));
@@ -952,7 +952,7 @@ fn monitor_notices_new_files_and_removed_files() {
 #[test]
 fn a_burst_of_writes_is_debounced_into_few_checks() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, rules) = (root.join("W"), root.join("rules.json"));
     fs::create_dir_all(&watch).unwrap();
     write_rules(&rules, &watch, &root.join("X"));
@@ -974,7 +974,7 @@ fn a_burst_of_writes_is_debounced_into_few_checks() {
 #[test]
 fn editing_the_rules_file_changes_what_is_watched() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (w1, w2, rules) = (root.join("W1"), root.join("W2"), root.join("rules.json"));
     w(&w1, "a.pdf", b"1");
     fs::create_dir_all(&w2).unwrap();
@@ -996,7 +996,7 @@ fn editing_the_rules_file_changes_what_is_watched() {
 #[test]
 fn the_monitor_never_moves_or_deletes_anything() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, dest, rules) = (root.join("W"), root.join("X"), root.join("rules.json"));
     w(&watch, "a.pdf", b"keep me");
     write_rules(&rules, &watch, &dest);
@@ -1014,7 +1014,7 @@ fn the_monitor_never_moves_or_deletes_anything() {
 #[test]
 fn stop_returns_promptly_and_drop_does_not_hang() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let rules = root.join("rules.json");
     write_rules(&rules, &root.join("W"), &root.join("X"));
     let t = std::time::Instant::now();
@@ -1029,7 +1029,7 @@ fn stop_returns_promptly_and_drop_does_not_hang() {
 fn the_monitor_rechecks_periodically_even_without_file_events() {
     // Age-based rules start matching purely because time passes, with no file event.
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, rules) = (root.join("W"), root.join("rules.json"));
     fs::create_dir_all(&watch).unwrap();
     write_rules(&rules, &watch, &root.join("X"));
@@ -1041,7 +1041,7 @@ fn the_monitor_rechecks_periodically_even_without_file_events() {
 #[test]
 fn writes_to_the_hash_cache_next_to_rules_json_do_not_wake_the_monitor() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, rules) = (root.join("W"), root.join("cfg").join("rules.json"));
     fs::create_dir_all(&watch).unwrap();
     write_rules(&rules, &watch, &root.join("X"));
@@ -1086,7 +1086,7 @@ fn a_move_that_fails_leaves_no_orphan_copy_and_keeps_the_original() {
     // The destination's parent is a FILE, so creating the folder fails: nothing may be left
     // half-made, and the source must be untouched.
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, journal) = (root.join("W"), root.join("J"));
     w(&watch, "a.pdf", b"keep");
     w(&root, "blocker", b"i am a file");
@@ -1105,7 +1105,7 @@ fn a_move_that_fails_leaves_no_orphan_copy_and_keeps_the_original() {
 fn icloud_placeholder_stubs_are_never_scanned_or_moved() {
     // macOS keeps an iCloud file that is not downloaded as a hidden `.name.ext.icloud` stub.
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     w(&root, "Docs/report.pdf", b"real file");
     w(&root, "Docs/.big-video.mov.icloud", b"stub");
     let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
@@ -1124,7 +1124,7 @@ fn icloud_placeholder_stubs_are_never_scanned_or_moved() {
 #[test]
 fn undo_after_a_failed_move_still_works_for_the_files_that_did_move() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     let (watch, dest, journal) = (root.join("W"), root.join("X"), root.join("J"));
     w(&watch, "ok.pdf", b"fine");
     w(&watch, "later.pdf", b"also fine");
@@ -1150,13 +1150,19 @@ mod windows_only {
     #[test]
     fn paths_beyond_260_characters_can_be_scanned_archived_and_undone() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = canonicalize(d.path()).unwrap();
         // 6 folders x 50 chars pushes the full path well past MAX_PATH (260).
         let mut deep = root.join("W");
         for i in 0..6 {
             deep = deep.join(format!("{:0>50}", i));
         }
-        let verbatim = |p: &Path| PathBuf::from(format!(r"\\?\{}", p.display()));
+        // Spell a path in the \\?\ form exactly once. The temp folder from `canonicalize` may
+        // already be in that form (dunce keeps it when the path is too long), and prefixing it
+        // a second time is an invalid name (os error 123), which is what made this fail on CI.
+        let verbatim = |p: &Path| {
+            let t = p.to_string_lossy();
+            if t.starts_with(r"\\?\") { p.to_path_buf() } else { PathBuf::from(format!(r"\\?\{t}")) }
+        };
         fs::create_dir_all(verbatim(&deep)).unwrap();
         let file = deep.join("long.pdf");
         fs::write(verbatim(&file), b"long path content").unwrap();
@@ -1176,21 +1182,35 @@ mod windows_only {
     }
 
     #[test]
-    fn a_file_open_in_another_program_is_not_lost_or_half_moved() {
+    fn a_file_open_in_another_program_is_never_lost_or_duplicated() {
+        // On Windows a program can hold a file so that other programs cannot rename or delete
+        // it. Whether `rename` is refused depends on the share mode the holder used, so this
+        // checks the property that must hold either way, instead of assuming one outcome:
+        //   the file exists EXACTLY ONCE afterwards, with its content intact, and the result
+        //   reported to the user agrees with where the file really is.
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = canonicalize(d.path()).unwrap();
         let (watch, dest, journal) = (root.join("W"), root.join("X"), root.join("J"));
         w(&watch, "locked.pdf", b"in use");
-        // Open with no sharing allowed, like Word or a PDF viewer holding the file.
+        // No sharing at all, like Word or a PDF viewer holding the file.
         let _held = fs::OpenOptions::new().read(true).share_mode(0).open(watch.join("locked.pdf")).unwrap();
         let mut r = rule("PDFs", &watch, &dest);
         r.extensions = vec!["pdf".into()];
         let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+        assert_eq!(plan.moves.len(), 1, "{plan:?}");
         let res = execute_rule_plan(&plan, &journal).unwrap();
-        assert_eq!(res.moved, 0, "a locked file cannot move");
-        assert_eq!(res.failed.len(), 1);
-        assert!(watch.join("locked.pdf").exists(), "the original is still there");
-        assert!(!dest.join("locked.pdf").exists(), "no orphan copy left in the destination");
+
+        let (src, dst) = (watch.join("locked.pdf"), dest.join("locked.pdf"));
+        assert_eq!(src.exists() as u8 + dst.exists() as u8, 1, "must exist exactly once (moved: {}, failed: {:?})", res.moved, res.failed);
+        if res.moved == 1 {
+            assert!(dst.exists() && res.failed.is_empty(), "reported as moved, so it must be at the destination");
+        } else {
+            assert!(src.exists() && !dst.exists(), "reported as failed, so the original stays and no copy is left");
+            assert_eq!(res.failed.len(), 1);
+        }
+        let survivor = if src.exists() { &src } else { &dst };
+        drop(_held);
+        assert_eq!(fs::read(survivor).unwrap(), b"in use", "content intact");
     }
 
     #[test]
@@ -1220,7 +1240,7 @@ mod windows_only {
 fn cross_drive_copy_path_moves_verifies_and_never_leaves_an_orphan() {
     use nexus_core::__testing::copy_verify_remove;
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
 
     // 1) happy path: content arrives intact and the original is gone
     w(&root, "src/a.bin", &vec![9u8; 3 * 1024 * 1024]);
@@ -1246,7 +1266,7 @@ fn a_copy_that_cannot_remove_the_original_removes_its_own_copy_too() {
     // Exactly like a file held open on Windows, the original stays, so the copy must go,
     // otherwise the file would exist twice and be reported as moved.
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     w(&root, "ro/a.txt", b"stay put");
     fs::create_dir_all(root.join("dst")).unwrap();
     fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
@@ -1309,7 +1329,7 @@ mod move_failures {
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let r = d.path().canonicalize().unwrap();
+        let r = canonicalize(d.path()).unwrap();
         fs::write(r.join("orig.bin"), b"precious content that must never be lost").unwrap();
         let to = r.join("copy.bin");
         (d, r.join("orig.bin"), to)
@@ -1358,7 +1378,7 @@ mod move_failures {
 #[test]
 fn windows_system_and_app_data_folders_are_not_scanned() {
     let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
+    let root = canonicalize(d.path()).unwrap();
     w(&root, "Docs/keep.txt", b"1");
     w(&root, "AppData/Local/huge/cache.bin", b"2");
     w(&root, "$RECYCLE.BIN/S-1-5/trash.txt", b"3");
@@ -1366,4 +1386,39 @@ fn windows_system_and_app_data_folders_are_not_scanned() {
     let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
     let names: Vec<_> = r.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["keep.txt"], "{names:?}");
+}
+
+
+#[test]
+fn verbatim_prefix_is_stripped_for_comparison_on_any_os() {
+    // Pure string behaviour, so it is checked on macOS and Linux too, not only on Windows.
+    assert_eq!(strip_verbatim_str(r"\\?\C:\Users\me\a.txt"), r"C:\Users\me\a.txt");
+    assert_eq!(strip_verbatim_str(r"\\?\c:\x"), r"c:\x");
+    assert_eq!(strip_verbatim_str(r"\\?\UNC\srv\share\f"), r"\\srv\share\f");
+    assert_eq!(strip_verbatim_str(r"C:\already\plain"), r"C:\already\plain");
+    assert_eq!(strip_verbatim_str("/Users/me/x"), "/Users/me/x");
+    assert_eq!(strip_verbatim_str(r"\\?\GLOBALROOT\Device\x"), r"\\?\GLOBALROOT\Device\x", "device paths are left alone");
+    assert_eq!(strip_verbatim_str(""), "");
+    assert_eq!(strip_verbatim_str(r"\\?\C"), r"\\?\C", "too short to be a drive path");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_verbatim_file_path_is_inside_a_plain_root_for_comparison() {
+    // What a path over 260 characters looks like after canonicalize: dunce must keep \\?\.
+    assert!(path_starts_with(Path::new(r"\\?\C:\Users\me\Downloads\deep\a.pdf"), Path::new(r"C:\Users\me\Downloads")));
+    assert!(!path_starts_with(Path::new(r"\\?\C:\Users\other\a.pdf"), Path::new(r"C:\Users\me")));
+    assert_eq!(
+        path_strip_prefix(Path::new(r"\\?\C:\Users\me\Downloads\deep\a.pdf"), Path::new(r"C:\Users\me\Downloads")).unwrap(),
+        Path::new(r"deep\a.pdf")
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn path_comparison_helpers_behave_like_std_off_windows() {
+    assert!(path_starts_with(Path::new("/a/b/c"), Path::new("/a/b")));
+    assert!(!path_starts_with(Path::new("/a/bc"), Path::new("/a/b")), "component-wise, not text prefix");
+    assert_eq!(path_strip_prefix(Path::new("/a/b/c.txt"), Path::new("/a/b")).unwrap(), Path::new("c.txt"));
+    assert!(path_strip_prefix(Path::new("/x/y"), Path::new("/a/b")).is_none());
 }

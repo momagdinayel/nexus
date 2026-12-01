@@ -281,7 +281,7 @@ pub fn plan_rules(set: &RuleSet, files: &[FileEntry], now: i64) -> RulePlan {
 
         for f in files {
             // Direct children of the watched folder only.
-            if f.path.parent() != Some(watch.as_path()) {
+            if f.path.parent().map(crate::platform::comparable).as_deref() != Some(crate::platform::comparable(&watch).as_path()) {
                 continue;
             }
             let name = f.path.file_name().map(|n| n.to_os_string()).unwrap_or_default();

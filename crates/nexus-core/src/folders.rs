@@ -23,7 +23,7 @@ pub struct FolderPair {
 /// Parent directories of `p`, from its own folder up to (and including) the
 /// scan root that contains it. Empty if `p` is under none of the roots.
 fn ancestors_within<'a>(p: &'a Path, roots: &'a [PathBuf]) -> Vec<&'a Path> {
-    let Some(root) = roots.iter().find(|r| p.starts_with(r)) else {
+    let Some(root) = roots.iter().find(|r| crate::platform::path_starts_with(p, r)) else {
         return Vec::new();
     };
     let mut out = Vec::new();

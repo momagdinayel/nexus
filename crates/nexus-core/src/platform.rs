@@ -136,3 +136,40 @@ pub fn is_hidden_or_system(md: &std::fs::Metadata) -> bool {
 pub fn is_hidden_or_system(_md: &std::fs::Metadata) -> bool {
     false
 }
+
+/// Text-level: `\\?\C:\x` -> `C:\x` and `\\?\UNC\srv\share\x` -> `\\srv\share\x`.
+/// Anything else is returned unchanged. Pure string work, so it is testable on every OS.
+pub fn strip_verbatim_str(s: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        // only drive paths (C:\...) become plain; other device paths are left alone
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return std::borrow::Cow::Borrowed(rest);
+        }
+    }
+    std::borrow::Cow::Borrowed(s)
+}
+
+/// A spelling of `p` that is safe to COMPARE with another path's: on Windows the verbatim
+/// prefix is dropped even for paths over 260 characters (where `dunce` has to keep it for
+/// real file access). Use for `starts_with` / `strip_prefix` only, never to open files.
+pub fn comparable(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(strip_verbatim_str(&p.to_string_lossy()).into_owned())
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// `p.starts_with(base)` that treats `\\?\C:\a` and `C:\a` as the same place.
+pub fn path_starts_with(p: &Path, base: &Path) -> bool {
+    comparable(p).starts_with(comparable(base))
+}
+
+/// `p.strip_prefix(base)` with the same spelling tolerance. `None` if `p` is not under `base`.
+pub fn path_strip_prefix(p: &Path, base: &Path) -> Option<PathBuf> {
+    comparable(p).strip_prefix(comparable(base)).ok().map(|r| r.to_path_buf())
+}

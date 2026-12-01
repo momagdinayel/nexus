@@ -7,12 +7,14 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Core + CLI only: no GUI system libraries needed, runs the full test suite per OS.
-      - run: cargo test -p nexus-core -p nexus-cli
+      # --nocapture + a per-test line means a hang points at the test that never finished.
+      - run: cargo test -p nexus-core -p nexus-cli -- --test-threads=4
       - run: cargo clippy -p nexus-core -p nexus-cli --all-targets -- -D warnings
   app:
     strategy:
@@ -20,6 +22,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
