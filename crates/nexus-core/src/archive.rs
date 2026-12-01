@@ -134,7 +134,11 @@ pub fn plan_archive(
             reject(&mut plan, "not a regular file");
             continue;
         }
-        let Ok(canon) = p.canonicalize() else {
+        if crate::platform::is_cloud_placeholder(&md, &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) {
+            reject(&mut plan, "online-only cloud file (not stored on this computer)");
+            continue;
+        }
+        let Ok(canon) = crate::platform::canonicalize(p) else {
             reject(&mut plan, "cannot resolve path");
             continue;
         };
@@ -195,16 +199,55 @@ fn safe_move(from: &Path, to: &Path) -> Result<(), String> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    fs::copy(from, to).map_err(|e| format!("copy: {e}"))?;
-    let ok = match (hash_file(from), hash_file(to)) {
+    copy_verify_remove(from, to)
+}
+
+/// The cross-drive path of a move: copy, prove the copy identical, then remove the original.
+/// Separate from `safe_move` so it can be tested on one drive.
+pub fn copy_verify_remove(from: &Path, to: &Path) -> Result<(), String> {
+    copy_verify_remove_with(from, to, &RealIo)
+}
+
+/// The file operations a cross-drive move performs. Real code uses `RealIo`; tests swap in
+/// versions that fail or corrupt on purpose, to prove the original is never lost.
+#[doc(hidden)]
+pub trait MoveIo {
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
+    fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash>;
+    fn remove(&self, p: &Path) -> std::io::Result<()>;
+}
+
+struct RealIo;
+impl MoveIo for RealIo {
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+    fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { hash_file(p) }
+    fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+}
+
+#[doc(hidden)]
+pub fn copy_verify_remove_with(from: &Path, to: &Path, io: &dyn MoveIo) -> Result<(), String> {
+    // Different drive (or a rename the OS refused): copy, verify, then remove the original.
+    // Whatever goes wrong, the half-written copy is deleted so no orphan is left behind and
+    // the original is never touched until the copy is proven identical.
+    if let Err(e) = io.copy(from, to) {
+        let _ = io.remove(to);
+        return Err(format!("copy: {e}"));
+    }
+    let ok = match (io.hash(from), io.hash(to)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
     if !ok {
-        let _ = fs::remove_file(to);
+        let _ = io.remove(to);
         return Err("copy verification failed; original left untouched".into());
     }
-    fs::remove_file(from).map_err(|e| format!("remove original after verified copy: {e}"))
+    if let Err(e) = io.remove(from) {
+        // The original is still there (e.g. locked by another program). Remove the copy so
+        // the file exists exactly once and nothing is reported as moved that was not.
+        let _ = io.remove(to);
+        return Err(format!("could not remove the original (in use by another program?): {e}"));
+    }
+    Ok(())
 }
 
 fn write_journal(archive_root: &Path, j: &Journal) -> Result<(), String> {

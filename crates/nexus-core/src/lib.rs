@@ -31,9 +31,17 @@ pub use archive::{
 };
 pub use folders::{find_duplicate_folders, FolderPair};
 pub use noise::is_noise;
-pub use platform::{canonical_or_self, data_dir, default_archive_dir, default_cache_path, home_dir, reveal_in_file_manager};
+pub use platform::{
+    canonical_or_self, canonicalize, data_dir, default_archive_dir, default_cache_path, home_dir,
+    is_cloud_placeholder, is_hidden_or_system, reveal_in_file_manager,
+};
 pub use rules::{
     example_rules, execute_rule_plan, expand_home, list_watched_files, load_rules, now_unix, parse_rules, plan_rules,
     rules_file_path, save_rules, Rule, RuleMove, RulePlan, RuleSet,
 };
 pub use monitor::{check_now, Monitor, MonitorStatus};
+
+#[doc(hidden)]
+pub mod __testing {
+    pub use crate::archive::{copy_verify_remove, copy_verify_remove_with, MoveIo};
+}

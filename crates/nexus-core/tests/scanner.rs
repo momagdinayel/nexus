@@ -1065,3 +1065,292 @@ fn writes_to_the_hash_cache_next_to_rules_json_do_not_wake_the_monitor() {
     wait_until("a re-check after rules.json changed", || m.status().checks > before);
     m.stop();
 }
+
+// ---------- Windows hardening (cross-platform where possible) ----------
+
+#[test]
+fn canonical_paths_never_use_the_windows_verbatim_prefix() {
+    let d = tempfile::tempdir().unwrap();
+    let c = canonicalize(d.path()).unwrap();
+    let text = c.to_string_lossy();
+    assert!(!text.starts_with(r"\\?\"), "UI and Explorer must see a normal path, got {text}");
+    // and the scan / archive layers hand out the same spelling
+    w(&c, "a/x.txt", b"1");
+    let r = walk(std::slice::from_ref(&c), &ScanOptions::default());
+    assert!(r.files.iter().all(|f| !f.path.to_string_lossy().starts_with(r"\\?\")));
+    assert!(canonical_or_self(&c.join("not/created/yet")).starts_with(&c));
+}
+
+#[test]
+fn a_move_that_fails_leaves_no_orphan_copy_and_keeps_the_original() {
+    // The destination's parent is a FILE, so creating the folder fails: nothing may be left
+    // half-made, and the source must be untouched.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, journal) = (root.join("W"), root.join("J"));
+    w(&watch, "a.pdf", b"keep");
+    w(&root, "blocker", b"i am a file");
+    let mut r = rule("PDFs", &watch, &root.join("blocker").join("dest"));
+    r.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 1);
+    let res = execute_rule_plan(&plan, &journal).unwrap();
+    assert_eq!(res.moved, 0);
+    assert_eq!(res.failed.len(), 1);
+    assert_eq!(fs::read(watch.join("a.pdf")).unwrap(), b"keep", "original untouched");
+    assert!(!root.join("blocker").is_dir(), "no stray folder created");
+}
+
+#[test]
+fn icloud_placeholder_stubs_are_never_scanned_or_moved() {
+    // macOS keeps an iCloud file that is not downloaded as a hidden `.name.ext.icloud` stub.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    w(&root, "Docs/report.pdf", b"real file");
+    w(&root, "Docs/.big-video.mov.icloud", b"stub");
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    let names: Vec<_> = r.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    if cfg!(windows) {
+        // On Windows the stub name is not special (placeholders are detected by attribute).
+        assert!(names.contains(&"report.pdf".to_string()));
+    } else {
+        assert_eq!(names, vec!["report.pdf"], "the stub must not be listed: {names:?}");
+        let plan = plan_archive(&[root.join("Docs/.big-video.mov.icloud")], std::slice::from_ref(&root), &root.join("_A"));
+        assert!(plan.moves.is_empty());
+        assert!(plan.rejected.iter().any(|r| r.reason.contains("online-only")), "{:?}", plan.rejected);
+    }
+}
+
+#[test]
+fn undo_after_a_failed_move_still_works_for_the_files_that_did_move() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (watch, dest, journal) = (root.join("W"), root.join("X"), root.join("J"));
+    w(&watch, "ok.pdf", b"fine");
+    w(&watch, "later.pdf", b"also fine");
+    let mut r = rule("PDFs", &watch, &dest);
+    r.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    // Make one destination collide AFTER planning (a race with another program).
+    w(&dest, "later.pdf", b"someone else's file");
+    let res = execute_rule_plan(&plan, &journal).unwrap();
+    assert_eq!((res.moved, res.failed.len()), (1, 1));
+    assert_eq!(fs::read(watch.join("later.pdf")).unwrap(), b"also fine");
+    assert_eq!(fs::read(dest.join("later.pdf")).unwrap(), b"someone else's file", "never overwritten");
+    let un = undo_batch(&journal, &plan.batch_id).unwrap();
+    assert_eq!(un.restored, 1);
+    assert_eq!(fs::read(watch.join("ok.pdf")).unwrap(), b"fine");
+}
+
+#[cfg(windows)]
+mod windows_only {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn paths_beyond_260_characters_can_be_scanned_archived_and_undone() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        // 6 folders x 50 chars pushes the full path well past MAX_PATH (260).
+        let mut deep = root.join("W");
+        for i in 0..6 {
+            deep = deep.join(format!("{:0>50}", i));
+        }
+        let verbatim = |p: &Path| PathBuf::from(format!(r"\\?\{}", p.display()));
+        fs::create_dir_all(verbatim(&deep)).unwrap();
+        let file = deep.join("long.pdf");
+        fs::write(verbatim(&file), b"long path content").unwrap();
+        assert!(file.to_string_lossy().len() > 260);
+
+        let r = walk(&[root.join("W")], &ScanOptions::default());
+        assert!(r.files.iter().any(|f| f.path.ends_with("long.pdf")), "scan must find a >260 char path");
+
+        let archive = root.join("A");
+        let plan = plan_archive(&[file.clone()], std::slice::from_ref(&root), &archive);
+        assert_eq!(plan.moves.len(), 1, "{:?}", plan.rejected);
+        let res = execute_archive(&plan, &archive).unwrap();
+        assert_eq!(res.moved, 1, "{:?}", res.failed);
+        assert!(!verbatim(&file).exists());
+        assert_eq!(undo_batch(&archive, &plan.batch_id).unwrap().restored, 1);
+        assert_eq!(fs::read(verbatim(&file)).unwrap(), b"long path content");
+    }
+
+    #[test]
+    fn a_file_open_in_another_program_is_not_lost_or_half_moved() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (watch, dest, journal) = (root.join("W"), root.join("X"), root.join("J"));
+        w(&watch, "locked.pdf", b"in use");
+        // Open with no sharing allowed, like Word or a PDF viewer holding the file.
+        let _held = fs::OpenOptions::new().read(true).share_mode(0).open(watch.join("locked.pdf")).unwrap();
+        let mut r = rule("PDFs", &watch, &dest);
+        r.extensions = vec!["pdf".into()];
+        let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+        let res = execute_rule_plan(&plan, &journal).unwrap();
+        assert_eq!(res.moved, 0, "a locked file cannot move");
+        assert_eq!(res.failed.len(), 1);
+        assert!(watch.join("locked.pdf").exists(), "the original is still there");
+        assert!(!dest.join("locked.pdf").exists(), "no orphan copy left in the destination");
+    }
+
+    #[test]
+    fn hidden_and_system_files_are_recognised_by_attribute() {
+        use std::process::Command;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("desktop.ini");
+        fs::write(&f, b"[.ShellClassInfo]").unwrap();
+        assert!(Command::new("attrib").args(["+h", "+s"]).arg(&f).status().unwrap().success());
+        assert!(is_hidden_or_system(&fs::metadata(&f).unwrap()));
+        let plain = d.path().join("plain.txt");
+        fs::write(&plain, b"x").unwrap();
+        assert!(!is_hidden_or_system(&fs::metadata(&plain).unwrap()));
+    }
+
+    #[test]
+    fn explorer_paths_use_backslashes_and_no_verbatim_prefix() {
+        let d = tempfile::tempdir().unwrap();
+        let c = canonicalize(d.path()).unwrap();
+        assert!(c.to_string_lossy().contains('\\'));
+        assert!(!c.to_string_lossy().starts_with(r"\\?\"));
+        assert!(c.is_absolute());
+    }
+}
+
+#[test]
+fn cross_drive_copy_path_moves_verifies_and_never_leaves_an_orphan() {
+    use nexus_core::__testing::copy_verify_remove;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+
+    // 1) happy path: content arrives intact and the original is gone
+    w(&root, "src/a.bin", &vec![9u8; 3 * 1024 * 1024]);
+    copy_verify_remove(&root.join("src/a.bin"), &root.join("dst/a.bin")).unwrap_err(); // dst/ does not exist yet: copy fails...
+    assert!(!root.join("dst/a.bin").exists(), "...and leaves nothing behind");
+    assert!(root.join("src/a.bin").exists(), "...and the original is untouched");
+    fs::create_dir_all(root.join("dst")).unwrap();
+    copy_verify_remove(&root.join("src/a.bin"), &root.join("dst/a.bin")).unwrap();
+    assert!(!root.join("src/a.bin").exists());
+    assert_eq!(fs::read(root.join("dst/a.bin")).unwrap(), vec![9u8; 3 * 1024 * 1024]);
+
+    // 2) the source cannot be read at all -> error, no orphan
+    let e = copy_verify_remove(&root.join("src/missing.bin"), &root.join("dst/m.bin")).unwrap_err();
+    assert!(e.starts_with("copy:"), "{e}");
+    assert!(!root.join("dst/m.bin").exists(), "a failed copy must not leave an empty file");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_remove_the_original_removes_its_own_copy_too() {
+    use std::os::unix::fs::PermissionsExt;
+    // The source lives in a read-only folder: it can be read and copied, but not deleted.
+    // Exactly like a file held open on Windows, the original stays, so the copy must go,
+    // otherwise the file would exist twice and be reported as moved.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    w(&root, "ro/a.txt", b"stay put");
+    fs::create_dir_all(root.join("dst")).unwrap();
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+    let res = nexus_core::__testing::copy_verify_remove(&root.join("ro/a.txt"), &root.join("dst/a.txt"));
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+    if fs::metadata(root.join("ro")).map(|m| m.permissions().mode() & 0o200 == 0).unwrap_or(false) {
+        return; // running as a user that ignores directory permissions (e.g. root)
+    }
+    let e = res.unwrap_err();
+    assert!(e.contains("could not remove the original"), "{e}");
+    assert_eq!(fs::read(root.join("ro/a.txt")).unwrap(), b"stay put");
+    assert!(!root.join("dst/a.txt").exists(), "the copy must be removed, not left as a duplicate");
+}
+
+mod move_failures {
+    use super::*;
+    use nexus_core::__testing::{copy_verify_remove_with, MoveIo};
+    use std::cell::RefCell;
+
+    /// Real file operations, with one step made to misbehave.
+    #[derive(Default)]
+    struct Faulty {
+        /// copy writes a partial file, then reports an error (disk full half way)
+        copy_half_then_fail: bool,
+        /// copy "succeeds" but writes different bytes (a corrupted copy)
+        copy_corrupts: bool,
+        /// the original cannot be removed (file open in another program)
+        remove_original_fails: bool,
+        log: RefCell<Vec<String>>,
+    }
+    impl MoveIo for Faulty {
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+            self.log.borrow_mut().push("copy".into());
+            if self.copy_half_then_fail {
+                let b = fs::read(from)?;
+                fs::write(to, &b[..b.len() / 2])?;
+                return Err(std::io::Error::other("No space left on device"));
+            }
+            if self.copy_corrupts {
+                let mut b = fs::read(from)?;
+                let last = b.len() - 1;
+                b[last] ^= 0xff;
+                fs::write(to, &b)?;
+                return Ok(b.len() as u64);
+            }
+            fs::copy(from, to)
+        }
+        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
+            self.log.borrow_mut().push("hash".into());
+            Ok(blake3::hash(&fs::read(p)?))
+        }
+        fn remove(&self, p: &Path) -> std::io::Result<()> {
+            self.log.borrow_mut().push(format!("remove:{}", p.file_name().unwrap().to_string_lossy()));
+            if self.remove_original_fails && p.file_name().unwrap() == "orig.bin" {
+                return Err(std::io::Error::other("The process cannot access the file because it is being used by another process"));
+            }
+            fs::remove_file(p)
+        }
+    }
+
+    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path().canonicalize().unwrap();
+        fs::write(r.join("orig.bin"), b"precious content that must never be lost").unwrap();
+        let to = r.join("copy.bin");
+        (d, r.join("orig.bin"), to)
+    }
+
+    #[test]
+    fn healthy_move_copies_verifies_then_removes_the_original_in_that_order() {
+        let (_d, from, to) = setup();
+        let io = Faulty::default();
+        copy_verify_remove_with(&from, &to, &io).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"precious content that must never be lost");
+        assert_eq!(*io.log.borrow(), ["copy", "hash", "hash", "remove:orig.bin"], "verify BEFORE removing");
+    }
+
+    #[test]
+    fn a_copy_that_dies_half_way_leaves_no_partial_file_and_keeps_the_original() {
+        let (_d, from, to) = setup();
+        let e = copy_verify_remove_with(&from, &to, &Faulty { copy_half_then_fail: true, ..Default::default() }).unwrap_err();
+        assert!(e.starts_with("copy:") && e.contains("No space left"), "{e}");
+        assert!(!to.exists(), "the half-written copy must be deleted");
+        assert_eq!(fs::read(&from).unwrap(), b"precious content that must never be lost");
+    }
+
+    #[test]
+    fn a_corrupted_copy_is_caught_by_the_hash_and_the_original_is_kept() {
+        let (_d, from, to) = setup();
+        let io = Faulty { copy_corrupts: true, ..Default::default() };
+        let e = copy_verify_remove_with(&from, &to, &io).unwrap_err();
+        assert!(e.contains("copy verification failed"), "{e}");
+        assert!(!to.exists(), "the bad copy must be deleted");
+        assert_eq!(fs::read(&from).unwrap(), b"precious content that must never be lost", "original must survive a bad copy");
+        assert!(!io.log.borrow().contains(&"remove:orig.bin".to_string()), "must NEVER try to remove the original");
+    }
+
+    #[test]
+    fn a_locked_original_means_the_copy_is_removed_too() {
+        let (_d, from, to) = setup();
+        let e = copy_verify_remove_with(&from, &to, &Faulty { remove_original_fails: true, ..Default::default() }).unwrap_err();
+        assert!(e.contains("could not remove the original"), "{e}");
+        assert!(from.exists(), "the original is still there");
+        assert!(!to.exists(), "no duplicate left behind");
+    }
+}

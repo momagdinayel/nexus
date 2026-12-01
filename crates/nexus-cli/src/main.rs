@@ -114,7 +114,7 @@ fn check_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     }
     let mut ok = Vec::new();
     for p in paths {
-        match p.canonicalize() {
+        match nexus_core::canonicalize(p) {
             Ok(c) if c.is_dir() => ok.push(c),
             _ => {
                 eprintln!("error: not a readable directory: {}", p.display());
@@ -274,6 +274,16 @@ fn run_archive(roots: &[PathBuf], to: Option<PathBuf>, yes: bool, files: &[PathB
 
 /// Prints one self-updating progress line on stderr (only on a terminal and not in
 /// --json mode, so piped output and scripts stay clean). Returns a stop handle.
+/// Whether this terminal understands ANSI escapes. Always on macOS/Linux; on Windows only
+/// inside Windows Terminal / VS Code / ConEmu, or when the user opted in with a TERM value.
+fn ansi_ok() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    ["WT_SESSION", "ConEmuANSI", "ANSICON", "TERM_PROGRAM"].iter().any(|k| std::env::var_os(k).is_some())
+        || std::env::var("TERM").map(|t| !t.is_empty()).unwrap_or(false)
+}
+
 fn start_progress(ctl: Arc<ScanControl>, enabled: bool) -> impl FnOnce() {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handle = if enabled {
@@ -377,7 +387,9 @@ fn main() {
             c.cancel();
         });
     }
-    let show_progress = !cli.json && std::io::stderr().is_terminal();
+    // The progress line uses a "erase line" escape. Modern Windows Terminal handles it, but the
+    // old console host prints it as junk, so enable it only where it is known to work.
+    let show_progress = !cli.json && std::io::stderr().is_terminal() && ansi_ok();
     let stop_progress = start_progress(Arc::clone(&ctl), show_progress);
 
     let t = Instant::now();

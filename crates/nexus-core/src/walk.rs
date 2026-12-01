@@ -90,6 +90,10 @@ pub fn walk_with(
                         }
                     } else if ft.is_file() {
                         if let Ok(md) = child.metadata() {
+                            // Online-only cloud files are never read: reading would download them.
+                            if crate::platform::is_cloud_placeholder(&md, &name) {
+                                continue;
+                            }
                             let mtime = md
                                 .modified()
                                 .ok()

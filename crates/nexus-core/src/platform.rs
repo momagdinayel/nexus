@@ -41,11 +41,20 @@ pub fn default_archive_dir() -> PathBuf {
     home_dir().join("NEXUS_Archive")
 }
 
+/// `fs::canonicalize`, but on Windows it returns the normal `C:\Users\me` form instead of the
+/// verbatim `\\?\C:\Users\me` form that Rust produces. Both name the same folder, but the
+/// verbatim form is what users would see in the UI and what Explorer and many tools mishandle,
+/// and two spellings of one path must never both be in play (`starts_with` would disagree).
+/// `dunce` only strips the prefix when that is lossless (it keeps it for very long paths).
+pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(p)
+}
+
 /// Canonicalize even if the path does not exist yet: resolve the nearest existing
 /// ancestor and re-append the rest. Needed so `starts_with` comparisons agree
 /// (`/var` vs `/private/var` on macOS, `C:\` vs `\\?\C:\` on Windows).
 pub fn canonical_or_self(p: &Path) -> PathBuf {
-    if let Ok(c) = p.canonicalize() {
+    if let Ok(c) = canonicalize(p) {
         return c;
     }
     let mut rest = Vec::new();
@@ -54,7 +63,7 @@ pub fn canonical_or_self(p: &Path) -> PathBuf {
         if let Some(name) = cur.file_name() {
             rest.push(name.to_os_string());
         }
-        if let Ok(c) = parent.canonicalize() {
+        if let Ok(c) = canonicalize(parent) {
             let mut out = c;
             for n in rest.iter().rev() {
                 out.push(n);
@@ -75,14 +84,55 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        // explorer wants a single `/select,<path>` argument.
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path.as_os_str());
-        Command::new("explorer").arg(arg).spawn().map(|_| ())
+        // `explorer /select,"path"` needs the path in ONE argument with backslashes, and it
+        // does not understand forward slashes or the \\?\ prefix. Build the argument as raw
+        // text so paths with spaces, commas or non-ASCII characters are passed through intact.
+        use std::os::windows::process::CommandExt;
+        let clean = dunce::simplified(path).to_string_lossy().replace('/', "\\");
+        Command::new("explorer")
+            .raw_arg(format!("/select,\"{clean}\""))
+            .spawn()
+            .map(|_| ())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let dir = path.parent().unwrap_or(path);
         Command::new("xdg-open").arg(dir).spawn().map(|_| ())
     }
+}
+
+/// True for a file whose content is NOT on this computer: a OneDrive / iCloud / Dropbox
+/// "online-only" placeholder. Reading such a file makes the OS download it, so a scan that
+/// hashed one would silently pull gigabytes from the cloud (and could fill the disk).
+/// The scanner skips them; they are never read, hashed or moved.
+///
+/// - Windows: the OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS attribute bits.
+/// - macOS: iCloud Drive keeps a hidden `.name.ext.icloud` stub instead of the file, which
+///   is recognised by name (the stub is tiny and hidden, but its presence tells the user the
+///   real file is not here).
+#[cfg(windows)]
+pub fn is_cloud_placeholder(md: &std::fs::Metadata, _name: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
+    md.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_cloud_placeholder(_md: &std::fs::Metadata, name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(".icloud")
+}
+
+/// Windows "hidden" or "system" attribute. Files like `desktop.ini` and `Thumbs.db` have it;
+/// a dotfile on Unix is hidden by name instead (handled where names are checked).
+#[cfg(windows)]
+pub fn is_hidden_or_system(md: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    md.file_attributes() & (0x2 | 0x4) != 0 // HIDDEN | SYSTEM
+}
+
+#[cfg(not(windows))]
+pub fn is_hidden_or_system(_md: &std::fs::Metadata) -> bool {
+    false
 }
