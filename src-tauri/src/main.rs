@@ -336,31 +336,102 @@ fn app_info() -> AppInfo {
 // ---------- theme ----------
 
 /// What the native window should look like for a theme choice. Pure, so it is tested.
-/// `None` for the OS theme means "follow the system", which is what "system" must do.
+///
+/// `os_theme` is for the title bar and for `prefers-color-scheme`: `None` means "follow the
+/// operating system", which is exactly what "Match system" must do.
+///
+/// `background` is NEVER `None`. Passing `None` to `set_background_color` does not mean "let
+/// the page decide": Tauri then paints the webview opaque white
+/// (`unwrap_or((255, 255, 255, 255))`), which put a white layer behind a dark page. So
+/// "Match system" picks the light or dark colour from what the OS is using right now.
 #[derive(Debug, PartialEq)]
 struct NativeTheme {
     os_theme: Option<tauri::Theme>,
-    /// Window background, so a resize or first paint never shows a white edge in dark mode.
-    background: Option<tauri::window::Color>,
+    /// Window and webview background; equals the page's `--bg` for the theme in effect.
+    background: tauri::window::Color,
 }
 
-fn native_theme(choice: &str) -> NativeTheme {
-    use tauri::window::Color;
-    match choice {
-        "dark" => NativeTheme { os_theme: Some(tauri::Theme::Dark), background: Some(Color(20, 23, 31, 255)) },
-        "light" => NativeTheme { os_theme: Some(tauri::Theme::Light), background: Some(Color(246, 247, 249, 255)) },
-        // "system" (and anything unknown): follow the OS; let the page paint its own background.
-        _ => NativeTheme { os_theme: None, background: None },
+const BG_DARK: tauri::window::Color = tauri::window::Color(20, 23, 31, 255);
+const BG_LIGHT: tauri::window::Color = tauri::window::Color(246, 247, 249, 255);
+
+/// `system_theme` is what the OS is showing now (used only for "system").
+fn native_theme(choice: &str, system_theme: tauri::Theme) -> NativeTheme {
+    let (os_theme, effective) = match choice {
+        "dark" => (Some(tauri::Theme::Dark), tauri::Theme::Dark),
+        "light" => (Some(tauri::Theme::Light), tauri::Theme::Light),
+        // "system" and anything unknown: follow the OS, but paint the colour it implies.
+        _ => (None, system_theme),
+    };
+    let background = if effective == tauri::Theme::Dark { BG_DARK } else { BG_LIGHT };
+    NativeTheme { os_theme, background }
+}
+
+/// The user's last choice, so a change of the OS theme can be re-applied without the page.
+#[derive(Default)]
+struct ThemeState(Mutex<String>);
+
+/// The three things the native theme code needs from a window. A trait so the ORDER of the
+/// calls (which is what a bug hid in) can be tested with a fake that behaves like the real one.
+trait ThemeTarget {
+    /// Pin the window to a theme, or `None` to hand it back to the operating system.
+    fn set_os_theme(&self, t: Option<tauri::Theme>);
+    /// The theme the window is showing right now. While pinned this is the PINNED theme, not
+    /// the OS's; it only reflects the OS once the window has been handed back with `None`.
+    fn os_theme(&self) -> tauri::Theme;
+    fn set_background(&self, c: tauri::window::Color);
+}
+
+impl<R: tauri::Runtime> ThemeTarget for tauri::WebviewWindow<R> {
+    fn set_os_theme(&self, t: Option<tauri::Theme>) {
+        let _ = self.set_theme(t);
+    }
+    fn os_theme(&self) -> tauri::Theme {
+        self.theme().unwrap_or(tauri::Theme::Light)
+    }
+    fn set_background(&self, c: tauri::window::Color) {
+        let _ = self.set_background_color(Some(c));
     }
 }
 
-/// Called by the UI whenever the theme choice changes. Never fails the UI: a platform that
-/// cannot do one of these just keeps its default.
+/// Hand the window to the right theme, THEN read what it is showing, THEN paint. Reading
+/// first was a bug: coming from a pinned Dark choice back to "Match system", the read still
+/// returned the pinned Dark, so a light OS got a dark native background under a light page.
+fn apply_native_theme(w: &dyn ThemeTarget, choice: &str) {
+    // `os_theme` of a NativeTheme does not depend on the OS value passed in.
+    let pinned = native_theme(choice, tauri::Theme::Light).os_theme;
+    w.set_os_theme(pinned);
+    let showing = w.os_theme();
+    w.set_background(native_theme(choice, showing).background);
+}
+
+/// Called by the UI whenever the theme choice changes.
 #[tauri::command]
-fn set_window_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: String) {
-    let t = native_theme(&theme);
-    let _ = window.set_theme(t.os_theme);
-    let _ = window.set_background_color(t.background);
+fn set_window_theme<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, ThemeState>,
+    theme: String,
+) {
+    *state.0.lock().unwrap() = theme.clone();
+    apply_native_theme(&window, &theme);
+}
+
+/// What to paint when the OS flips between light and dark. `None` = do nothing, because an
+/// explicit Light/Dark choice does not follow the OS. Pure, so it is tested.
+fn repaint_on_os_flip(saved_choice: &str, os: tauri::Theme) -> Option<tauri::window::Color> {
+    match saved_choice {
+        "dark" | "light" => None,
+        _ => Some(native_theme("system", os).background),
+    }
+}
+
+/// The OS flipped between light and dark. With "Match system" selected, repaint the native
+/// background, otherwise it keeps the old colour while the page has already switched.
+fn on_os_theme_changed<R: tauri::Runtime>(window: &tauri::Window<R>, os: tauri::Theme) {
+    let app = window.app_handle();
+    let choice = app.state::<ThemeState>().0.lock().unwrap().clone();
+    if let (Some(color), Some(w)) = (repaint_on_os_flip(&choice, os), app.get_webview_window(window.label())) {
+        let _ = w.set_background_color(Some(color));
+    }
 }
 
 // ---------- menu-bar monitor ----------
@@ -480,6 +551,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
     tauri::Builder::<R>::new()
         .manage(ScanState::default())
         .manage(MonitorState::default())
+        .manage(ThemeState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
@@ -507,9 +579,13 @@ fn main() {
         })
         // Closing the window hides it; the monitor keeps running. Quit lives in the menu.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                tauri::WindowEvent::ThemeChanged(os) => on_os_theme_changed(window, *os),
+                _ => {}
             }
         })
         .run(tauri::generate_context!())
@@ -533,6 +609,7 @@ mod tests {
         let b = mock_builder()
             .manage(ScanState::default())
             .manage(MonitorState::default())
+            .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
                 scan, scan_progress, scan_cancel, archive_preview, archive_execute,
@@ -632,8 +709,8 @@ mod tests {
         // it is redirected to a temp folder so ~/NEXUS_Archive is never touched.
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap().join("scan");
-        let arch = d.path().canonicalize().unwrap().join("archive");
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        let arch = nexus_core::canonicalize(d.path()).unwrap().join("archive");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("NEXUS_ARCHIVE_DIR_FOR_TESTS", &arch);
         write(&root, "keep/a.txt", b"alpha");
@@ -665,7 +742,7 @@ mod tests {
         let inside = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         write(outside.path(), "secret.txt", b"keep me");
-        let f = outside.path().canonicalize().unwrap().join("secret.txt");
+        let f = nexus_core::canonicalize(outside.path()).unwrap().join("secret.txt");
         let app = app();
         let e = call(
             &app,
@@ -683,9 +760,9 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         write(inside.path(), "a.txt", b"a");
         write(outside.path(), "b.txt", b"b");
-        let a = inside.path().canonicalize().unwrap().join("a.txt");
-        let b = outside.path().canonicalize().unwrap().join("b.txt");
-        let gone = inside.path().canonicalize().unwrap().join("missing.txt");
+        let a = nexus_core::canonicalize(inside.path()).unwrap().join("a.txt");
+        let b = nexus_core::canonicalize(outside.path()).unwrap().join("b.txt");
+        let gone = nexus_core::canonicalize(inside.path()).unwrap().join("missing.txt");
         let app = app();
 
         let r = call(
@@ -705,7 +782,7 @@ mod tests {
     fn file_times_with_no_roots_reveals_nothing() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "a.txt", b"a");
-        let a = d.path().canonicalize().unwrap().join("a.txt");
+        let a = nexus_core::canonicalize(d.path()).unwrap().join("a.txt");
         let r = call(&app(), "file_times", json!({ "files": [a], "roots": [] })).unwrap();
         assert!(r[0]["mtime"].is_null());
     }
@@ -716,7 +793,7 @@ mod tests {
     fn rules_env() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir, PathBuf) {
         let g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
         std::env::set_var("NEXUS_RULES_FILE_FOR_TESTS", root.join("rules.json"));
         std::env::set_var("NEXUS_ARCHIVE_DIR_FOR_TESTS", root.join("archive"));
         (g, d, root)
@@ -823,17 +900,97 @@ mod tests {
         assert!(!arch.starts_with(r"\\?\"), "no verbatim prefix in anything the user reads");
     }
 
+    /// Behaves like the real window: pinned wins over the OS, and `None` hands it back.
+    struct FakeWindow {
+        os: std::cell::Cell<tauri::Theme>,
+        pinned: std::cell::Cell<Option<tauri::Theme>>,
+        background: std::cell::Cell<Option<tauri::window::Color>>,
+        log: std::cell::RefCell<Vec<&'static str>>,
+    }
+    impl FakeWindow {
+        fn new(os: tauri::Theme) -> Self {
+            Self { os: os.into(), pinned: None.into(), background: None.into(), log: Default::default() }
+        }
+    }
+    impl ThemeTarget for FakeWindow {
+        fn set_os_theme(&self, t: Option<tauri::Theme>) {
+            self.log.borrow_mut().push("set_theme");
+            self.pinned.set(t);
+        }
+        fn os_theme(&self) -> tauri::Theme {
+            self.log.borrow_mut().push("read_theme");
+            self.pinned.get().unwrap_or(self.os.get())
+        }
+        fn set_background(&self, c: tauri::window::Color) {
+            self.log.borrow_mut().push("paint");
+            self.background.set(Some(c));
+        }
+    }
+
     #[test]
-    fn native_theme_maps_each_choice() {
-        use tauri::window::Color;
-        let d = native_theme("dark");
-        assert_eq!(d.os_theme, Some(tauri::Theme::Dark));
-        assert_eq!(d.background, Some(Color(20, 23, 31, 255)), "must equal --bg in dark");
-        let l = native_theme("light");
-        assert_eq!(l.os_theme, Some(tauri::Theme::Light));
-        assert_eq!(l.background, Some(Color(246, 247, 249, 255)), "must equal --bg in light");
-        for other in ["system", "", "purple"] {
-            assert_eq!(native_theme(other), NativeTheme { os_theme: None, background: None }, "{other}");
+    fn going_from_a_pinned_theme_back_to_match_system_paints_what_the_os_shows() {
+        use tauri::Theme::{Dark, Light};
+        // The OS is LIGHT but the user had pinned Dark. Choosing "Match system" must paint
+        // light. (Reading the theme before un-pinning returned Dark and painted dark.)
+        let w = FakeWindow::new(Light);
+        apply_native_theme(&w, "dark");
+        assert_eq!(w.background.get(), Some(BG_DARK));
+        apply_native_theme(&w, "system");
+        assert_eq!(w.pinned.get(), None, "handed back to the OS");
+        assert_eq!(w.background.get(), Some(BG_LIGHT), "must follow the OS, not the old pin");
+
+        // and the mirror image: OS dark, pinned Light
+        let w = FakeWindow::new(Dark);
+        apply_native_theme(&w, "light");
+        assert_eq!(w.background.get(), Some(BG_LIGHT));
+        apply_native_theme(&w, "system");
+        assert_eq!(w.background.get(), Some(BG_DARK));
+    }
+
+    #[test]
+    fn the_window_is_handed_back_before_its_theme_is_read_and_painted() {
+        let w = FakeWindow::new(tauri::Theme::Dark);
+        apply_native_theme(&w, "system");
+        assert_eq!(*w.log.borrow(), ["set_theme", "read_theme", "paint"]);
+    }
+
+    #[test]
+    fn explicit_choices_pin_the_window_whatever_the_os_does() {
+        use tauri::Theme::{Dark, Light};
+        for os in [Dark, Light] {
+            let w = FakeWindow::new(os);
+            apply_native_theme(&w, "dark");
+            assert_eq!((w.pinned.get(), w.background.get()), (Some(Dark), Some(BG_DARK)));
+            apply_native_theme(&w, "light");
+            assert_eq!((w.pinned.get(), w.background.get()), (Some(Light), Some(BG_LIGHT)));
+        }
+    }
+
+    #[test]
+    fn match_system_never_leaves_the_native_background_unset() {
+        // REGRESSION: passing `None` to WebviewWindow::set_background_color makes Tauri paint
+        // the WEBVIEW opaque white (tauri-runtime-wry: `unwrap_or((255, 255, 255, 255))`), so
+        // on a dark Mac or PC the "Match system" choice put a white layer behind a dark page.
+        // The type now forbids it (`background` is not an Option); this pins the values too.
+        assert_eq!(native_theme("system", tauri::Theme::Dark).background, BG_DARK);
+        assert_eq!(native_theme("system", tauri::Theme::Light).background, BG_LIGHT);
+    }
+
+    #[test]
+    fn match_system_follows_the_os_and_explicit_choices_ignore_it() {
+        use tauri::Theme::{Dark, Light};
+        for os in [Dark, Light] {
+            // "system" hands the title bar back to the OS (None) and paints the OS's colour
+            let s = native_theme("system", os);
+            assert_eq!(s.os_theme, None, "system must not pin the title bar");
+            assert_eq!(s.background, if os == Dark { BG_DARK } else { BG_LIGHT });
+            // an explicit choice pins both, whatever the OS is doing
+            assert_eq!(native_theme("dark", os), NativeTheme { os_theme: Some(Dark), background: BG_DARK });
+            assert_eq!(native_theme("light", os), NativeTheme { os_theme: Some(Light), background: BG_LIGHT });
+            // unknown values behave like "system"
+            for junk in ["", "purple", "DARK"] {
+                assert_eq!(native_theme(junk, os), native_theme("system", os), "{junk:?}");
+            }
         }
     }
 
@@ -843,11 +1000,39 @@ mod tests {
         // changes one, this fails instead of leaving a mismatched edge in the window.
         let css = include_str!("../../app/src/styles.css");
         let hex = |c: tauri::window::Color| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
-        let dark = hex(native_theme("dark").background.unwrap());
-        let light = hex(native_theme("light").background.unwrap());
+        let (dark, light) = (hex(BG_DARK), hex(BG_LIGHT));
         assert!(css.contains(&format!("--bg: {light};")), "light --bg is not {light}");
         let dark_block = &css[css.find(":root[data-theme=\"dark\"]").expect("dark block")..];
         assert!(dark_block.contains(&format!("--bg: {dark};")), "dark --bg is not {dark}");
+    }
+
+    #[test]
+    fn an_os_flip_repaints_only_while_following_the_system() {
+        use tauri::Theme::{Dark, Light};
+        // Match system (or nothing saved yet): follow the OS in both directions.
+        for choice in ["system", "", "garbage"] {
+            assert_eq!(repaint_on_os_flip(choice, Dark), Some(BG_DARK), "{choice:?}");
+            assert_eq!(repaint_on_os_flip(choice, Light), Some(BG_LIGHT), "{choice:?}");
+        }
+        // An explicit choice ignores the OS completely.
+        for choice in ["dark", "light"] {
+            for os in [Dark, Light] {
+                assert_eq!(repaint_on_os_flip(choice, os), None, "{choice} must not follow {os:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_os_flip_handler_runs_on_a_real_window_without_panicking() {
+        let (_g, _d, _root) = rules_env();
+        let app = app();
+        let w = app.get_webview_window("main").unwrap_or_else(|| {
+            WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap()
+        });
+        for choice in ["dark", "light", "system"] {
+            *app.state::<ThemeState>().0.lock().unwrap() = choice.to_string();
+            on_os_theme_changed(&w.as_ref().window(), tauri::Theme::Dark);
+        }
     }
 
     #[test]
