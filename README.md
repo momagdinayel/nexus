@@ -1,0 +1,250 @@
+# NEXUS
+
+**A local, careful clean-up tool for your files.** NEXUS finds identical files and folders, shows you where the clutter is, and moves what you choose into an archive. It never deletes anything, always shows a preview first, and every move can be undone.
+
+It runs on **macOS and Windows**, as a desktop app with a menu-bar / system-tray item and as a command-line tool, both built on the same Rust core.
+
+> **Status: early (v0.1).** It is used day to day by its author on a Mac. The Windows build compiles and passes its automated tests, but has not yet had a long run on a real Windows PC. Treat both as a personal tool, not a finished product, and keep backups of anything important.
+
+---
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Safety model](#safety-model)
+- [Screens](#screens)
+- [Install](#install)
+- [Using the app](#using-the-app)
+- [Auto-organize rules](#auto-organize-rules)
+- [Command line](#command-line)
+- [Where NEXUS keeps things](#where-nexus-keeps-things)
+- [Platform notes](#platform-notes)
+- [Build from source](#build-from-source)
+- [How it works](#how-it-works)
+- [Roadmap and ideas](#roadmap-and-ideas)
+- [Known limitations](#known-limitations)
+
+---
+
+## What it does
+
+You pick folders. NEXUS scans only those, and shows seven views of what it found:
+
+| View | What it shows |
+|---|---|
+| **True duplicates** | Files with identical content, whatever they are named. Confirmed by a full-content hash, never by name or size alone. |
+| **Duplicate folders** | Folders whose files are mostly byte-for-byte copies of another folder (for example a project and its backup). |
+| **Similar names** | *Candidates only*: `report_v2.docx` next to `report.docx`, `(1)` and `copy` suffixes, a `.zip` beside its extracted folder. NEXUS does not claim which one is newer or correct. |
+| **Projects** | Folders recognised as software projects (`package.json`, `pom.xml`, `Cargo.toml`, `.git`, ...) and whether they are under Git. |
+| **Sensitive names** | Files whose *names* suggest secrets (`credentials`, `.env`, `*.pem`, ...). Contents are never opened. This is a hint, not a security scan. |
+| **Rules** | Your own "files like this in that folder go there" rules, with a live count of what is waiting. |
+| **History** | Everything NEXUS has moved, with one-click undo. |
+
+From those views you can tick files and **archive** them: they are moved (not deleted) into one archive folder, after a preview.
+
+## Safety model
+
+This is the part to read if you are deciding whether to trust it with your files.
+
+- **Nothing is ever deleted.** Files are *moved* to the archive folder. Emptying that folder is something only you do.
+- **Preview first, always.** Archiving and rules show exactly which files go where before anything moves.
+- **Undo restores every file** to where it was. Undo never overwrites: if something new now sits at the old location, that file stays safe in the archive and is reported.
+- **Duplicates are proven, not guessed.** Size narrows the candidates, a partial hash narrows them again, and only a full BLAKE3 hash match is reported as identical.
+- **At least one copy always stays.** The app will not let you tick the last remaining copy of a duplicate group.
+- **Only folders you choose are scanned.** There is no default scan. Symlinks are never followed out of a chosen folder, and are never moved.
+- **Cross-drive moves are verified.** If a file must be copied to another drive, the copy is hash-checked against the original before the original is removed. A failed, partial or corrupted copy is cleaned up and the original is left alone. A file held open by another program is not removed.
+- **Cloud-only files are skipped.** OneDrive / iCloud "online-only" placeholders are never read, so a scan cannot silently download gigabytes.
+- **No overwrite, no rename.** If a destination file with the same name exists, that file is skipped and reported.
+- **Local only.** There is no account, no telemetry and no network access in the app. No AI is used, and file contents are never sent anywhere. File *names* flagged as sensitive are shown only to you.
+- **The watcher never moves files.** The menu-bar monitor only counts what is waiting. Moving always needs your preview and confirmation.
+
+## Screens
+
+The app has a light, a dark and a "match my system" theme, switched from the button in the top-right corner. The choice is remembered and applied before the window paints, so it never flashes the wrong colour. The title bar follows the theme on both macOS and Windows.
+
+<p align="center">
+  <img src="docs/screenshots/duplicates-light.png" alt="NEXUS in the light theme, listing three groups of identical files" width="48%">
+  <img src="docs/screenshots/duplicates-dark.png" alt="NEXUS in the dark theme, listing the same three groups" width="48%">
+</p>
+
+<sub>Screenshots use made-up sample data.</sub>
+
+## Install
+
+NEXUS is not yet published as a release. Installers are built on demand by GitHub Actions:
+
+1. Open the repository's **Actions** tab, choose **build-app**, and press **Run workflow**.
+2. When it finishes (about 5 minutes), download the artifact:
+   - **Windows:** `NEXUS-windows-installer` contains `NEXUS_<version>_x64-setup.exe`.
+   - **macOS (Apple Silicon):** `NEXUS-macos-dmg` contains `NEXUS_<version>_aarch64.dmg`.
+
+   Or from a terminal: `gh workflow run build-app.yml` and then `gh run download`.
+
+The footer of the app shows the version and the exact commit it was built from, so you can always tell which build you are running.
+
+**These builds are not code-signed.** Both systems will warn you the first time:
+
+- **macOS:** open the `.dmg`, drag NEXUS to Applications. On first launch use **right-click → Open → Open**, or run
+  `xattr -dr com.apple.quarantine /Applications/NEXUS.app`.
+- **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info → Run anyway**. The installer installs for the current user only and needs no administrator rights. It downloads Microsoft's WebView2 runtime if your PC lacks it (most Windows 10/11 PCs already have it).
+
+Intel Macs are not built yet (the `.dmg` is Apple Silicon only).
+
+## Using the app
+
+1. **Add folder…** and choose one or more folders (for example Downloads).
+2. **Scan.** A progress bar shows the phase and the work done; **Cancel** stops within about a megabyte of reading and keeps the hashes already computed, so the next scan resumes quickly.
+3. Open **True duplicates**. Tick the copies to archive, or use **Choose which copy to keep** (oldest, shortest path, or the one inside a project) to tick the rest for you. Nothing is ticked until you apply a rule.
+4. **Preview archive…**, check the list, then **Move**. The files go to your archive folder.
+5. Changed your mind? **History → Undo**.
+
+### Menu bar / system tray
+
+NEXUS keeps running in the menu bar (macOS) or system tray (Windows) after you close the window. The menu shows how many files your rules would move, and has **Review and organize…**, **Open NEXUS** and **Quit NEXUS**. On a Mac the count appears next to the icon.
+
+**Start NEXUS at login** is off by default; turn it on in the Rules tab. A second launch just brings the running app to the front.
+
+## Auto-organize rules
+
+A rule says: *files like this, directly in that folder, go there.* Example conditions: file types (`pdf, docx`), words in the name (`postman`), older than N days, at least N MB. You can build rules in the **Rules** tab with plain form fields, or edit the JSON file.
+
+What keeps rules safe:
+
+- A rule needs **at least one condition**, so "move everything" is impossible.
+- Rules look only at files **directly inside** the watched folder, never in subfolders and never inside a software project.
+- Hidden files, system files and symlinks are never touched.
+- A name clash skips the file; nothing is overwritten or renamed.
+- A misspelled field in the rules file is an **error**, not silently ignored, and a broken file is reported instead of being treated as "no rules".
+- The example rules ship **switched off**.
+
+Rules run only when you press **Preview** and then **Move** (or run the CLI equivalents). The watcher in the menu bar updates the "N files waiting" count by itself, but never moves anything.
+
+## Command line
+
+The `nexus` command shares the same core as the app.
+
+```bash
+nexus scan ~/Downloads                     # duplicates, similar names, projects, secret names
+nexus dupes ~/Downloads                    # true duplicates only
+nexus folders ~/Downloads                  # mirrored folders
+nexus similar ~/Downloads                  # version / copy candidates
+nexus projects ~/Code                      # discovered projects
+nexus secrets ~/Downloads                  # suspicious file names (names only)
+
+nexus archive --root ~/Downloads FILE...         # preview; moves nothing
+nexus archive --root ~/Downloads --yes FILE...   # actually move
+nexus batches ~/NEXUS_Archive                    # list batches
+nexus undo ~/NEXUS_Archive BATCH_ID              # restore a batch
+
+nexus rules init                           # write a starter rules file (all rules OFF)
+nexus rules list
+nexus rules preview                        # what would move; moves nothing
+nexus rules apply --yes                    # move it (undoable)
+```
+
+Add `--json` to any scanning command for machine-readable output. A progress line is drawn only on an interactive terminal; **Ctrl-C** cancels cleanly (a second Ctrl-C exits at once).
+
+Every command that could move files refuses to run without an explicit `--yes`, and the default is a preview.
+
+## Where NEXUS keeps things
+
+| What | macOS | Windows |
+|---|---|---|
+| Archive (moved files + undo journals) | `~/NEXUS_Archive` | `%USERPROFILE%\NEXUS_Archive` |
+| Hash cache (speeds up re-scans) | `~/Library/Application Support/nexus/cache.db` | `%LOCALAPPDATA%\nexus\cache.db` |
+| Your rules | `~/Library/Application Support/nexus/rules.json` | `%LOCALAPPDATA%\nexus\rules.json` |
+| Theme choice | stored in the app window's local storage | same |
+
+Deleting the cache is always safe; it is rebuilt on the next scan. The archive folder is yours to browse: moved files keep their folder structure under a per-batch folder.
+
+## Platform notes
+
+**macOS** — Apple Silicon build. First launch needs the unsigned-app steps above. The menu-bar icon is a black "template" image that adapts to light and dark menu bars. iCloud Drive files that are not downloaded appear as hidden `.name.icloud` stubs; NEXUS skips them.
+
+**Windows** — Per-user installer. Long paths (over 260 characters) are handled. Paths are shown as `C:\Users\You\...` (never the `\\?\` form) and as `~\...` under your home folder. OneDrive "files on demand" placeholders are skipped. `AppData`, the Recycle Bin and `System Volume Information` are not scanned. The tray icon is the coloured logo, because a black icon would disappear on a dark taskbar. **Reveal** opens File Explorer with the file selected.
+
+Both platforms run the same automated test suite in CI (macOS, Windows and Linux), including tests that only run on Windows: long paths, a file locked by another program, and hidden/system file attributes.
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (stable) and [Node.js](https://nodejs.org) 22+. On Windows you also need the Visual Studio C++ build tools; on macOS the Xcode command-line tools.
+
+```bash
+git clone https://github.com/momagdinayel/nexus.git
+cd nexus
+
+# Core + CLI
+cargo build --release -p nexus-cli          # binary: target/release/nexus
+
+# Desktop app
+cd app && npm ci && cd ..
+./app/node_modules/.bin/tauri build         # bundle in target/release/bundle/
+# During development:  ./app/node_modules/.bin/tauri dev
+
+# Tests
+cargo test --workspace
+(cd app && npm test)
+```
+
+## How it works
+
+```text
+nexus/
+├── crates/
+│   ├── nexus-core/     Rust library: scanner, duplicates, folders, rules, archive/undo,
+│   │                   monitor, platform layer (the only place that knows about the OS)
+│   └── nexus-cli/      the `nexus` command
+├── src-tauri/          desktop shell (Tauri 2): commands, tray, window theme
+├── app/                the interface (React + TypeScript + Vite)
+└── .github/workflows/  CI (macOS, Windows, Linux) and the on-demand installer build
+```
+
+- **Scanning** walks the chosen folders in parallel, skipping dependency and system folders (`node_modules`, `.git`, `target`, `Library`, `AppData`, ...).
+- **Duplicates** use three stages: group by size, then a hash of the first 64 KiB, then a full BLAKE3 hash only for the survivors. Hashing runs in parallel.
+- **The cache** (SQLite) stores hashes keyed by path, size and modified time, so a second scan only hashes files that changed.
+- **Archive and undo** record every move in a journal *before* it happens, so a crash never loses track of a file.
+- **The monitor** watches only the folders your enabled rules point at (non-recursive), merges bursts of changes into one check, re-checks on a slow timer so age-based rules keep working, and ignores its own cache writes.
+
+Performance on the author's machine: a cold scan of about 60,000 files (1.4 GB) takes roughly 3.5 seconds, and a repeat scan hashes almost nothing. Your numbers will vary with your disk.
+
+## Roadmap and ideas
+
+None of the following is built or promised. They are directions being considered, roughly in the order they seem most useful.
+
+**Next candidates**
+- A real **Windows pass**: run the installer on a physical PC and fix whatever differs from the CI machine.
+- **Intel Mac** installer and a universal `.dmg`.
+- **Code signing and notarization**, so installs stop showing warnings.
+- A **Releases page** with stable download links instead of workflow artifacts.
+- **Archive overview**: show how large the archive has grown and let you review old batches (emptying it stays a manual step).
+- **Version compare** for similar-name candidates: size, dates and a text diff, still without ever declaring one file "newer".
+- **"What changed since last scan"** using the data the cache already holds.
+- **Git hygiene view**: repositories with uncommitted work, and unusual repositories (for example one accidentally created in a home folder).
+
+**Further out**
+- Optional rules that run on their own for a *specific* rule you trust (today everything needs your confirmation).
+- A command-palette style quick launcher.
+- Search across scanned files (file names first).
+- Translations, starting with Arabic and right-to-left layout.
+- Auto-update.
+
+**Deliberately not planned for now**
+- Deleting files. NEXUS moves; you decide what to empty.
+- Cloud sync or accounts.
+- Sending file names or contents to any AI service. Connections to work email or chat are on hold until there is a clear, written policy allowing them.
+
+Ideas and bug reports are welcome as GitHub issues.
+
+## Known limitations
+
+- Early software: the author's own Mac is the only environment used for long periods so far.
+- Installers are unsigned, and the macOS one is Apple Silicon only.
+- Sensitive-name detection is by file name only. It will miss secrets in ordinary file names and flag harmless ones.
+- Duplicate-folder detection compares whole files, so a folder that is mostly but not entirely a copy is reported with its match percentage.
+- The "keep the oldest copy" rule trusts file modified times, which copying can reset. When dates tie or are unknown, NEXUS leaves the choice to you.
+- File dates and the menu-bar count rely on operating-system file events, which can be delayed on network drives.
+- The app has no accessibility audit beyond contrast checks and keyboard focus styling; screen-reader support is untested.
+
+## License
+
+No license has been chosen yet, so by default all rights are reserved. If you want to use or contribute to NEXUS, open an issue first.
