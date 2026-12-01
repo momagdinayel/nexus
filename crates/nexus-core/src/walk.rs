@@ -49,9 +49,24 @@ pub struct WalkResult {
     pub files: Vec<FileEntry>,
     /// Directories that contain a `.git` directory.
     pub git_roots: Vec<PathBuf>,
+    /// Folders (or files) the scan could NOT read, with the reason. A scan that silently
+    /// skipped a locked folder would show an incomplete duplicate list as if it were whole.
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub reason: String,
 }
 
 type State = ((), Option<(u64, i64)>);
+
+/// Why a path cannot be listed, or `None` if it can. Pure and OS-independent so it is tested on
+/// every platform; the Linux-only test builds a genuinely non-UTF-8 name on disk.
+pub fn unlistable_reason(path: &std::path::Path) -> Option<&'static str> {
+    path.to_str().is_none().then_some("the file name is not valid text")
+}
 
 /// Walk the given roots in parallel. Symlinks are never followed.
 pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
@@ -110,8 +125,30 @@ pub fn walk_with(
                 }
             });
 
-        for entry in walker.into_iter().flatten() {
+        for entry in walker {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    // jwalk reports a directory it could not list (permission denied, vanished
+                    // while scanning) as an error entry. Keep it: the user must be told.
+                    out.skipped.push(Skipped {
+                        path: e.path().map(|p| p.to_path_buf()).unwrap_or_else(|| root.clone()),
+                        reason: e.io_error().map(|i| i.to_string()).unwrap_or_else(|| e.to_string()),
+                    });
+                    continue;
+                }
+            };
+            if let Some(err) = &entry.read_children_error {
+                out.skipped.push(Skipped { path: entry.path(), reason: err.to_string() });
+            }
             if let Some((size, mtime)) = entry.client_state {
+                // A name that is not valid Unicode (possible on Linux, or an unpaired surrogate on
+                // Windows) cannot be sent to the interface or saved in a journal: serde refuses it,
+                // which used to fail the WHOLE scan. Skip just that file and say so.
+                if let Some(reason) = unlistable_reason(&entry.path()) {
+                    out.skipped.push(Skipped { path: entry.path(), reason: reason.to_string() });
+                    continue;
+                }
                 out.files.push(FileEntry {
                     path: entry.path(),
                     size,

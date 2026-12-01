@@ -4,10 +4,18 @@
 use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    home_from(std::env::var("HOME").ok(), std::env::var("USERPROFILE").ok(), cfg!(windows))
+}
+
+/// Pure so it can be tested for every OS. On Windows `USERPROFILE` is the real profile folder,
+/// while `HOME` is often set by Git Bash / MSYS / Cygwin to a Unix-style `/c/Users/me` that is
+/// not a Windows path at all, so `USERPROFILE` must win there. Elsewhere `HOME` wins. Empty
+/// values count as unset.
+pub fn home_from(home: Option<String>, userprofile: Option<String>, windows: bool) -> PathBuf {
+    let nonempty = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let (home, profile) = (nonempty(home), nonempty(userprofile));
+    let pick = if windows { profile.or(home) } else { home.or(profile) };
+    pick.map(PathBuf::from).unwrap_or_default()
 }
 
 /// Where NEXUS keeps its own data (hash cache). Never inside scanned folders.
@@ -172,4 +180,57 @@ pub fn path_starts_with(p: &Path, base: &Path) -> bool {
 /// `p.strip_prefix(base)` with the same spelling tolerance. `None` if `p` is not under `base`.
 pub fn path_strip_prefix(p: &Path, base: &Path) -> Option<PathBuf> {
     comparable(p).strip_prefix(comparable(base)).ok().map(|r| r.to_path_buf())
+}
+
+/// Run `f`, retrying a few times when the OS says the file is momentarily in use. On Windows an
+/// antivirus scan or the search indexer can hold a file open for a few milliseconds right after
+/// it is written, which makes a rename fail with "access denied" / "sharing violation" even
+/// though a retry a moment later succeeds. Other errors are returned at once.
+pub fn retry_if_busy<T>(
+    attempts: u32,
+    delay: std::time::Duration,
+    f: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    retry_while(attempts, delay, is_busy_error, f)
+}
+
+/// The retry loop with the "is it worth retrying?" decision passed in, so the loop itself is
+/// tested on every OS (the real predicate only ever says yes on Windows).
+pub fn retry_while<T>(
+    attempts: u32,
+    delay: std::time::Duration,
+    retryable: impl Fn(&std::io::Error) -> bool,
+    mut f: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut left = attempts.max(1);
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if left > 1 && retryable(&e) => {
+                left -= 1;
+                std::thread::sleep(delay);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// "In use right now" errors: Windows ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32) and
+/// ERROR_LOCK_VIOLATION (33). Plain `PermissionDenied` on Unix is a real permission problem and
+/// is NOT retried.
+pub fn is_busy_error(e: &std::io::Error) -> bool {
+    busy_code(e.raw_os_error(), cfg!(windows))
+}
+
+/// The decision, separated from the OS so every platform tests the Windows branch.
+pub fn busy_code(code: Option<i32>, windows: bool) -> bool {
+    windows && matches!(code, Some(5) | Some(32) | Some(33))
+}
+
+/// Replace `dest` with `tmp` in one step. `fs::rename` already replaces an existing file
+/// atomically on every platform (on Windows it uses MOVEFILE_REPLACE_EXISTING), so the old
+/// file is never deleted first: a crash can never leave neither file. Used for the undo
+/// journal and the rules file, whose loss would be serious.
+pub fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    retry_if_busy(6, std::time::Duration::from_millis(25), || std::fs::rename(tmp, dest))
 }

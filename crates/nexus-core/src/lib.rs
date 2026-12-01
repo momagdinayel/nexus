@@ -24,7 +24,7 @@ pub use dupes::{find_duplicates, find_duplicates_with, DupeGroup, DupeReport};
 pub use projects::{find_projects, Project};
 pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
-pub use walk::{walk, walk_with, FileEntry, ScanOptions, WalkResult};
+pub use walk::{unlistable_reason, walk, walk_with, FileEntry, ScanOptions, Skipped, WalkResult};
 pub use archive::{
     execute_archive, execute_archive_labeled, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,
@@ -32,8 +32,8 @@ pub use archive::{
 pub use folders::{find_duplicate_folders, FolderPair};
 pub use noise::is_noise;
 pub use platform::{
-    canonical_or_self, canonicalize, data_dir, default_archive_dir, default_cache_path, home_dir,
-    is_cloud_placeholder, is_hidden_or_system, path_starts_with, path_strip_prefix, reveal_in_file_manager,
+    canonical_or_self, canonicalize, data_dir, home_from, default_archive_dir, default_cache_path, home_dir,
+    busy_code, is_busy_error, is_cloud_placeholder, is_hidden_or_system, replace_file, retry_if_busy, retry_while, path_starts_with, path_strip_prefix, reveal_in_file_manager,
     strip_verbatim_str,
 };
 pub use rules::{

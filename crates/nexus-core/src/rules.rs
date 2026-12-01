@@ -82,6 +82,8 @@ pub fn expand_home(s: &str) -> PathBuf {
 }
 
 pub fn parse_rules(json: &str) -> Result<RuleSet, String> {
+    // Windows Notepad and PowerShell 5 write a UTF-8 byte-order mark, which serde_json rejects.
+    let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     serde_json::from_str(json).map_err(|e| format!("rules file is not valid: {e}"))
 }
 
@@ -105,11 +107,7 @@ pub fn save_rules(path: &Path, set: &RuleSet) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(set).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::platform::replace_file(&tmp, path).map_err(|e| e.to_string())
 }
 
 /// Starter rules for the user's own situation. Disabled, so nothing happens until the
@@ -178,6 +176,10 @@ fn validate(rule: &Rule) -> Vec<String> {
     }
     if rule.watch.trim().is_empty() || rule.move_to.trim().is_empty() {
         e.push(format!("'{n}': watch and move_to are required"));
+    } else if !expand_home(&rule.watch).is_absolute() || !expand_home(&rule.move_to).is_absolute() {
+        // A relative folder would be resolved against whatever directory the program was
+        // started from (different for the app, the CLI and a login item), so it is refused.
+        e.push(format!("'{n}': watch and move_to must be a full path (or start with ~/)"));
     }
     e
 }
@@ -232,6 +234,11 @@ pub fn list_watched_files(set: &RuleSet) -> Vec<FileEntry> {
             let Ok(md) = e.metadata() else { continue };
             if !md.is_file() {
                 continue; // folders and symlinks-to-folders are not listed
+            }
+            // Online-only cloud files and Windows hidden/system files are never offered.
+            let fname = e.file_name().to_string_lossy().into_owned();
+            if crate::platform::is_cloud_placeholder(&md, &fname) || crate::platform::is_hidden_or_system(&md) {
+                continue;
             }
             let mtime = md
                 .modified()

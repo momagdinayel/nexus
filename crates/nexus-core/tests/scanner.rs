@@ -1438,3 +1438,253 @@ fn a_scan_root_that_sits_inside_an_excluded_name_still_returns_its_files() {
     names.sort();
     assert_eq!(names, vec!["also.txt", "keep.txt"], "{names:?}");
 }
+
+// ---------- edge cases found in the final audit (each written before its fix) ----------
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_reported_not_silently_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "ok/a.txt", b"same");
+    w(&root, "locked/b.txt", b"same");
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let still_blocked = fs::read_dir(root.join("locked")).is_err(); // false when running as root
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    if !still_blocked {
+        return;
+    }
+    assert!(r.files.iter().any(|f| f.path.ends_with("a.txt")), "readable files are still found");
+    assert_eq!(r.skipped.len(), 1, "the folder that could not be read must be reported: {:?}", r.skipped);
+    assert!(r.skipped[0].path.ends_with("locked"), "{:?}", r.skipped);
+    assert!(!r.skipped[0].reason.is_empty());
+}
+
+#[test]
+fn a_clean_scan_reports_nothing_skipped() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "a/x.txt", b"1");
+    assert!(walk(std::slice::from_ref(&root), &ScanOptions::default()).skipped.is_empty());
+}
+
+#[test]
+fn a_rules_file_saved_with_a_utf8_bom_still_loads() {
+    // Windows Notepad (and PowerShell 5 `Out-File`) write a BOM; serde_json rejects it.
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("rules.json");
+    let body = serde_json::to_string(&example_rules()).unwrap();
+    fs::write(&p, [b"\xEF\xBB\xBF".as_slice(), body.as_bytes()].concat()).unwrap();
+    assert_eq!(load_rules(&p).unwrap(), example_rules());
+    assert!(parse_rules(&format!("\u{feff}{body}")).is_ok());
+    // a genuinely broken file is still an error, BOM or not
+    fs::write(&p, b"\xEF\xBB\xBF{ nope").unwrap();
+    assert!(load_rules(&p).is_err());
+}
+
+#[test]
+fn rules_with_relative_folders_are_rejected_not_resolved_against_the_current_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "W/a.pdf", b"1");
+    for (watch, to, what) in [("W", root.join("X").to_string_lossy().into_owned(), "watch"),
+                              (root.join("W").to_string_lossy().into_owned().as_str().to_owned().leak() as &str, "X".to_string(), "move_to")] {
+        let mut r = rule("Rel", Path::new(watch), Path::new(&to));
+        r.extensions = vec!["pdf".into()];
+        let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&root.join("W")), now_unix());
+        assert!(plan.moves.is_empty(), "{what}: a relative folder must not move anything");
+        assert!(plan.rule_errors.iter().any(|e| e.contains("full path")), "{what}: {:?}", plan.rule_errors);
+    }
+    // "~/..." is fine: it is expanded to an absolute path
+    let mut ok = rule("Home", Path::new("~/Downloads"), Path::new("~/Sorted"));
+    ok.extensions = vec!["pdf".into()];
+    let plan = plan_rules(&RuleSet { rules: vec![ok] }, &[], now_unix());
+    assert!(plan.rule_errors.iter().all(|e| !e.contains("full path")), "{:?}", plan.rule_errors);
+}
+
+#[test]
+fn rules_never_list_cloud_placeholders() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "W/real.pdf", b"here");
+    w(&root, "W/.far-away.pdf.icloud", b"stub");   // macOS iCloud "not downloaded" stub
+    let mut r = rule("PDF", &root.join("W"), &root.join("X"));
+    r.name_contains = vec!["pdf".into()];
+    let set = RuleSet { rules: vec![r] };
+    let names: Vec<_> = list_watched_files(&set).iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    if cfg!(windows) {
+        assert!(names.contains(&"real.pdf".to_string()));
+    } else {
+        assert_eq!(names, vec!["real.pdf"], "{names:?}");
+    }
+}
+
+#[test]
+fn home_dir_prefers_the_windows_profile_over_a_unix_style_home() {
+    // Git Bash / MSYS set HOME to /c/Users/me, which is not a Windows path.
+    assert_eq!(home_from(Some("/c/Users/me".into()), Some(r"C:\Users\me".into()), true), PathBuf::from(r"C:\Users\me"));
+    assert_eq!(home_from(Some("/home/me".into()), None, true), PathBuf::from("/home/me"), "no profile: fall back to HOME");
+    assert_eq!(home_from(Some("/Users/me".into()), Some("ignored".into()), false), PathBuf::from("/Users/me"), "off Windows HOME wins");
+    assert_eq!(home_from(None, Some(r"C:\Users\me".into()), false), PathBuf::from(r"C:\Users\me"));
+    assert_eq!(home_from(None, None, true), PathBuf::new());
+    assert_eq!(home_from(Some("".into()), Some("".into()), true), PathBuf::new(), "empty values are ignored");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_folder_that_cannot_be_opened_at_all_is_reported() {
+    // The user picks a folder and the OS refuses to list it. The scan must say so, not return
+    // an empty, "clean" result.
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap().join("chosen");
+    w(&root, "a.txt", b"x");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+    let blocked = fs::read_dir(&root).is_err(); // false when running as root
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        return;
+    }
+    assert!(r.files.is_empty());
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].path.ends_with("chosen"), "{:?}", r.skipped);
+}
+
+// ---------- journal / rules writes, busy files, odd names ----------
+
+#[test]
+fn replacing_a_file_never_leaves_a_moment_with_neither_version() {
+    // The old version must stay in place until the new one has fully replaced it.
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("journal.json");
+    fs::write(&dest, b"OLD").unwrap();
+    let tmp = d.path().join("journal.json.tmp");
+    fs::write(&tmp, b"NEW").unwrap();
+    replace_file(&tmp, &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"NEW");
+    assert!(!tmp.exists(), "the temp file is consumed");
+    // and replacing when nothing exists yet works too
+    fs::write(&tmp, b"FIRST").unwrap();
+    let fresh = d.path().join("fresh.json");
+    replace_file(&tmp, &fresh).unwrap();
+    assert_eq!(fs::read(&fresh).unwrap(), b"FIRST");
+}
+
+#[test]
+fn saving_rules_and_journals_twice_keeps_the_latest_content() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("rules.json");
+    let mut set = example_rules();
+    save_rules(&path, &set).unwrap();
+    set.rules[0].name = "Renamed".into();
+    save_rules(&path, &set).unwrap();
+    assert_eq!(load_rules(&path).unwrap().rules[0].name, "Renamed");
+    assert!(!d.path().join("rules.json.tmp").exists());
+}
+
+#[test]
+fn a_busy_file_is_retried_but_a_real_error_is_not() {
+    use std::cell::Cell;
+    use std::io::{Error, ErrorKind};
+    let tries = Cell::new(0);
+    // not busy (e.g. NotFound): returned at once, no retry
+    let r: std::io::Result<()> = retry_if_busy(5, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Err(Error::from(ErrorKind::NotFound)) });
+    assert!(r.is_err());
+    assert_eq!(tries.get(), 1, "a real error must not be retried");
+    // success on the first try
+    tries.set(0);
+    assert!(retry_if_busy(5, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Ok(7) }).unwrap() == 7);
+    assert_eq!(tries.get(), 1);
+    // On Windows, "sharing violation" (32) clears after a few tries; elsewhere it is not treated as busy.
+    tries.set(0);
+    let r: std::io::Result<()> = retry_if_busy(5, std::time::Duration::ZERO, || {
+        tries.set(tries.get() + 1);
+        if tries.get() < 3 { Err(Error::from_raw_os_error(32)) } else { Ok(()) }
+    });
+    if cfg!(windows) { assert!(r.is_ok()); assert_eq!(tries.get(), 3); } else { assert!(r.is_err()); assert_eq!(tries.get(), 1); }
+    // never loops forever
+    tries.set(0);
+    let r: std::io::Result<()> = retry_if_busy(4, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Err(Error::from_raw_os_error(32)) });
+    assert!(r.is_err());
+    assert!(tries.get() <= 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_valid_text_is_skipped_and_reported_not_a_scan_failure() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "good.txt", b"1");
+    let bad = root.join(std::ffi::OsStr::from_bytes(b"bad\xff\xfe.txt"));
+    fs::write(&bad, b"2").unwrap();
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    assert_eq!(r.files.len(), 1, "only the valid name is listed");
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].reason.contains("not valid text"));
+    // everything that is listed can be serialised for the interface
+    assert!(serde_json::to_string(&r.files).is_ok());
+}
+
+#[test]
+fn only_paths_that_are_valid_text_may_be_listed() {
+    assert!(unlistable_reason(Path::new("/Users/me/ملف 🎉.txt")).is_none(), "non-Latin and emoji names are fine");
+    assert!(unlistable_reason(Path::new(r"C:\Users\me\日本語.txt")).is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/bad\xff\xfe.txt"));
+        assert_eq!(unlistable_reason(bad), Some("the file name is not valid text"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // a lone surrogate is legal in a Windows file name but is not valid Unicode text
+        let bad = PathBuf::from(std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800, 0x2e, 0x74]));
+        assert_eq!(unlistable_reason(&bad), Some("the file name is not valid text"));
+    }
+}
+
+#[test]
+fn windows_busy_codes_are_recognised_and_only_on_windows() {
+    for code in [5, 32, 33] {
+        assert!(busy_code(Some(code), true), "{code} is 'in use' on Windows");
+        assert!(!busy_code(Some(code), false), "{code} is NOT a retryable error elsewhere");
+    }
+    for code in [None, Some(2), Some(3), Some(17), Some(112), Some(123)] {
+        assert!(!busy_code(code, true), "{code:?} (not found, exists, disk full, bad name) must not be retried");
+    }
+}
+
+#[test]
+fn the_retry_loop_retries_until_success_gives_up_after_the_limit_and_never_on_other_errors() {
+    use std::cell::Cell;
+    use std::io::{Error, ErrorKind};
+    let zero = std::time::Duration::ZERO;
+    let busy = |e: &Error| e.kind() == ErrorKind::WouldBlock;
+    let n = Cell::new(0);
+
+    // transient: fails twice, then succeeds -> 3 calls, Ok
+    let r = retry_while(5, zero, busy, || { n.set(n.get() + 1); if n.get() < 3 { Err(Error::from(ErrorKind::WouldBlock)) } else { Ok(n.get()) } });
+    assert_eq!(r.unwrap(), 3);
+
+    // permanent busy: gives up after exactly `attempts` calls with the LAST error
+    n.set(0);
+    let r: std::io::Result<()> = retry_while(4, zero, busy, || { n.set(n.get() + 1); Err(Error::from(ErrorKind::WouldBlock)) });
+    assert_eq!(r.unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(n.get(), 4);
+
+    // a different error: no retry at all
+    n.set(0);
+    let r: std::io::Result<()> = retry_while(4, zero, busy, || { n.set(n.get() + 1); Err(Error::from(ErrorKind::NotFound)) });
+    assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(n.get(), 1);
+
+    // attempts = 0 still runs once (never zero calls, never an infinite loop)
+    n.set(0);
+    let _ = retry_while(0, zero, busy, || { n.set(n.get() + 1); Err::<(), _>(Error::from(ErrorKind::WouldBlock)) });
+    assert_eq!(n.get(), 1);
+}
