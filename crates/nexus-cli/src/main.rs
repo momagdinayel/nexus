@@ -451,6 +451,7 @@ fn main() {
     if cli.json {
         let v = serde_json::json!({
             "files_scanned": w.files.len(),
+            "skipped": w.skipped,
             "duplicates": if show_dupes_now { dupes.as_ref().map(|d| serde_json::to_value(d).unwrap()) } else { None },
             "duplicate_folders": folders, "similar": similar,
             "projects": projects, "secret_name_warnings": secrets,
@@ -460,6 +461,16 @@ fn main() {
     }
 
     println!("Scanned {} files (walk {walk_ms} ms, hashing {hash_ms} ms)\n", w.files.len());
+    if !w.skipped.is_empty() {
+        println!("WARNING: {} folder(s) could NOT be read, so the results below may be incomplete:", w.skipped.len());
+        for sk in w.skipped.iter().take(20) {
+            println!("  {}  ({})", sk.path.display(), sk.reason);
+        }
+        if w.skipped.len() > 20 {
+            println!("  ... and {} more", w.skipped.len() - 20);
+        }
+        println!();
+    }
     if let (true, Some(d)) = (show_dupes_now, &dupes) {
         show_dupes(d, !cli.show_noise);
     }

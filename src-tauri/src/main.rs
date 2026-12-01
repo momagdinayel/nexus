@@ -16,6 +16,8 @@ struct ScanState(Mutex<Option<Arc<ScanControl>>>);
 #[derive(Serialize)]
 struct ScanReport {
     files_scanned: usize,
+    /// Folders the scan could not read. Shown to the user: an incomplete scan must not look whole.
+    skipped: Vec<Skipped>,
     walk_ms: u128,
     hash_ms: u128,
     duplicates: DupeReport,
@@ -85,6 +87,7 @@ async fn scan(
         ctl2.set_phase(Phase::Done);
         Ok(ScanReport {
             files_scanned: w.files.len(),
+            skipped: w.skipped.clone(),
             walk_ms,
             hash_ms,
             duplicates,
@@ -366,6 +369,21 @@ fn native_theme(choice: &str, system_theme: tauri::Theme) -> NativeTheme {
     NativeTheme { os_theme, background }
 }
 
+/// Whether the tray / menu-bar item exists. Closing the window hides it ONLY if there is a tray
+/// to bring it back from; otherwise the app would keep running invisibly with no way to reopen it.
+#[derive(Default)]
+struct TrayState(std::sync::atomic::AtomicBool);
+
+#[derive(Debug, PartialEq)]
+enum CloseAction {
+    Hide,
+    Quit,
+}
+
+fn close_action(tray_available: bool) -> CloseAction {
+    if tray_available { CloseAction::Hide } else { CloseAction::Quit }
+}
+
 /// The user's last choice, so a change of the OS theme can be re-applied without the page.
 #[derive(Default)]
 struct ThemeState(Mutex<String>);
@@ -552,6 +570,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ScanState::default())
         .manage(MonitorState::default())
         .manage(ThemeState::default())
+        .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
@@ -568,7 +587,12 @@ fn main() {
             Some(vec!["--background"]),
         ))
         .setup(|app| {
-            setup_tray(app)?;
+            // The tray is a convenience. If the system refuses it (no tray on this desktop, or a
+            // broken icon), the app must still open instead of failing to start at all.
+            match setup_tray(app) {
+                Ok(()) => app.state::<TrayState>().0.store(true, std::sync::atomic::Ordering::Relaxed),
+                Err(e) => eprintln!("NEXUS: the menu-bar / tray item is unavailable ({e}); continuing without it"),
+            }
             // Started at login with --background: stay in the menu bar, no window.
             if std::env::args().any(|a| a == "--background") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -581,8 +605,11 @@ fn main() {
         .on_window_event(|window, event| {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    let tray = window.app_handle().state::<TrayState>().0.load(std::sync::atomic::Ordering::Relaxed);
+                    if close_action(tray) == CloseAction::Hide {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } // else: let the window close, which ends the app
                 }
                 tauri::WindowEvent::ThemeChanged(os) => on_os_theme_changed(window, *os),
                 _ => {}
@@ -1004,6 +1031,12 @@ mod tests {
         assert!(css.contains(&format!("--bg: {light};")), "light --bg is not {light}");
         let dark_block = &css[css.find(":root[data-theme=\"dark\"]").expect("dark block")..];
         assert!(dark_block.contains(&format!("--bg: {dark};")), "dark --bg is not {dark}");
+    }
+
+    #[test]
+    fn closing_the_window_hides_it_only_when_a_tray_can_bring_it_back() {
+        assert_eq!(close_action(true), CloseAction::Hide);
+        assert_eq!(close_action(false), CloseAction::Quit, "no tray: hiding would strand an invisible app");
     }
 
     #[test]

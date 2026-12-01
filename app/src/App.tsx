@@ -304,6 +304,18 @@ export function App() {
               <p className="summary-meta">
                 Scanned {report.files_scanned.toLocaleString()} files in {(report.walk_ms + report.hash_ms).toLocaleString()} ms
               </p>
+              {report.skipped.length > 0 && (
+                <div className="skipped" role="alert">
+                  <strong>{report.skipped.length} folder{report.skipped.length === 1 ? "" : "s"} could not be read</strong>, so these results may be incomplete.
+                  <details>
+                    <summary>Show which</summary>
+                    {report.skipped.slice(0, 20).map((k) => (
+                      <div key={k.path} className="mono path" title={`${k.path}: ${k.reason}`}>{short(k.path)}</div>
+                    ))}
+                    {report.skipped.length > 20 && <div className="muted">…and {report.skipped.length - 20} more</div>}
+                  </details>
+                </div>
+              )}
             </section>
           )}
 

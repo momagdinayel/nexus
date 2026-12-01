@@ -19,8 +19,9 @@ export interface UndoResult { restored: number; failed: Rejected[] }
 // moved, kept for History. Journals from before `moved` existed do not have it.
 export interface Journal { batch_id: string; created_at: number; moves: PlannedMove[]; moved?: PlannedMove[]; undone: boolean; label?: string | null }
 export const journalFiles = (j: Journal): PlannedMove[] => (j.moved && j.moved.length > 0 ? j.moved : j.moves);
+export interface Skipped { path: string; reason: string }
 export interface ScanReport {
-  duplicate_folders: FolderPair[]; roots: string[];
+  duplicate_folders: FolderPair[]; roots: string[]; skipped: Skipped[];
   files_scanned: number; walk_ms: number; hash_ms: number;
   duplicates: DupeReport; similar: SimilarGroup[]; projects: Project[];
   secret_name_warnings: SecretWarning[];
