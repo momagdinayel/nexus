@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
 import { useTheme } from "./useTheme";
+import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
+import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
 import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Progress, type ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
@@ -17,10 +19,12 @@ const human = (n: number) => {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 };
-const short = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
 export function App() {
   const theme = useTheme();
+  const short = useShort();
+  const archiveLabel = useArchiveLabel();
+  const info = useInfo();
   const [folders, setFolders] = useState<string[]>([]);
   const [report, setReport] = useState<ScanReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -123,7 +127,7 @@ export function App() {
     try {
       const r = await invoke<{ batch_id: string; moved: number; failed: { path: string; reason: string }[] }>(
         "archive_execute", { files: plan.moves.map((m) => m.from), roots: report.roots });
-      setNotice(`Moved ${r.moved} file(s) to ~/NEXUS_Archive.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
+      setNotice(`Moved ${r.moved} file(s) to ${archiveLabel}.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
       setPlan(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map());
       await runScan(true);
     } catch (e) {
@@ -295,7 +299,7 @@ export function App() {
                 {reclaimable > 0
                   ? `${visibleGroups.length} group${visibleGroups.length === 1 ? "" : "s"} of identical files. `
                   : "No true duplicates in the groups shown. "}
-                Nothing is deleted: files move to <span className="mono">~/NEXUS_Archive</span> and every move can be undone in History.
+                Nothing is deleted: files move to <span className="mono">{archiveLabel}</span> and every move can be undone in History.
               </p>
               <p className="summary-meta">
                 Scanned {report.files_scanned.toLocaleString()} files in {(report.walk_ms + report.hash_ms).toLocaleString()} ms
@@ -435,7 +439,7 @@ export function App() {
 
             {tab === "history" && (
               <>
-                <p className="muted">Everything NEXUS moved is in <span className="mono">~/NEXUS_Archive</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
+                <p className="muted">Everything NEXUS moved is in <span className="mono">{archiveLabel}</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
                 {batches.length === 0 && <p className="muted">Nothing archived yet.</p>}
                 {batches.map((b) => {
                   const files = journalFiles(b);
@@ -456,6 +460,10 @@ export function App() {
         </>
       )}
 
+      <footer className="about">
+        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · local only, nothing leaves this computer
+      </footer>
+
       {selected.size > 0 && !plan && (
         <div className="bar">
           <div className="bar-text">
@@ -463,7 +471,7 @@ export function App() {
               {selected.size} file(s) selected
               {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} hidden by the filter</span>}
             </span>
-            <span className="bar-note">Moves to ~/NEXUS_Archive. Nothing is deleted; undo anytime.</span>
+            <span className="bar-note">Moves to {archiveLabel}. Nothing is deleted; undo anytime.</span>
           </div>
           <button onClick={() => { setSelected(new Set()); setKept(new Map()); setRuled(new Map()); }}>Clear</button>
           <button className="primary" onClick={previewArchive}>Preview archive…</button>
@@ -473,7 +481,7 @@ export function App() {
       {plan && (
         <PreviewModal onClose={() => { if (!busy) setPlan(null); }}>
           <h2>Preview: nothing has moved yet</h2>
-          <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">~/NEXUS_Archive</span>. Nothing is deleted, and you can undo this.</p>
+          <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">{archiveLabel}</span>. Nothing is deleted, and you can undo this.</p>
           <div className="scroll">
             {plan.moves.map((m) => <div key={m.from} className="mono path" title={m.from}>{short(m.from)}</div>)}
             {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>Skipped {short(r.path)}: {r.reason}</div>)}
@@ -532,6 +540,8 @@ const fmtDate = (secs: number) =>
   new Date(secs * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
 function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string; lockedReason?: string; keep?: boolean; onKeep?: () => void; mtime?: number }) {
+  const short = useShort();
+  const { os } = useInfo();
   const { name, dir } = splitPath(short(props.p));
   return (
     <div className="prow">
@@ -553,7 +563,7 @@ function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; n
       {props.mtime !== undefined && <span className="muted pdate" title="Last modified">{fmtDate(props.mtime)}</span>}
       {props.note && <span className="muted">{props.note}</span>}
       {props.onKeep && !props.keep && <button className="link" onClick={props.onKeep}>Keep this one</button>}
-      <button className="link" onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
+      <button className="link" title={`Show in ${fileManagerName(os)}`} onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
     </div>
   );
 }

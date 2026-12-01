@@ -1,11 +1,12 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 
 /**
  * Reads the real stylesheet and checks the WCAG contrast of every text/background pairing in
  * both themes, so a colour change that makes something unreadable fails the build.
  */
-const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+
+const css: string = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
 function tokens(block: string): Record<string, string> {
   const out: Record<string, string> = {};

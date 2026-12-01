@@ -43,8 +43,7 @@ async fn scan(
     }
     let mut roots = Vec::new();
     for p in &paths {
-        let c = PathBuf::from(p)
-            .canonicalize()
+        let c = nexus_core::canonicalize(&PathBuf::from(p))
             .map_err(|_| format!("Not a readable folder: {p}"))?;
         if !c.is_dir() {
             return Err(format!("Not a folder: {p}"));
@@ -136,7 +135,7 @@ fn to_paths(v: Vec<String>) -> Vec<PathBuf> {
 fn archive_preview(files: Vec<String>, roots: Vec<String>) -> ArchivePlan {
     let roots: Vec<PathBuf> = to_paths(roots)
         .into_iter()
-        .filter_map(|r| r.canonicalize().ok())
+        .filter_map(|r| nexus_core::canonicalize(&r).ok())
         .collect();
     plan_archive(&to_paths(files), &roots, &archive_root())
 }
@@ -147,7 +146,7 @@ async fn archive_execute(files: Vec<String>, roots: Vec<String>) -> Result<ExecR
     tauri::async_runtime::spawn_blocking(move || {
         let roots: Vec<PathBuf> = to_paths(roots)
             .into_iter()
-            .filter_map(|r| r.canonicalize().ok())
+            .filter_map(|r| nexus_core::canonicalize(&r).ok())
             .collect();
         let archive = archive_root();
         let plan = plan_archive(&to_paths(files), &roots, &archive);
@@ -184,14 +183,13 @@ async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTi
     tauri::async_runtime::spawn_blocking(move || {
         let roots: Vec<PathBuf> = to_paths(roots)
             .into_iter()
-            .filter_map(|r| r.canonicalize().ok())
+            .filter_map(|r| nexus_core::canonicalize(&r).ok())
             .collect();
         files
             .into_iter()
             .map(|f| {
                 let p = PathBuf::from(&f);
-                let mtime = p
-                    .canonicalize()
+                let mtime = nexus_core::canonicalize(&p)
                     .ok()
                     .filter(|c| roots.iter().any(|r| c.starts_with(r)))
                     .and_then(|c| std::fs::metadata(c).ok())
@@ -304,6 +302,36 @@ async fn pick_folders() -> Vec<String> {
 }
 
 
+
+
+// ---------- app info ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+struct AppInfo {
+    version: String,
+    commit: String,
+    /// "macos" | "windows" | "linux"
+    os: String,
+    /// The user's home folder, so the UI can show `~` instead of `/Users/name` or `C:\Users\name`.
+    home: String,
+    /// Where archived files go, shown to the user as a real path for this OS.
+    archive_dir: String,
+}
+
+fn app_info_value() -> AppInfo {
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: env!("NEXUS_GIT_SHA").to_string(),
+        os: std::env::consts::OS.to_string(),
+        home: home_dir().to_string_lossy().into_owned(),
+        archive_dir: archive_root().to_string_lossy().into_owned(),
+    }
+}
+
+#[tauri::command]
+fn app_info() -> AppInfo {
+    app_info_value()
+}
 
 // ---------- theme ----------
 
@@ -453,7 +481,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ScanState::default())
         .manage(MonitorState::default())
         .invoke_handler(tauri::generate_handler![
-            monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme,
+            monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
@@ -506,7 +534,7 @@ mod tests {
             .manage(ScanState::default())
             .manage(MonitorState::default())
             .invoke_handler(tauri::generate_handler![
-                monitor_status, monitor_refresh, set_window_theme,
+                monitor_status, monitor_refresh, set_window_theme, app_info,
                 scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
@@ -778,6 +806,21 @@ mod tests {
         let e = call(&app, "rules_apply", json!({})).unwrap_err();
         assert!(e.to_string().contains("Fix the rule problems"), "{e}");
         assert!(watch.join("a.pdf").exists());
+    }
+
+    #[test]
+    fn app_info_reports_version_commit_os_and_real_paths() {
+        let (_g, _d, root) = rules_env();
+        let app = app();
+        let v = call(&app, "app_info", json!({})).unwrap();
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        let commit = v["commit"].as_str().unwrap();
+        assert!(commit == "dev" || (commit.len() == 7 && commit.chars().all(|c| c.is_ascii_hexdigit())), "{commit}");
+        assert_eq!(v["os"], std::env::consts::OS);
+        assert!(!v["home"].as_str().unwrap().is_empty(), "home must be known so the UI can write ~");
+        let arch = v["archive_dir"].as_str().unwrap();
+        assert!(arch.starts_with(&*root.to_string_lossy()), "{arch} should be the redirected test archive");
+        assert!(!arch.starts_with(r"\\?\"), "no verbatim prefix in anything the user reads");
     }
 
     #[test]

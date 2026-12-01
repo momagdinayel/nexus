@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useShort } from "./InfoContext";
 import type { MonitorStatus, Rule, RulePlan, RulesState } from "./types";
 
 const human = (n: number) => {
@@ -9,7 +10,6 @@ const human = (n: number) => {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 };
-const short = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
 const blank = (): Rule => ({
   name: "", enabled: true, watch: "~/Downloads", extensions: [], name_contains: [],
@@ -23,6 +23,7 @@ function hasCondition(r: Rule) {
 }
 
 export function RulesTab({ onChanged }: { onChanged: () => void }) {
+  const short = useShort();
   const [state, setState] = useState<RulesState>({ rules: [], error: null });
   const [editing, setEditing] = useState<{ index: number | null; rule: Rule } | null>(null);
   const [plan, setPlan] = useState<RulePlan | null>(null);
