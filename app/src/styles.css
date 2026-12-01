@@ -1,12 +1,27 @@
 :root {
   color-scheme: light dark;
-  --bg: #f6f7f9; --panel: #fff; --text: #1b2230; --muted: #667085; --line: #e3e6ec;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  /* Light tokens (also the default when nothing is set). */
+  --bg: #f6f7f9; --panel: #fff; --text: #1b2230; --muted: #5d667a; --line: #e3e6ec;
   --accent: #3b5bdb; --on-accent: #fff; --warn: #b54708; --ok: #067647; --danger: #d92d20; --tag: #eef1f8;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --signal: #b54708; --shadow: 0 6px 24px rgba(0, 0, 0, .18); --scrim: rgba(0, 0, 0, .45);
+}
+/* Dark tokens. Two selectors, one palette: the explicit choice, and "system" while the OS is dark. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14171f; --panel: #1c212c; --text: #e8ebf2; --muted: #98a2b3; --line: #2b3242;
+  --accent: #7c93ff; --on-accent: #10131a; --warn: #f4a259; --ok: #5fd08f; --danger: #ff8a80; --tag: #262d3d;
+  --signal: #f79009; --shadow: 0 6px 24px rgba(0, 0, 0, .5); --scrim: rgba(0, 0, 0, .6);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #14171f; --panel: #1c212c; --text: #e8ebf2; --muted: #98a2b3; --line: #2b3242; --accent: #7c93ff; --on-accent: #10131a; --warn: #f4a259; --ok: #5fd08f; --danger: #ff8a80; --tag: #262d3d; }
+  :root:not([data-theme]), :root[data-theme="system"] {
+    color-scheme: dark;
+    --bg: #14171f; --panel: #1c212c; --text: #e8ebf2; --muted: #98a2b3; --line: #2b3242;
+    --accent: #7c93ff; --on-accent: #10131a; --warn: #f4a259; --ok: #5fd08f; --danger: #ff8a80; --tag: #262d3d;
+    --signal: #f79009; --shadow: 0 6px 24px rgba(0, 0, 0, .5); --scrim: rgba(0, 0, 0, .6);
+  }
 }
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
 .app { max-width: 1100px; margin: 0 auto; padding: 20px; }
@@ -36,7 +51,7 @@ button.primary { background: var(--accent); color: var(--on-accent); border-colo
 .search { margin-left: auto; font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); min-width: 220px; }
 .card { padding: 10px 14px; margin-bottom: 8px; }
 .card-h { font-weight: 600; margin-bottom: 6px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", "Cascadia Code", Consolas, monospace; font-size: 12px; }
 .path { padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-item { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
 table { width: 100%; border-collapse: separate; border-spacing: 0; overflow: hidden; }
@@ -57,8 +72,8 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--lin
 .pdir { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .pdate { white-space: nowrap; font-size: 12px; margin: 0; font-variant-numeric: tabular-nums; }
 .bar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
-  background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
-.modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); }
+.modal-bg { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(820px, 100%); max-height: 86vh; display: flex; flex-direction: column; }
 .modal h2 { margin: 0 0 4px; font-size: 16px; }
 .scroll { overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
@@ -80,7 +95,7 @@ main { padding-bottom: 70px; }
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .monitor .login { margin-left: auto; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
-.dot.on { background: #f79009; }
+.dot.on { background: var(--signal); }
 .empty { padding: 24px 4px; }
 .prow input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -94,3 +109,15 @@ main { padding-bottom: 70px; }
 .tag.keep { background: var(--accent); color: var(--on-accent); margin-left: 0; }
 .bar-text { display: flex; flex-direction: column; gap: 2px; }
 .bar-note { color: var(--muted); font-size: 12px; }
+
+/* Theme switch in the header */
+header .spacer { flex: 1; }
+.theme-btn { display: inline-flex; align-items: center; gap: 6px; }
+.theme-btn .swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--muted); }
+.theme-btn .swatch.light { background: #fff; }
+.theme-btn .swatch.dark { background: #14171f; }
+.theme-btn .swatch.system { background: linear-gradient(90deg, #fff 50%, #14171f 50%); }
+@media (forced-colors: active) {
+  .tab.active, button.primary, .tag.keep { outline: 2px solid CanvasText; }
+  .dot { forced-color-adjust: none; border: 1px solid CanvasText; }
+}

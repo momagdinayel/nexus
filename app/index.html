@@ -1,5 +1,20 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>NEXUS</title></head>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>NEXUS</title>
+    <script>
+      // Runs before the first paint so the window never flashes the wrong theme.
+      // Keep in sync with src/theme.ts (parseChoice).
+      try {
+        var c = localStorage.getItem("nexus.theme");
+        document.documentElement.setAttribute("data-theme", c === "light" || c === "dark" ? c : "system");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "system");
+      }
+    </script>
+  </head>
   <body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>
 </html>

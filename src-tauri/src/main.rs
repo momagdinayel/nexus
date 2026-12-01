@@ -304,6 +304,37 @@ async fn pick_folders() -> Vec<String> {
 }
 
 
+
+// ---------- theme ----------
+
+/// What the native window should look like for a theme choice. Pure, so it is tested.
+/// `None` for the OS theme means "follow the system", which is what "system" must do.
+#[derive(Debug, PartialEq)]
+struct NativeTheme {
+    os_theme: Option<tauri::Theme>,
+    /// Window background, so a resize or first paint never shows a white edge in dark mode.
+    background: Option<tauri::window::Color>,
+}
+
+fn native_theme(choice: &str) -> NativeTheme {
+    use tauri::window::Color;
+    match choice {
+        "dark" => NativeTheme { os_theme: Some(tauri::Theme::Dark), background: Some(Color(20, 23, 31, 255)) },
+        "light" => NativeTheme { os_theme: Some(tauri::Theme::Light), background: Some(Color(246, 247, 249, 255)) },
+        // "system" (and anything unknown): follow the OS; let the page paint its own background.
+        _ => NativeTheme { os_theme: None, background: None },
+    }
+}
+
+/// Called by the UI whenever the theme choice changes. Never fails the UI: a platform that
+/// cannot do one of these just keeps its default.
+#[tauri::command]
+fn set_window_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: String) {
+    let t = native_theme(&theme);
+    let _ = window.set_theme(t.os_theme);
+    let _ = window.set_background_color(t.background);
+}
+
 // ---------- menu-bar monitor ----------
 
 /// Holds the running monitor and the tray handle so menu text can be updated.
@@ -375,9 +406,15 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         &[&status_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
-    let tray: TrayIcon<tauri::Wry> = TrayIconBuilder::with_id("nexus")
-        .icon_templated(icon) // a template image: adapts to light/dark menu bars
+    let builder = TrayIconBuilder::with_id("nexus");
+    // macOS: a black "template" image that the menu bar tints for light and dark. Windows and
+    // Linux have no template images, and a black icon vanishes on a dark taskbar, so they get
+    // the coloured logo, which reads on both.
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?);
+    let tray: TrayIcon<tauri::Wry> = builder
         .menu(&menu)
         .show_menu_on_left_click(true)
         .tooltip("NEXUS")
@@ -416,7 +453,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ScanState::default())
         .manage(MonitorState::default())
         .invoke_handler(tauri::generate_handler![
-            monitor_status, monitor_refresh, autostart_get, autostart_set,
+            monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme,
             scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
@@ -469,7 +506,7 @@ mod tests {
             .manage(ScanState::default())
             .manage(MonitorState::default())
             .invoke_handler(tauri::generate_handler![
-                monitor_status, monitor_refresh,
+                monitor_status, monitor_refresh, set_window_theme,
                 scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
@@ -741,6 +778,41 @@ mod tests {
         let e = call(&app, "rules_apply", json!({})).unwrap_err();
         assert!(e.to_string().contains("Fix the rule problems"), "{e}");
         assert!(watch.join("a.pdf").exists());
+    }
+
+    #[test]
+    fn native_theme_maps_each_choice() {
+        use tauri::window::Color;
+        let d = native_theme("dark");
+        assert_eq!(d.os_theme, Some(tauri::Theme::Dark));
+        assert_eq!(d.background, Some(Color(20, 23, 31, 255)), "must equal --bg in dark");
+        let l = native_theme("light");
+        assert_eq!(l.os_theme, Some(tauri::Theme::Light));
+        assert_eq!(l.background, Some(Color(246, 247, 249, 255)), "must equal --bg in light");
+        for other in ["system", "", "purple"] {
+            assert_eq!(native_theme(other), NativeTheme { os_theme: None, background: None }, "{other}");
+        }
+    }
+
+    #[test]
+    fn native_window_colors_match_the_css_backgrounds() {
+        // The same colors live in two places (Rust window background, CSS --bg). If someone
+        // changes one, this fails instead of leaving a mismatched edge in the window.
+        let css = include_str!("../../app/src/styles.css");
+        let hex = |c: tauri::window::Color| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
+        let dark = hex(native_theme("dark").background.unwrap());
+        let light = hex(native_theme("light").background.unwrap());
+        assert!(css.contains(&format!("--bg: {light};")), "light --bg is not {light}");
+        let dark_block = &css[css.find(":root[data-theme=\"dark\"]").expect("dark block")..];
+        assert!(dark_block.contains(&format!("--bg: {dark};")), "dark --bg is not {dark}");
+    }
+
+    #[test]
+    fn set_window_theme_is_accepted_for_every_choice_and_never_errors() {
+        let app = app();
+        for c in ["dark", "light", "system", "nonsense"] {
+            call(&app, "set_window_theme", json!({ "theme": c })).unwrap_or_else(|e| panic!("{c}: {e}"));
+        }
     }
 
     #[test]

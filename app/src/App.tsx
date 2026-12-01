@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
+import { useTheme } from "./useTheme";
+import { choiceLabel, nextChoice } from "./theme";
 import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Progress, type ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
@@ -18,6 +20,7 @@ const human = (n: number) => {
 const short = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
 export function App() {
+  const theme = useTheme();
   const [folders, setFolders] = useState<string[]>([]);
   const [report, setReport] = useState<ScanReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -236,6 +239,16 @@ export function App() {
       <header>
         <h1>NEXUS</h1>
         <span className="badge">never deletes</span>
+        <span className="spacer" />
+        <button
+          className="ghost theme-btn"
+          onClick={theme.cycle}
+          aria-label={`Theme: ${choiceLabel(theme.choice)}. Switch to ${choiceLabel(nextChoice(theme.choice))}.`}
+          title={`Theme: ${choiceLabel(theme.choice)} (click for ${choiceLabel(nextChoice(theme.choice))})`}
+        >
+          <span className={`swatch ${theme.choice}`} aria-hidden="true" />
+          {choiceLabel(theme.choice)}
+        </button>
       </header>
 
       <section className="panel">
