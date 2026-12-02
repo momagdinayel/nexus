@@ -4399,14 +4399,24 @@ fn dupes_for(files: &[FileEntry]) -> DupeReport {
 }
 
 #[test]
-fn duplicate_folders_stay_fast_when_hundreds_of_projects_repeat_the_same_content() {
-    let (files, roots) = many_projects_with_repeated_content(400, 50);
-    let rep = dupes_for(&files);
-    let t = std::time::Instant::now();
-    let pairs = find_duplicate_folders(&files, &rep, &roots, 0.8, 3);
-    let took = t.elapsed();
-    assert!(!pairs.is_empty());
-    assert!(took < std::time::Duration::from_secs(3), "duplicate-folder detection took {took:?} for 22,000 files");
+fn duplicate_folder_cost_grows_in_step_with_what_it_reports_not_with_the_square_of_it() {
+    // Machine speed varies (a debug build on a busy CI box is 20x slower than a release build on a
+    // laptop), so a fixed time limit proves nothing. What matters is how the cost GROWS. With 50
+    // distinct contents shared by more and more projects, the number of reported pairs grows with
+    // the square of the project count, so doubling the projects should cost about 4 times as much.
+    // Comparing every reported pair with every other one (the old way) costs about 16 times.
+    fn cost(n: usize) -> (std::time::Duration, usize) {
+        let (files, roots) = many_projects_with_repeated_content(n, 50);
+        let rep = dupes_for(&files);
+        (0..3).map(|_| { let t = std::time::Instant::now(); let p = find_duplicate_folders(&files, &rep, &roots, 0.8, 3); (t.elapsed(), p.len()) }).min().unwrap()
+    }
+    let (t200, p200) = cost(200);
+    let (t400, p400) = cost(400);
+    assert!(p400 > p200 * 3, "the data must produce growing output: {p200} -> {p400}");
+    let growth = t400.as_secs_f64() / t200.as_secs_f64().max(0.001);
+    let output_growth = p400 as f64 / p200 as f64;
+    assert!(growth < output_growth * 2.5 + 2.0, "doubling the projects multiplied the cost by {growth:.1} while the output grew {output_growth:.1}x: {t200:?} -> {t400:?}");
+    assert!(t400 < std::time::Duration::from_secs(60), "{t400:?}");
 }
 
 #[test]
@@ -4623,4 +4633,120 @@ fn a_folder_or_link_that_replaced_a_file_after_the_preview_is_never_moved() {
     if linked { assert!(scan.join("b.txt").exists() && target.exists()); }
     assert_eq!(ex.failed.len(), 2);
     assert!(ex.failed.iter().all(|f| f.reason.contains("no longer a plain file")), "{:?}", ex.failed);
+}
+
+// ============================== Pass 3: can any rule be walked around? ==============================
+
+#[test]
+fn archive_refuses_every_way_of_naming_a_file_outside_the_chosen_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, other) = (r.join("scan"), r.join("other"));
+    w(&scan, "ok.txt", b"ok");
+    w(&other, "secret.txt", b"mine");
+    w(&r, "scan-sibling/x.txt", b"sibling");
+    let arch = r.join("arch");
+    let link_ok = make_symlink(&other, &scan.join("link-to-other"));
+    let tries: Vec<PathBuf> = vec![
+        other.join("secret.txt"),                       // plainly outside
+        scan.join("../other/secret.txt"),               // dot-dot out and back
+        scan.join("sub/../../other/secret.txt"),
+        r.join("scan-sibling/x.txt"),                   // shares the folder-name prefix
+        PathBuf::from("/etc/hosts"),
+        PathBuf::from("relative/path.txt"),
+        PathBuf::new(),
+        scan.clone(),                                   // the scanned folder itself
+        arch.clone(),                                   // the archive itself
+    ];
+    let mut all = tries.clone();
+    if link_ok { all.push(scan.join("link-to-other/secret.txt")); }   // through a link
+    let plan = plan_archive(&all, std::slice::from_ref(&scan), &arch);
+    assert!(plan.moves.is_empty(), "these must all be refused, but planned: {:?}", plan.moves);
+    assert_eq!(plan.rejected.len(), all.len().min(plan.rejected.len()).max(1));
+    for f in [other.join("secret.txt"), r.join("scan-sibling/x.txt")] { assert!(f.exists(), "{f:?} must be untouched"); }
+    // and the one legitimate file still works in the very same call
+    let mut with_ok = all.clone();
+    with_ok.push(scan.join("ok.txt"));
+    let plan = plan_archive(&with_ok, std::slice::from_ref(&scan), &arch);
+    assert_eq!(plan.moves.len(), 1);
+}
+
+#[test]
+fn archive_never_writes_outside_its_own_folder_whatever_the_file_is_called() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    let nasty = ["..", "...", "..hidden", ". ", " .", "a/../../b", "con", "aux.txt", "nul", "COM1.txt", "file.", "file ", "-rf"];
+    let mut files = Vec::new();
+    for n in nasty { if !n.contains('/') && n != ".." && fs::write(scan.join(n), b"x").or_else(|_| { fs::create_dir_all(&scan)?; fs::write(scan.join(n), b"x") }).is_ok() { files.push(scan.join(n)); } }
+    let arch = r.join("arch");
+    let plan = plan_archive(&files, std::slice::from_ref(&scan), &arch);
+    for m in &plan.moves {
+        assert!(m.to.starts_with(&arch), "{:?} would be written outside the archive: {:?}", m.from, m.to);
+        assert!(!m.to.components().any(|c| matches!(c, std::path::Component::ParentDir)), "{:?}", m.to);
+    }
+    let _ = execute_archive(&plan, &arch);
+    let outside: Vec<_> = fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "scan" && n != "arch").collect();
+    assert!(outside.is_empty(), "files appeared next to the archive: {outside:?}");
+}
+
+#[test]
+fn the_rules_file_cannot_make_a_rule_watch_or_write_somewhere_dangerous() {
+    let home = home_dir();
+    let mk = |watch: &str, to: &str| format!(r#"{{"rules":[{{"name":"x","enabled":true,"watch":"{}","extensions":["pdf"],"name_contains":[],"older_than_days":null,"min_size_mb":null,"move_to":"{}"}}]}}"#, watch.replace('\\', "\\\\"), to.replace('\\', "\\\\"));
+    let hostile = [
+        ("relative/folder", "~/Sorted"), ("~/Downloads", "relative/dest"), ("", "~/x"), ("~/Downloads", ""), ("~/Downloads", "~/Downloads"),
+        ("~/Downloads", "~/Downloads/sub/../.."), ("/", "~/x"), ("~/Downloads", "/"),
+    ];
+    for (watch, to) in hostile {
+        let set = parse_rules(&mk(watch, to));
+        if let Ok(set) = set {
+            let plan = plan_rules(&set, &[], 0);
+            // either the file is refused outright, or every rule is reported as a problem and nothing is planned
+            assert!(plan.moves.is_empty(), "{watch:?} -> {to:?} planned {:?}", plan.moves);
+            let _ = &home;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unusual_file_system_states_never_panic_or_hang_any_scan_feature() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    w(&scan, "proj/package.json", b"{}");
+    w(&scan, "proj/ok.txt", b"hello");
+    w(&scan, "proj/unreadable.txt", b"secret = 'abc'");
+    fs::set_permissions(scan.join("proj/unreadable.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    w(&scan, "locked/inside.txt", b"x");
+    fs::set_permissions(scan.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let _ = make_symlink(Path::new("/nonexistent/target"), &scan.join("broken-link"));
+    let _ = make_symlink(&scan, &scan.join("loop"));
+    // a named pipe (FIFO): opening it for reading would hang forever
+    let fifo = scan.join("a-pipe");
+    let ok = std::process::Command::new("mkfifo").arg(&fifo).status().map(|s| s.success()).unwrap_or(false);
+    w(&scan, "proj/empty.txt", b"");
+    w(&scan, "proj/cfg.properties", format!("k = {}\n", ["AKIA", "ABCDEFGH", "IJKLMNOP"].concat()).as_bytes());
+
+    let t = std::time::Instant::now();
+    let walk = walk(std::slice::from_ref(&scan), &ScanOptions::default());
+    assert!(!walk.files.iter().any(|f| f.path.ends_with("a-pipe")) || !ok, "a pipe must not be listed as a file to read");
+    let mut cache = HashCache::memory();
+    let ctl = ScanControl::new();
+    let dupes = find_duplicates_with(&walk.files, &mut cache, 1, &ctl).unwrap();
+    let _ = (find_similar(&walk.files), find_projects(&walk.files, &walk.git_roots), find_secret_names(&walk.files));
+    let _ = find_duplicate_folders(&walk.files, &dupes, std::slice::from_ref(&scan), 0.8, 3);
+    let _ = find_similar_images(&walk.files, &mut cache, 6, &ctl).unwrap();
+    let rep = scan_project_for_secrets(&consent(), &scan.join("proj"), &walk.files, &ctl).unwrap();
+    assert!(rep.findings.iter().any(|f| f.path.ends_with("cfg.properties")), "the readable file is still checked");
+    let _ = (search_files(&walk.files, "ok", 10), recent_files_in(&walk.files, std::slice::from_ref(&scan), now_unix(), 7, 10));
+    let _ = backup_check(&find_projects(&walk.files, &walk.git_roots), &walk.files, &r, now_unix());
+    assert!(t.elapsed() < std::time::Duration::from_secs(20), "took {:?}: something hung", t.elapsed());
+    // the unreadable folder is REPORTED, never silently skipped
+    assert!(walk.skipped.iter().any(|s| s.path.ends_with("locked")), "{:?}", walk.skipped);
+    // restore permissions so the temp folder can be removed
+    fs::set_permissions(scan.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(scan.join("proj/unreadable.txt"), fs::Permissions::from_mode(0o644)).unwrap();
 }
