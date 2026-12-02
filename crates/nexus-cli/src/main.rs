@@ -426,6 +426,12 @@ fn run_tools(cli: &Cli) {
             }
         }
         Cmd::UndoFile { archive, batch_id, original } => match undo_file(archive, batch_id, original) {
+            Ok(r) if cli.json => {
+                println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                if r.restored == 0 {
+                    std::process::exit(1);
+                }
+            }
             Ok(r) => {
                 println!("Restored {} file.", r.restored);
                 for f in &r.failed {
@@ -471,6 +477,10 @@ fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&set).unwrap());
+                return;
+            }
             if set.rules.is_empty() {
                 println!("No rules in {} (create a starter file with `nexus rules init`).", path.display());
             }
@@ -701,6 +711,7 @@ fn main() {
         }
         Cmd::Undo { archive, batch_id } => {
             match undo_batch(archive, batch_id) {
+                Ok(r) if cli.json => println!("{}", serde_json::to_string_pretty(&r).unwrap()),
                 Ok(r) => {
                     println!("Restored {} files.", r.restored);
                     for f in &r.failed {

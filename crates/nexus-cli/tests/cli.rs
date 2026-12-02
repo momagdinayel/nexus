@@ -364,3 +364,39 @@ fn a_reader_that_stops_early_never_makes_the_program_panic() {
         assert!(!errtext.contains("panicked") && !errtext.contains("RUST_BACKTRACE"), "{args:?} panicked on a closed pipe:\n{errtext}");
     }
 }
+
+#[test]
+fn json_flag_gives_json_for_rules_list_and_for_undo() {
+    let e = env();
+    let rules = e.root.join("rules.json");
+    let watch = e.root.join("watch");
+    w(&e.root, "watch/a.pdf", b"x");
+    let body = serde_json::json!({ "rules": [{ "name": "PDFs", "enabled": true, "watch": watch, "extensions": ["pdf"],
+        "name_contains": [], "older_than_days": null, "min_size_mb": null, "move_to": e.root.join("out") }] });
+    fs::write(&rules, body.to_string()).unwrap();
+    let r = rules.to_str().unwrap();
+
+    // rules list
+    let o = run(&e, &["--json", "rules", "--file", r, "list"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("rules list --json must be JSON");
+    assert_eq!(v["rules"][0]["name"], "PDFs");
+    assert_eq!(v["rules"][0]["enabled"], true);
+
+    // undo and undo-file
+    w(&e.root, "scan/x.txt", b"one");
+    w(&e.root, "scan/y.txt", b"two");
+    let arch = e.root.join("arch");
+    let x = e.root.join("scan/x.txt");
+    let y = e.root.join("scan/y.txt");
+    let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", arch.to_str().unwrap(), "--yes", x.to_str().unwrap(), y.to_str().unwrap()]);
+    let id = out(&o).lines().find_map(|l| l.strip_prefix("Moved 2 files. Batch id: ")).expect("batch id").trim().to_string();
+    let o = run(&e, &["--json", "undo-file", arch.to_str().unwrap(), &id, x.to_str().unwrap()]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("undo-file --json must be JSON");
+    assert_eq!(v["restored"], 1);
+    let o = run(&e, &["--json", "undo", arch.to_str().unwrap(), &id]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("undo --json must be JSON");
+    assert_eq!(v["restored"], 1);
+    assert!(v["failed"].is_array());
+    assert!(x.exists() && y.exists());
+}
