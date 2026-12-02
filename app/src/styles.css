@@ -187,3 +187,38 @@ kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--
 .leaks { margin-top: 8px; width: 100%; }
 .leak-file { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+
+/* Long unbroken names (a project called "x…x", a path with no spaces) must wrap or be cut, never
+   push the page wider than the window. min-width:0 lets grid and flex children shrink below their
+   content; overflow-wrap:anywhere breaks a word only when it would not otherwise fit. */
+.app, main, section, .card, .project, .row-item, .home, .home > section, .qs, .skipped { min-width: 0; }
+.project-h strong, .card-h, .home-name, h3, .tag, .leak-file, .path, .project-path, .project-git, .pack-list li > div { overflow-wrap: anywhere; min-width: 0; }
+.project-h { min-width: 0; }
+.home-list li > * { min-width: 0; }
+.pins { min-width: 0; }
+.pins button:not(.x) { max-width: min(100%, 60ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { flex-wrap: wrap; }
+.warn, .muted, .error, .ok { overflow-wrap: anywhere; }
+
+/* Pinned folders: the item may shrink, and its button then cuts the name with an ellipsis. */
+.pins li { min-width: 0; max-width: 100%; }
+.pins li > button:not(.x) { flex: 1 1 auto; min-width: 0; }
+
+/* Risk tags: a tinted background must still leave the text readable in both themes. The tint is
+   mixed into the panel colour, never into pure red, and the text keeps the normal text colour. */
+.tag.risk-at_risk { background: color-mix(in srgb, var(--danger) 14%, var(--panel)); color: var(--text); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--panel)); }
+.tag.risk-watch { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--panel)); }
+.tag.risk-ok { background: color-mix(in srgb, var(--ok) 14%, var(--panel)); color: var(--text); border: 1px solid color-mix(in srgb, var(--ok) 55%, var(--panel)); }
+
+/* The git line (branch, remote address): flex items must be allowed to shrink, or one long
+   address pushes the whole card wider than the window. */
+.project-git > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.project-git .mono { flex: 1 1 12ch; }
+.project-actions > span { min-width: 0; overflow-wrap: anywhere; }
+.card-h { flex-wrap: wrap; }
+label.toggle { white-space: normal; }
+
+/* Any path or address shown in the code font may be longer than the window and has no spaces to
+   break at. It must wrap anywhere rather than widen the page. */
+.mono, .mono.path, li.mono, div.mono { overflow-wrap: anywhere; word-break: break-all; min-width: 0; max-width: 100%; }
+details, details > div, ul, ol, li { min-width: 0; }
