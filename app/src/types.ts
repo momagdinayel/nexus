@@ -25,6 +25,9 @@ export interface ScanReport {
   files_scanned: number; walk_ms: number; hash_ms: number;
   duplicates: DupeReport; similar: SimilarGroup[]; projects: import("./hub").ProjectCard[]; repeated_projects: import("./hub").RepeatedProject[];
   secret_name_warnings: SecretWarning[];
+  changes: import("./v2").ChangeReport;
+  biggest_folders: import("./v2").FolderSize[];
+  disk: import("./v2").DiskStatus;
 }
 export type Phase = "idle" | "walking" | "hashing_quick" | "hashing_full" | "analyzing" | "done";
 export interface Progress {

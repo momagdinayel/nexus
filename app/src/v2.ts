@@ -1,0 +1,94 @@
+import { humanBytes, plural } from "./home";
+import { agoLabel } from "./hub";
+
+export interface Hit { path: string; size: number; mtime: number; score: number }
+export interface SearchResult { files: Hit[]; projects: { name: string; path: string; stack: string[]; has_git: boolean }[] }
+export type DiskLevel = "ok" | "low" | "critical" | "unknown";
+export interface DiskStatus { total: number; free: number; level: DiskLevel }
+export interface FolderSize { path: string; bytes: number; files: number }
+export interface FolderGrowth { path: string; from: number; to: number }
+export interface ChangeReport {
+  since: number | null; new_large: [string, number][]; gone_large: number;
+  grown: FolderGrowth[]; files_delta: number; bytes_delta: number; wasted_delta: number;
+}
+export interface PinView { path: string; exists: boolean }
+export interface Hygiene { path: string; changed: number | null; unpushed: number | null; problem: string | null }
+export interface HygieneReport { items: Hygiene[]; unusual: { path: string; why: string }[] }
+export interface BatchInfo { batch_id: string; created_at: number; label: string | null; files: number; bytes: number; undone: boolean }
+export interface PackInfo { id: string; title: string; about: string; rules: number }
+export interface DiffLine { kind: "same" | "removed" | "added" | "gap"; text: string }
+export interface Comparison {
+  a: { size: number; mtime: number | null }; b: { size: number; mtime: number | null };
+  identical: boolean; diff: DiffLine[] | null; truncated: boolean; reason: string | null;
+}
+export interface UpdateInfo { current: string; latest: string | null; newer: boolean; page: string; message: string }
+
+/** Disk line for Home. Honest about "unknown" instead of implying all is fine. */
+export function diskLine(d: DiskStatus): { text: string; level: DiskLevel } {
+  if (d.level === "unknown" || d.total === 0) return { text: "Free disk space could not be read.", level: "unknown" };
+  const pct = Math.round((d.free / d.total) * 100);
+  const base = `${humanBytes(d.free)} free of ${humanBytes(d.total)} (${pct}%)`;
+  if (d.level === "critical") return { text: `Disk almost full: ${base}.`, level: "critical" };
+  if (d.level === "low") return { text: `Disk getting full: ${base}.`, level: "low" };
+  return { text: `${base}.`, level: "ok" };
+}
+
+/** A signed size: "+1.2 GB", "−300 MB", "no change". */
+export function signedBytes(n: number): string {
+  if (n === 0) return "no change";
+  return `${n > 0 ? "+" : "−"}${humanBytes(Math.abs(n))}`;
+}
+
+/** The "since last scan" summary, as short plain sentences. Empty when there is nothing to say. */
+export function changeLines(c: ChangeReport, now: number): string[] {
+  if (c.since == null) return [];
+  const out: string[] = [];
+  const when = agoLabel(c.since, now);
+  if (c.new_large.length > 0) out.push(`${plural(c.new_large.length, "new large file")} since the last scan (${when}).`);
+  if (c.grown.length > 0) out.push(`${plural(c.grown.length, "folder")} grew by 100 MB or more.`);
+  if (c.wasted_delta > 0) out.push(`Duplicate copies now take ${signedBytes(c.wasted_delta)} more.`);
+  if (c.wasted_delta < 0) out.push(`Duplicate copies take ${signedBytes(c.wasted_delta)} less than before.`);
+  if (out.length === 0) out.push(`Nothing big changed since the last scan (${when}).`);
+  return out;
+}
+
+/** One project row for the hygiene table. `null` counts mean "not known", never zero. */
+export function hygieneText(h: Hygiene): string {
+  if (h.problem) return h.problem;
+  const parts: string[] = [];
+  if (h.changed != null) parts.push(h.changed === 0 ? "no uncommitted changes" : `${plural(h.changed, "file")} with uncommitted changes`);
+  if (h.unpushed != null) parts.push(h.unpushed === 0 ? "nothing unpushed" : `${plural(h.unpushed, "commit")} not pushed`);
+  else parts.push("no upstream to compare with");
+  return parts.join(" · ");
+}
+
+/** Needs attention = has uncommitted or unpushed work. Problems are not "attention", they are "unknown". */
+export const needsAttention = (h: Hygiene) => !h.problem && ((h.changed ?? 0) > 0 || (h.unpushed ?? 0) > 0);
+
+/** Sort: attention first (most work first), then the rest by path. */
+export function sortHygiene(list: Hygiene[]): Hygiene[] {
+  const work = (h: Hygiene) => (h.changed ?? 0) + (h.unpushed ?? 0);
+  return [...list].sort((a, b) =>
+    Number(needsAttention(b)) - Number(needsAttention(a)) || work(b) - work(a) || a.path.localeCompare(b.path));
+}
+
+/** The query as sent: trimmed and cut, so a pasted novel is never sent over the bridge. */
+export const cleanQuery = (q: string) => q.trim().slice(0, 200);
+
+/** Search is only worth running for 2+ characters; one letter matches half the disk. */
+export const searchable = (q: string) => cleanQuery(q).length >= 2;
+
+/** Move a highlighted row with the arrow keys, wrapping, and never out of range for an empty list. */
+export function moveIndex(i: number, delta: number, len: number): number {
+  if (len <= 0) return 0;
+  return (((i + delta) % len) + len) % len;
+}
+
+/** Flatten search results into one keyboard-navigable list: projects first, then files. */
+export type Row = { kind: "project"; path: string; label: string } | { kind: "file"; path: string; label: string; size: number };
+export function searchRows(r: SearchResult, nameOf: (p: string) => string): Row[] {
+  return [
+    ...r.projects.map((p) => ({ kind: "project" as const, path: p.path, label: p.name })),
+    ...r.files.map((f) => ({ kind: "file" as const, path: f.path, label: nameOf(f.path), size: f.size })),
+  ];
+}

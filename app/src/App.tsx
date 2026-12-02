@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
 import { ProjectsTab } from "./ProjectsTab";
 import { HomeTab } from "./HomeTab";
+import { QuickSearch } from "./QuickSearch";
+import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
@@ -14,7 +16,7 @@ import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 
-type Tab = "home" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "hygiene" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -48,6 +50,22 @@ export function App() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [scanning, setScanning] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [rulesKey, setRulesKey] = useState(0);
+  const [cmp, setCmp] = useState<[string, string] | null>(null);
+  const [focusProject, setFocusProject] = useState<string | null>(null);
+
+  // Cmd+K (macOS) / Ctrl+K (Windows, Linux) opens quick search from anywhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // The menu-bar item asks us to open a tab (e.g. "Review and organize").
   useEffect(() => {
@@ -251,6 +269,9 @@ export function App() {
         <h1>NEXUS</h1>
         <span className="badge">never deletes</span>
         <span className="spacer" />
+        <button className="ghost" onClick={() => setSearchOpen(true)} aria-label="Quick search" title="Quick search (Cmd+K or Ctrl+K)">
+          Search <kbd>{info.os === "macos" ? "⌘K" : "Ctrl+K"}</kbd>
+        </button>
         <button
           className="ghost theme-btn"
           onClick={theme.cycle}
@@ -335,13 +356,15 @@ export function App() {
               <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>Projects</TabBtn>
               <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
             </>}
+            {report && <TabBtn id="hygiene" tab={tab} set={pick}>Git check</TabBtn>}
             <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
+            <TabBtn id="archive" tab={tab} set={pick}>Archive</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
             <input className="search" placeholder="Filter by path…" aria-label="Filter results by path" value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
 
           <main>
-            {tab === "home" && <HomeTab report={report} hasFolders={folders.length > 0} onGo={pick} refreshKey={`${batches.length}:${report ? report.files_scanned : "-"}:${notice ?? ""}`} />}
+            {tab === "home" && <HomeTab report={report} hasFolders={folders.length > 0} onGo={pick} onRulesChanged={() => invoke("monitor_refresh").catch(() => {})} refreshKey={`${batches.length}:${report ? report.files_scanned : "-"}:${notice ?? ""}`} />}
 
             {report && tab === "dupes" && (
               <>
@@ -439,12 +462,16 @@ export function App() {
                   <div className="card" key={i}>
                     <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? "versions / copies" : "archive beside folder"}</span></div>
                     {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
+                    {g.kind === "VersionedName" && g.paths.length >= 2 && (
+                      <button className="linklike" onClick={() => setCmp([g.paths[0], g.paths[1]])}>Compare the first two</button>
+                    )}
                   </div>
                 ))}
+                {cmp && <CompareBox a={cmp[0]} b={cmp[1]} onClose={() => setCmp(null)} />}
               </>
             )}
 
-            {report && tab === "projects" && <ProjectsTab projects={report.projects} repeated={report.repeated_projects} match={match} />}
+            {report && tab === "projects" && <ProjectsTab projects={report.projects} repeated={report.repeated_projects} match={match} focus={focusProject} />}
 
             {report && tab === "secrets" && (
               <>
@@ -455,7 +482,9 @@ export function App() {
               </>
             )}
 
-            {tab === "rules" && <RulesTab onChanged={loadHistory} />}
+            {tab === "hygiene" && report && <HygieneTab />}
+            {tab === "archive" && <ArchiveTab onUndo={undo} />}
+            {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /></>}
 
             {tab === "history" && (
               <>
@@ -481,8 +510,11 @@ export function App() {
       )}
 
       <footer className="about">
-        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · local only, nothing leaves this computer
+        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · local only; the only network use is the update button · <UpdateBox />
       </footer>
+
+      <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
+        onOpenProject={(p) => { setFocusProject(p); setQuery(""); setTab("projects"); }} />
 
       {selected.size > 0 && !plan && (
         <div className="bar">

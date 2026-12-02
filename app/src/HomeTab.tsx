@@ -4,18 +4,25 @@ import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
 import { archiveLine, recentProjects, rulesLine, type HomeSummary } from "./home";
+import { changeLines, diskLine, type Hit, type PinView } from "./v2";
+import { humanBytes } from "./home";
 import type { ScanReport } from "./types";
 
-type Go = "rules" | "history" | "projects" | "dupes";
+type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive";
+const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "");
+const nameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
-  report: ScanReport | null; hasFolders: boolean; onGo: (t: Go) => void; refreshKey: unknown;
+export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }: {
+  report: ScanReport | null; hasFolders: boolean; onGo: (t: Go) => void; refreshKey: unknown; onRulesChanged: () => void;
 }) {
   const short = useShort();
   const { os } = useInfo();
   const [home, setHome] = useState<HomeSummary | null>(null);
   const [failed, setFailed] = useState(false);
   const [revealErr, setRevealErr] = useState<string | null>(null);
+  const [recent, setRecent] = useState<Hit[]>([]);
+  const [pins, setPins] = useState<PinView[]>([]);
+  const [pinErr, setPinErr] = useState<string | null>(null);
   const now = Math.floor(Date.now() / 1000);
 
   // Reloaded whenever this tab opens or something that changes the numbers happened.
@@ -24,12 +31,32 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
     invoke<HomeSummary>("home_summary")
       .then((h) => { if (live) { setHome(h); setFailed(false); } })
       .catch(() => { if (live) setFailed(true); });
+    invoke<PinView[]>("pins_get").then((p) => live && setPins(p)).catch(() => {});
+    if (report) invoke<Hit[]>("recent", { days: 7 }).then((r) => live && setRecent(r.slice(0, 8))).catch(() => live && setRecent([]));
+    else setRecent([]);
     return () => { live = false; };
-  }, [refreshKey]);
+  }, [refreshKey, report]);
 
   const rules = home ? rulesLine(home) : null;
-  const recent = report ? recentProjects(report.projects, 5) : [];
+  const projects = report ? recentProjects(report.projects, 5) : [];
   const wasted = report ? report.duplicates.groups.filter((g) => !g.noise).reduce((s, g) => s + g.wasted_bytes, 0) : 0;
+  const disk = report ? diskLine(report.disk) : null;
+  const changes = report ? changeLines(report.changes, now) : [];
+
+  async function pinPick() {
+    setPinErr(null);
+    try { setPins(await invoke<PinView[]>("pins_add_pick")); } catch (e) { setPinErr(msg(e)); }
+  }
+  async function pinOpen(p: PinView) {
+    setPinErr(null);
+    try { await invoke("pins_open", { path: p.path }); } catch (e) { setPinErr(msg(e)); }
+  }
+  async function pinRemove(p: PinView) {
+    try { setPins(await invoke<PinView[]>("pins_remove", { path: p.path })); } catch (e) { setPinErr(msg(e)); }
+  }
+  async function tidy() {
+    try { await invoke("downloads_tidyup_add"); onRulesChanged(); onGo("rules"); } catch (e) { setPinErr(msg(e)); }
+  }
 
   return (
     <div className="home">
@@ -37,6 +64,10 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
         <h3 id="home-attn">Needs your attention</h3>
         {failed && <p className="warn" role="alert">Could not read the archive summary. Your files are not affected.</p>}
         {!home && !failed && <p className="muted">Loading…</p>}
+        {disk && <p className={disk.level === "critical" ? "disk-critical" : disk.level === "low" ? "disk-low" : "muted"}>{disk.text}{" "}
+          {(disk.level === "low" || disk.level === "critical") && report && report.biggest_folders.length > 0 &&
+            <span className="muted">Biggest: {report.biggest_folders.slice(0, 3).map((f) => `${nameOf(f.path)} (${humanBytes(f.bytes)})`).join(", ")}.</span>}
+        </p>}
         {rules && (
           <p>
             {rules.text}{" "}
@@ -49,14 +80,52 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
               ? <p>The last scan found duplicate copies you could archive. <button className="linklike" onClick={() => onGo("dupes")}>Review duplicates</button></p>
               : <p className="muted">The last scan found no duplicate copies.</p>)
           : <p className="muted">{hasFolders ? "Press Scan to look for duplicates and projects in the folders you added." : "Add a folder above, then Scan, to see duplicates and your projects here."}</p>}
+        {changes.map((l) => <p className="muted" key={l}>{l}</p>)}
+        <p><button className="linklike" onClick={tidy}>Set up Downloads tidy-up</button> <span className="muted">(adds rules that stay off until you review them)</span></p>
+      </section>
+
+      <section aria-labelledby="home-pins">
+        <h3 id="home-pins">Pinned</h3>
+        {pins.length === 0 && <p className="muted">Pin the folders you open every day. Pin a project from its card in Projects.</p>}
+        <ul className="pins">
+          {pins.map((p) => (
+            <li key={p.path}>
+              <button onClick={() => pinOpen(p)} disabled={!p.exists} title={p.exists ? p.path : "This folder was moved, renamed or is not connected."}>
+                {nameOf(p.path)}{!p.exists && " (missing)"}
+              </button>
+              <button className="x" aria-label={`Unpin ${nameOf(p.path)}`} onClick={() => pinRemove(p)}>×</button>
+            </li>
+          ))}
+        </ul>
+        <button className="linklike" onClick={pinPick}>Pin a folder…</button>
+        {pinErr && <p className="warn" role="alert">{pinErr}</p>}
+      </section>
+
+      <section aria-labelledby="home-recent">
+        <h3 id="home-recent">Changed in the last 7 days</h3>
+        {!report && <p className="muted">Recent files appear here after a scan.</p>}
+        {report && recent.length === 0 && <p className="muted">No files changed in the scanned folders this week.</p>}
+        {recent.length > 0 && (
+          <ul className="home-list">
+            {recent.map((f) => (
+              <li key={f.path}>
+                <button className="linklike home-name" title={`Show ${f.path} in ${fileManagerName(os)}`}
+                  onClick={() => { setRevealErr(null); invoke("reveal_known", { path: f.path }).catch((e) => setRevealErr(msg(e))); }}>{nameOf(f.path)}</button>
+                <span className="mono muted home-path" title={f.path}>{short(f.path)}</span>
+                <span className="muted">{agoLabel(f.mtime, now)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {revealErr && <p className="warn" role="alert">{revealErr}</p>}
       </section>
 
       <section aria-labelledby="home-proj">
         <h3 id="home-proj">Recently changed projects</h3>
-        {recent.length === 0 && <p className="muted">{report ? "No projects were found in the scanned folders." : "Projects appear here after a scan."}</p>}
-        {recent.length > 0 && (
+        {projects.length === 0 && <p className="muted">{report ? "No projects were found in the scanned folders." : "Projects appear here after a scan."}</p>}
+        {projects.length > 0 && (
           <ul className="home-list">
-            {recent.map((p) => (
+            {projects.map((p) => (
               <li key={p.path}>
                 <span className="home-name" title={p.name}>{p.name}</span>
                 <span className="mono muted home-path" title={p.path}>{short(p.path)}</span>
@@ -65,7 +134,10 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
             ))}
           </ul>
         )}
-        {report && report.projects.length > 0 && <button className="linklike" onClick={() => onGo("projects")}>All {report.projects.length} projects — open, check changes</button>}
+        {report && report.projects.length > 0 && <>
+          <button className="linklike" onClick={() => onGo("projects")}>All {report.projects.length} projects: open, check changes</button>{" · "}
+          <button className="linklike" onClick={() => onGo("hygiene")}>Uncommitted work in all projects</button>
+        </>}
       </section>
 
       <section aria-labelledby="home-arch">
@@ -73,6 +145,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
         {home && <p>{archiveLine(home, now)}</p>}
         <p className="muted">Nothing is ever deleted. You empty the archive yourself.</p>
         <div className="row">
+          <button className="linklike" onClick={() => onGo("archive")}>What takes the space</button>
           <button className="linklike" onClick={() => onGo("history")}>History and undo</button>
           {home && home.archive.batches > 0 && (
             <button className="linklike" onClick={() => {
@@ -82,7 +155,6 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey }: {
               Show in {fileManagerName(os)}
             </button>
           )}
-          {revealErr && <span className="warn" role="alert">{revealErr}</span>}
         </div>
       </section>
     </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
@@ -8,8 +8,8 @@ type Changes = { state: "checking" } | { state: "done"; changed: number } | { st
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
 
-export function ProjectsTab({ projects, repeated, match }: {
-  projects: ProjectCard[]; repeated: RepeatedProject[]; match: (parts: string[]) => boolean;
+export function ProjectsTab({ projects, repeated, match, focus }: {
+  projects: ProjectCard[]; repeated: RepeatedProject[]; match: (parts: string[]) => boolean; focus: string | null;
 }) {
   const short = useShort();
   const { os } = useInfo();
@@ -17,9 +17,21 @@ export function ProjectsTab({ projects, repeated, match }: {
   const [note, setNote] = useState<Record<string, string>>({});
   const now = Math.floor(Date.now() / 1000);
 
+  // Arriving from quick search: scroll to that project and mark it.
+  useEffect(() => {
+    if (!focus) return;
+    const el = document.querySelector<HTMLElement>(`[data-project="${CSS.escape(focus)}"]`);
+    el?.scrollIntoView({ block: "center" });
+    el?.focus();
+  }, [focus]);
+
   async function open(p: ProjectCard, opener: Opener) {
     setNote((n) => ({ ...n, [p.path]: "" }));
     try { await invoke("project_open", { path: p.path, opener }); }
+    catch (e) { setNote((n) => ({ ...n, [p.path]: msg(e) })); }
+  }
+  async function pin(p: ProjectCard) {
+    try { await invoke("pins_add_project", { path: p.path }); setNote((n) => ({ ...n, [p.path]: "Pinned. It now shows on Home." })); }
     catch (e) { setNote((n) => ({ ...n, [p.path]: msg(e) })); }
   }
   async function check(p: ProjectCard) {
@@ -41,7 +53,7 @@ export function ProjectsTab({ projects, repeated, match }: {
         const rep = repeatsOf(p, repeated);
         const c = changes[p.path];
         return (
-          <div className="project" key={p.path}>
+          <div className={p.path === focus ? "project focused" : "project"} key={p.path} data-project={p.path} tabIndex={-1}>
             <div className="project-h">
               <strong>{p.name}</strong>
               {p.stack.map((s) => <span className="tag" key={s}>{s}</span>)}
@@ -63,11 +75,12 @@ export function ProjectsTab({ projects, repeated, match }: {
               <button onClick={() => open(p, "intellij")}>IntelliJ</button>
               <button onClick={() => open(p, "terminal")}>Terminal</button>
               <button onClick={() => open(p, "file_manager")}>{fileManagerName(os)}</button>
+              <button onClick={() => pin(p)}>Pin</button>
               {p.has_git && <button onClick={() => check(p)} disabled={c?.state === "checking"}>Check changes</button>}
               {c?.state === "checking" && <span className="muted">checking…</span>}
               {c?.state === "done" && <span className={c.changed ? "warn" : "muted"}>{c.changed ? `${c.changed} file${c.changed === 1 ? "" : "s"} with uncommitted changes` : "no uncommitted changes"}</span>}
               {c?.state === "error" && <span className="warn">{c.message}</span>}
-              {note[p.path] && <span className="warn">{note[p.path]}</span>}
+              {note[p.path] && <span className={note[p.path].startsWith("Pinned") ? "muted" : "warn"} role="status">{note[p.path]}</span>}
             </div>
           </div>
         );
