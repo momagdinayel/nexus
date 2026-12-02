@@ -62,6 +62,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dl
@@ -80,6 +81,11 @@ jobs:
         run: |
           # The tag name is typed by a person: allow only a plain version-like name.
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,40}$ ]] || { echo "Bad tag name: $TAG"; exit 1; }
+          # The app compares its own version with the latest release. A tag that does not match the
+          # version inside the installer would make every user be told to update to what they have.
+          core="${TAG#v}"; core="${core%%-*}"
+          built=$(sed -n 's/^  "version": "\(.*\)",/\1/p' src-tauri/tauri.conf.json | head -1)
+          [ "$core" = "$built" ] || { echo "Tag $TAG does not match the app version $built inside the installers."; exit 1; }
           notes="Beta build of commit ${GITHUB_SHA::7}. Unsigned: see the README for the first-launch steps. Verify downloads with SHA256SUMS.txt."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"

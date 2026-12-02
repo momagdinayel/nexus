@@ -135,6 +135,18 @@ fn similar_names_are_candidates_and_never_cross_folders() {
 }
 
 #[test]
+fn an_installed_build_is_never_told_to_update_to_its_own_release() {
+    // Releases are tagged vX.Y.Z-beta.N and the app reports X.Y.Z, so the same build must not look old.
+    for v in ["0.3.4", "1.0.0", "0.10.2"] {
+        let tag = format!("v{v}-beta.1");
+        assert!(!is_newer(v, &tag), "{v} vs {tag}");
+        assert!(!is_newer(v, &format!("v{v}")), "{v} vs v{v}");
+    }
+    // while the installed 0.3.0 IS correctly told about v0.3.3-beta.1 (the situation the old builds were in)
+    assert!(is_newer("0.3.0", "v0.3.3-beta.1"));
+}
+
+#[test]
 fn bracketed_version_and_copy_markers_group_with_the_original() {
     let d = tempfile::tempdir().unwrap();
     w(d.path(), "A/report.txt", b"1");

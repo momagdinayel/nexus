@@ -88,7 +88,7 @@ The app has a light, a dark and a "match my system" theme, switched from the but
 
 All releases, with notes: [Releases page](https://github.com/momagdinayel/nexus/releases). Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" means Apple silicon. Intel Macs are not supported yet.
 
-> While this repository is private, the links work only for people who have been given access to it and are signed in to GitHub. Making the repository public (Settings → Danger zone → Change visibility) makes them work for anyone, with no other change.
+> The repository is public, so these links work for anyone without signing in to GitHub.
 
 **These builds are not code-signed**, so each system warns you the first time. That is expected for a beta, not a sign of a problem:
 
@@ -101,7 +101,7 @@ All releases, with notes: [Releases page](https://github.com/momagdinayel/nexus/
 
 The footer of the app shows the version and the exact commit it was built from, so you can always tell which build you are running.
 
-**For the maintainer: publishing a new beta.** Actions → **build-app** → Run workflow → type a tag such as `v0.1.0-beta.3`. It builds both installers and publishes them to a release under the fixed names above. Leave the tag empty to only build (artifacts are kept for 14 days). From a terminal: `gh workflow run build-app.yml -f release_tag=v0.1.0-beta.3`.
+**For the maintainer: publishing a new beta.** First set the same version in `src-tauri/tauri.conf.json`, `app/package.json` and the three `Cargo.toml` files (a test fails if they differ), push, and wait for CI to be green on that commit. Then Actions → **build-app** → Run workflow → type a tag such as `v0.3.4-beta.1`, or from a terminal `gh workflow run build-app.yml -f release_tag=v0.3.4-beta.1`. It builds both installers and publishes them to a release under the fixed names above. The tag must start with the version inside the app (`v0.3.4…`); the publish step refuses anything else, because the update check compares the app's own version with the latest release. Leave the tag empty to only build (artifacts are kept for 14 days). If GitHub has no macOS machine free, the build job is cancelled with "not acquired by Runner": re-run the failed job.
 
 ## Using the app
 
@@ -297,7 +297,7 @@ Ideas and bug reports are welcome as GitHub issues.
 - The "keep the oldest copy" rule trusts file modified times, which copying can reset. When dates tie or are unknown, NEXUS leaves the choice to you.
 - File dates and the menu-bar count rely on operating-system file events, which can be delayed on network drives.
 - The app has no accessibility audit beyond contrast checks and keyboard focus styling; screen-reader support is untested.
-- **Check for updates** cannot see releases while this repository is private (it says so). It works once the repository is public.
+- **Check for updates** looks at the public releases page, so it needs an internet connection; with none it says it could not check and nothing else is affected.
 - Pictures: HEIC and camera RAW photos cannot be opened yet and are reported as not checked. Matching is by look, so two different photos of the same place can occasionally group; always look first.
 - The secret check cannot see secrets in binary files, very large or minified files, or in unusual formats.
 - Scheduled scans and the weekly summary run only while NEXUS is open or in the menu bar / tray.
@@ -308,6 +308,8 @@ Ideas and bug reports are welcome as GitHub issues.
 ## What was checked, and what was not
 
 Checked by automated tests (and by deliberately breaking each safeguard to confirm a test fails): moves that fail halfway, a corrupted copy, a file held open by another program, a folder that cannot be read, cloud placeholders, paths over 260 characters, `\\?\` path spellings, Windows home-folder detection, the Match-system theme logic, and the menu-bar watcher.
+
+Also checked in the latest passes (each by breaking the safeguard on purpose to see a test fail): a 118,000-file folder tree (full scan 3.8 s, 0.6 s with the cache warm; archiving and undoing 3,000 files), result lists of up to 50,000 groups / 30,000 projects in the interface (every tab stays under about 2,500 page elements), corrupted cache / settings / rules files, a damaged undo journal pointing at a folder, version names such as `report (copy)` and `report [v2]`, and the Rust and JavaScript dependencies against the public advisory databases (`cargo audit`, `npm audit`).
 
 Known gaps:
 - Hard-link detection works on macOS and Linux. On Windows hard-linked names are still counted separately, which can only make the "can be freed" figure higher than the truth, never lose a file.

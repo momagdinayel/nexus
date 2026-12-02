@@ -2546,6 +2546,25 @@ mod tests {
     }
 
     #[test]
+    fn every_manifest_carries_the_same_version_so_the_update_check_never_cries_wolf() {
+        // The app compares its own version with the latest release. If the installer says 0.3.0
+        // while the release is v0.3.3, every user is told to update to the version they have.
+        let here = env!("CARGO_PKG_VERSION");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf: Value = serde_json::from_str(&std::fs::read_to_string(root.join("tauri.conf.json")).unwrap()).unwrap();
+        assert_eq!(conf["version"], here, "tauri.conf.json");
+        let pkg: Value = serde_json::from_str(&std::fs::read_to_string(root.join("../app/package.json")).unwrap()).unwrap();
+        assert_eq!(pkg["version"], here, "app/package.json");
+        for f in ["../crates/nexus-core/Cargo.toml", "../crates/nexus-cli/Cargo.toml"] {
+            let t = std::fs::read_to_string(root.join(f)).unwrap();
+            assert!(t.contains(&format!("version = \"{here}\"")), "{f} is not at {here}");
+        }
+        // and a release tag for this very build is not "newer" than the build itself
+        assert!(!nexus_core::is_newer(here, &format!("v{here}")));
+        assert!(!nexus_core::is_newer(here, &format!("v{here}-beta.1")));
+    }
+
+    #[test]
     fn app_info_reports_version_commit_os_and_real_paths() {
         let (_g, _d, root) = rules_env();
         let app = app();
