@@ -4428,3 +4428,26 @@ fn the_fast_pruning_gives_exactly_the_same_pairs_as_the_simple_check() {
         assert_eq!(key(prune_fast(pairs.clone())), key(prune_naive(pairs.clone())), "round {round}: {:?}", pairs.iter().map(|p| (&p.a, &p.b)).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_thousand_near_identical_pictures_group_quickly_without_chaining() {
+    // Burst photos: one scene, many tiny variations. The grouping must stay fast and every member
+    // of a group must really be close to the group's FIRST picture (no drifting through neighbours).
+    let (_d, r) = image_dir();
+    let base = pics::scene(77, 160, 120);
+    for i in 0..120u32 {
+        let mut v = base.clone();
+        for k in 0..(i % 5) { v.put_pixel(10 + k, 10 + (i % 7), image::Rgb([(i * 9) as u8, 40, 200])); }
+        pics::save(&v, &r.join(format!("burst{i:03}.png")));
+    }
+    for i in 0..80u32 { pics::save(&pics::scene(1000 + i, 160, 120), &r.join(format!("other{i:03}.png"))); }
+    let t = std::time::Instant::now();
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert!(t.elapsed() < std::time::Duration::from_secs(20), "took {:?}", t.elapsed());
+    let burst_group = rep.groups.iter().max_by_key(|g| g.members.len()).expect("a group");
+    assert!(burst_group.members.len() >= 100, "burst shots should group: {}", burst_group.members.len());
+    assert!(burst_group.max_distance <= DEFAULT_MAX_DISTANCE);
+    for g in &rep.groups { assert!(g.max_distance <= DEFAULT_MAX_DISTANCE, "a member drifted too far: {}", g.max_distance); }
+    let others_in_group = burst_group.members.iter().filter(|m| m.path.to_string_lossy().contains("other")).count();
+    assert!(others_in_group <= 1, "unrelated pictures joined the burst group: {others_in_group}");
+}
