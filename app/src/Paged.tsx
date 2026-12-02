@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { moreLabel, nextShown, PAGE_SIZE, resetShown, revealShown } from "./paging";
+import { moreLabel, nextShown, PAGE_SIZE, resetShown, revealShown, visibleSlice } from "./paging";
 
 /**
  * How many rows of a long list to draw. Goes back to the first page whenever `resetKey` changes
@@ -27,5 +27,21 @@ export function MoreBar({ shown, total, setShown, note }: { shown: number; total
         <button onClick={() => setShown(total)}>Show all</button>
       </span>
     </div>
+  );
+}
+
+/**
+ * The rows of ONE card (for example the 150,000 copies of one tiny file), drawn a page at a time
+ * so a single huge group cannot freeze the window. Small groups are drawn whole, with no extra
+ * controls. `render` draws one row.
+ */
+export function PagedRows<T>({ items, render, resetKey }: { items: readonly T[]; render: (item: T) => React.ReactNode; resetKey: string }) {
+  const [shown, setShown] = useShown(resetKey);
+  const rows = visibleSlice(items, shown);
+  return (
+    <>
+      {rows.map((it) => render(it))}
+      <MoreBar shown={shown} total={items.length} setShown={setShown} />
+    </>
   );
 }

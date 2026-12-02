@@ -11,7 +11,7 @@ import { asList, asStrings, countHidden, sanitizeScan, undoFailureNote } from ".
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
-import { MoreBar, useShown } from "./Paged";
+import { MoreBar, PagedRows, useShown } from "./Paged";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
 import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
@@ -464,11 +464,11 @@ export function App() {
                       {human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span>
                       {g.noise && <span className="tag">system/cache</span>}
                     </div>
-                    {g.paths.map((p) => (
+                    <PagedRows items={g.paths} resetKey={g.hash + "|" + g.paths.length} render={(p) => (
                       <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)}
                         lockedReason={lastKeeper.get(p)} keep={kept.get(g.hash) === p} mtime={mtimes.get(p)}
                         onKeep={selected.has(p) || kept.get(g.hash) !== p ? () => { keepOnly(g, p); setKept((m) => new Map(m).set(g.hash, p)); } : undefined} />
-                    ))}
+                    )} />
                   </div>
                 ))}
                 {moreLabel(shownGroups, visibleGroups.length) && (

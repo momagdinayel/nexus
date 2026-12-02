@@ -4378,6 +4378,46 @@ impl Rng {
 }
 
 #[test]
+fn fuzz_schedule_math_never_panics_and_obeys_its_rules_for_any_clock_and_any_last_scan() {
+    let mut rng = Rng(0x5EED_5EED);
+    let extremes: [i64; 8] = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX, 1_796_000_000];
+    let pick = |rng: &mut Rng| -> i64 {
+        if rng.below(3) == 0 { extremes[rng.below(extremes.len())] } else { (rng.next() >> rng.below(40)) as i64 * if rng.below(2) == 0 { 1 } else { -1 } }
+    };
+    for _ in 0..20_000 {
+        let now = pick(&mut rng);
+        // week_of and summary_due: no panic, week numbers never go backwards as time moves forward
+        let w = week_of(now);
+        assert!(week_of(now.saturating_add(86_400 * 7)) >= w);
+        let last = if rng.below(4) == 0 { None } else { Some(pick(&mut rng)) };
+        let enabled = rng.below(2) == 0;
+        let due = summary_due(enabled, last, now);
+        if !enabled { assert!(!due, "disabled must never be due"); }
+        if enabled && last.is_none() { assert!(due, "never shown before: due"); }
+        if enabled { if let Some(l) = last { if l == w { assert!(!due, "already shown this week"); } } }
+
+        // next_due: no panic, at most one profile, never one that is switched off or not yet overdue
+        let mut profiles = Vec::new();
+        for i in 0..rng.below(6) {
+            profiles.push(Profile {
+                name: format!("p{i}"), folders: vec![],
+                schedule: [Schedule::Off, Schedule::Daily, Schedule::Weekly][rng.below(3)],
+                last_scanned: if rng.below(4) == 0 { None } else { Some(pick(&mut rng)) },
+            });
+        }
+        let all = Profiles { profiles };
+        if let Some(p) = next_due(&all, now) {
+            let every = p.schedule.seconds().expect("a profile that is off is never due");
+            match p.last_scanned {
+                None => {}
+                Some(t) if t > now => {}
+                Some(t) => assert!(now.saturating_sub(t) >= every, "{p:?} is not overdue at {now}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn fuzz_text_the_secret_scanner_never_panics_on_random_bytes_and_mutated_real_lines() {
     let mut rng = Rng(0xC0FFEE);
     let d = tempfile::tempdir().unwrap();

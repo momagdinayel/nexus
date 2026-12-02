@@ -72,3 +72,22 @@ describe("planKeepRule", () => {
     }
   });
 });
+
+describe("keep rules with a very large group", () => {
+  // Math.min(...array) throws "Maximum call stack size exceeded" once the array has ~100,000
+  // entries; a cache folder can hold that many identical tiny files.
+  const N = 250_000;
+  const paths = Array.from({ length: N }, (_, i) => (i === 7 ? "/c/f7" : `/c/f${i}x`));
+  const g = { hash: "h", size: 1, wasted_bytes: N, paths, noise: false } as never;
+  const mtimes = new Map(paths.map((p, i) => [p, 1000 + i] as [string, number]));
+  it("the shortest-path rule still answers", () => {
+    expect(chooseKeeper("shortest", g, { mtimes, projects: [] })).toBe("/c/f7");
+  });
+  it("the oldest rule still answers", () => {
+    expect(chooseKeeper("oldest", g, { mtimes, projects: [] })).toBe("/c/f0x");
+  });
+  it("and still refuses to guess on a tie at that size", () => {
+    const tied = new Map(paths.map((p) => [p, 5] as [string, number]));
+    expect(chooseKeeper("oldest", g, { mtimes: tied, projects: [] })).toBeNull();
+  });
+});

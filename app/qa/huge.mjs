@@ -14,7 +14,7 @@ const dir = (i) => "/Users/me/Documents/area" + (i % 97) + "/sub" + (i % 13) + "
 const report = {
   files_scanned: 1_250_000, walk_ms: 4000, hash_ms: 9000, skipped: Array.from({ length: 500 }, (_, i) => ({ path: "/x/locked" + i, reason: "permission denied" })), roots: ["/Users/me"],
   duplicates: {
-    groups: Array.from({ length: GROUPS }, (_, i) => ({ hash: "h" + i, size: 1000 + i, wasted_bytes: (1000 + i) * 2, noise: i % 50 === 0, paths: [0, 1, 2].map((k) => dir(i + k) + "file_" + i + "_copy" + k + ".dat") })),
+    groups: [{ hash: "hbig", size: 10, wasted_bytes: 10 * 150000, noise: false, paths: Array.from({ length: 150000 }, (_, k) => "/Users/me/cache/" + k + ".tmp") }].concat(Array.from({ length: GROUPS }, (_, i) => ({ hash: "h" + i, size: 1000 + i, wasted_bytes: (1000 + i) * 2, noise: i % 50 === 0, paths: [0, 1, 2].map((k) => dir(i + k) + "file_" + i + "_copy" + k + ".dat") }))),
     files_considered: 900000, partial_hashed: 1000, full_hashed: 2000, unreadable: [],
   },
   duplicate_folders: Array.from({ length: 300 }, (_, i) => ({ a: "/Users/me/A" + i, b: "/Users/me/B" + i, shared_files: 40, shared_bytes: 4e6, a_only: [], b_only: [], coverage: 0.99 })),

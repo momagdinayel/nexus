@@ -13,6 +13,13 @@ export interface KeepContext {
   projects: Project[];
 }
 
+/** The smallest number in a list, by a loop. `Math.min(...list)` throws once the list has ~100,000 entries. */
+function lowest(list: number[]): number {
+  let m = Infinity;
+  for (const n of list) if (n < m) m = n;
+  return m;
+}
+
 const insideDir = (p: string, dir: string) => p === dir || p.startsWith(dir + "/") || p.startsWith(dir + "\\");
 
 /**
@@ -23,14 +30,14 @@ export function chooseKeeper(rule: KeepRule, g: DupeGroup, ctx: KeepContext): st
   const only = (winners: string[]) => (winners.length === 1 ? winners[0] : null);
 
   if (rule === "shortest") {
-    const min = Math.min(...g.paths.map((p) => p.length));
+    const min = lowest(g.paths.map((p) => p.length));
     return only(g.paths.filter((p) => p.length === min));
   }
 
   if (rule === "oldest") {
     const times = g.paths.map((p) => ctx.mtimes.get(p));
     if (times.some((t) => t === undefined)) return null; // an unknown date could be the oldest
-    const min = Math.min(...(times as number[]));
+    const min = lowest(times as number[]);
     return only(g.paths.filter((p) => ctx.mtimes.get(p) === min));
   }
 
