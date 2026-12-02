@@ -412,6 +412,20 @@ pub fn archive_overview(archive_root: &Path) -> Vec<BatchInfo> {
     v
 }
 
+/// What is at an "archived" place must be exactly what the journal says NEXUS put there: a plain
+/// file (not a folder, not a link) of the recorded size. Rules move files to folders the user
+/// chose, so the location itself cannot be required to be inside the archive folder; this content
+/// check is what stops a damaged or edited journal from making NEXUS move something else.
+/// `Ok(())` means it is safe to move back; `Err` is the reason it was left alone.
+fn archived_copy_is_as_recorded(m: &PlannedMove) -> Result<(), &'static str> {
+    match fs::symlink_metadata(&m.to) {
+        Err(_) => Err("archived copy is missing"),
+        Ok(md) if !md.is_file() => Err("what is at the archived place is not a plain file, so it was not moved"),
+        Ok(md) if md.len() != m.size => Err("the archived file is not the size NEXUS recorded (it was changed), so it was not moved"),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// Put ONE file of a batch back, leaving the rest in the archive.
 ///
 /// `original` must be exactly one of the paths the batch's journal recorded as moved FROM; the
@@ -434,21 +448,9 @@ pub fn undo_file(archive_root: &Path, batch_id: &str, original: &Path) -> Result
     let m = j.moves[idx].clone();
     let mut restored = 0;
     let mut failed = Vec::new();
-    // What is at the "archived" place must be exactly what the journal says NEXUS put there: a
-    // plain file (not a folder, not a link) of the recorded size. Rules move files to folders the
-    // user chose, so the location itself cannot be required to be inside the archive folder;
-    // the content check is what stops a damaged or edited journal from moving something else.
-    match fs::symlink_metadata(&m.to) {
-        Err(_) => failed.push(Rejected { path: m.from.clone(), reason: "archived copy is missing".into() }),
-        Ok(md) if !md.is_file() => failed.push(Rejected {
-            path: m.from.clone(),
-            reason: "what is at the archived place is not a plain file, so it was not moved".into(),
-        }),
-        Ok(md) if md.len() != m.size => failed.push(Rejected {
-            path: m.from.clone(),
-            reason: "the archived file is not the size NEXUS recorded (it was changed), so it was not moved".into(),
-        }),
-        Ok(_) => match safe_move(&m.to, &m.from) {
+    match archived_copy_is_as_recorded(&m) {
+        Err(reason) => failed.push(Rejected { path: m.from.clone(), reason: reason.into() }),
+        Ok(()) => match safe_move(&m.to, &m.from) {
             Ok(()) => {
                 restored = 1;
                 j.moves.remove(idx);
@@ -478,11 +480,12 @@ pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, Str
     let mut failed = Vec::new();
     let mut remaining = Vec::new();
     for m in j.moves.drain(..) {
-        if !m.to.exists() {
-            failed.push(Rejected {
-                path: m.from.clone(),
-                reason: "archived copy is missing".into(),
-            });
+        if let Err(reason) = archived_copy_is_as_recorded(&m) {
+            failed.push(Rejected { path: m.from.clone(), reason: reason.into() });
+            // Left in the journal: nothing was moved, so it is still "in the archive".
+            if reason != "archived copy is missing" {
+                remaining.push(m);
+            }
             continue;
         }
         match safe_move(&m.to, &m.from) {

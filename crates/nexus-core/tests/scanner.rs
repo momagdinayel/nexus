@@ -2976,6 +2976,29 @@ fn archived_batch(root: &Path, files: &[(&str, &[u8])]) -> (PathBuf, PathBuf, St
 }
 
 #[test]
+fn undoing_a_whole_batch_will_not_move_a_folder_or_link_a_damaged_journal_points_at() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A"), ("b.txt", b"B")]);
+    // Something that is not what NEXUS archived: a folder full of the user's files.
+    let precious = r.join("precious");
+    w(&precious, "keep.txt", b"important");
+    // Damage the journal so the first move claims its archived copy is that folder.
+    let journal = arch.join(".nexus-journal").join(format!("{id}.json"));
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    j["moves"][0]["to"] = serde_json::json!(precious.to_string_lossy());
+    j["moves"][0]["from"] = serde_json::json!(scan.join("restored_folder").to_string_lossy());
+    fs::write(&journal, serde_json::to_vec(&j).unwrap()).unwrap();
+
+    let res = undo_batch(&arch, &id).unwrap();
+    assert!(precious.join("keep.txt").exists(), "the folder must not be moved");
+    assert!(!scan.join("restored_folder").exists());
+    assert!(res.failed.iter().any(|f| f.reason.contains("not a plain file")), "{:?}", res.failed);
+    // The honest entry is still restored.
+    assert_eq!(res.restored, 1);
+}
+
+#[test]
 fn restoring_one_file_leaves_the_rest_of_the_batch_in_the_archive() {
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
