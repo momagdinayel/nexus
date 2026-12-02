@@ -23,7 +23,7 @@ export interface Skipped { path: string; reason: string }
 export interface ScanReport {
   duplicate_folders: FolderPair[]; roots: string[]; skipped: Skipped[];
   files_scanned: number; walk_ms: number; hash_ms: number;
-  duplicates: DupeReport; similar: SimilarGroup[]; projects: Project[];
+  duplicates: DupeReport; similar: SimilarGroup[]; projects: import("./hub").ProjectCard[]; repeated_projects: import("./hub").RepeatedProject[];
   secret_name_warnings: SecretWarning[];
 }
 export type Phase = "idle" | "walking" | "hashing_quick" | "hashing_full" | "analyzing" | "done";

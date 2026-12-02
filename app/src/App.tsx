@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
+import { ProjectsTab } from "./ProjectsTab";
+import { HomeTab } from "./HomeTab";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
@@ -12,7 +14,7 @@ import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 
-type Tab = "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -31,7 +33,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("dupes");
+  const [tab, setTab] = useState<Tab>("home");
   const [query, setQuery] = useState("");
   // How many duplicate groups are drawn. Thousands at once made the window freeze for seconds.
   const [shownGroups, setShownGroups] = useState(resetShown());
@@ -291,9 +293,9 @@ export function App() {
         {notice && <p className="ok" role="status">{notice}</p>}
       </section>
 
-      {(report || tab === "history" || tab === "rules") && (
+      {(
         <>
-          {report && (
+          {report && tab !== "home" && (
             <section className="summary" aria-label="Scan summary">
               <h2 className="summary-h">
                 {reclaimable > 0
@@ -325,6 +327,7 @@ export function App() {
           )}
 
           <nav className="tabs">
+            <TabBtn id="home" tab={tab} set={pick}>Home</TabBtn>
             {report && <>
               <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>True duplicates</TabBtn>
               <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>Duplicate folders</TabBtn>
@@ -338,6 +341,8 @@ export function App() {
           </nav>
 
           <main>
+            {tab === "home" && <HomeTab report={report} hasFolders={folders.length > 0} onGo={pick} refreshKey={`${batches.length}:${report ? report.files_scanned : "-"}:${notice ?? ""}`} />}
+
             {report && tab === "dupes" && (
               <>
                 <div className="row between">
@@ -439,18 +444,7 @@ export function App() {
               </>
             )}
 
-            {report && tab === "projects" && (
-              <table>
-                <thead><tr><th>Project</th><th>Stack</th><th>Git</th><th>Location</th></tr></thead>
-                <tbody>
-                  {report.projects.filter((p) => match([p.path, p.name])).map((p) => (
-                    <tr key={p.path}><td>{p.name}</td><td>{p.stack.join(", ") || "—"}</td>
-                      <td>{p.has_git ? "yes" : <span className="warn">no</span>}</td>
-                      <td className="mono">{short(p.path)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            {report && tab === "projects" && <ProjectsTab projects={report.projects} repeated={report.repeated_projects} match={match} />}
 
             {report && tab === "secrets" && (
               <>

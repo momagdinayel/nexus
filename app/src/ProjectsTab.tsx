@@ -1,0 +1,77 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useInfo, useShort } from "./InfoContext";
+import { fileManagerName } from "./appInfo";
+import { changedLabel, gitLabel, repeatsOf, sortProjects, type Opener, type ProjectCard, type RepeatedProject } from "./hub";
+
+type Changes = { state: "checking" } | { state: "done"; changed: number } | { state: "error"; message: string };
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
+
+export function ProjectsTab({ projects, repeated, match }: {
+  projects: ProjectCard[]; repeated: RepeatedProject[]; match: (parts: string[]) => boolean;
+}) {
+  const short = useShort();
+  const { os } = useInfo();
+  const [changes, setChanges] = useState<Record<string, Changes>>({});
+  const [note, setNote] = useState<Record<string, string>>({});
+  const now = Math.floor(Date.now() / 1000);
+
+  async function open(p: ProjectCard, opener: Opener) {
+    setNote((n) => ({ ...n, [p.path]: "" }));
+    try { await invoke("project_open", { path: p.path, opener }); }
+    catch (e) { setNote((n) => ({ ...n, [p.path]: msg(e) })); }
+  }
+  async function check(p: ProjectCard) {
+    setChanges((c) => ({ ...c, [p.path]: { state: "checking" } }));
+    try {
+      const r = await invoke<{ changed: number }>("project_changes", { path: p.path });
+      setChanges((c) => ({ ...c, [p.path]: { state: "done", changed: r.changed } }));
+    } catch (e) {
+      setChanges((c) => ({ ...c, [p.path]: { state: "error", message: msg(e) } }));
+    }
+  }
+
+  const shown = sortProjects(projects).filter((p) => match([p.path, p.name]));
+  return (
+    <>
+      <p className="muted">Most recently changed first. "Last changed" ignores build output and dependency folders. Opening a project starts your own editor or terminal; NEXUS never changes a project.</p>
+      {projects.length === 0 && <p className="muted">No projects found in the scanned folders.</p>}
+      {shown.map((p) => {
+        const rep = repeatsOf(p, repeated);
+        const c = changes[p.path];
+        return (
+          <div className="project" key={p.path}>
+            <div className="project-h">
+              <strong>{p.name}</strong>
+              {p.stack.map((s) => <span className="tag" key={s}>{s}</span>)}
+              <span className="muted">{changedLabel(p.last_modified, now)}</span>
+            </div>
+            <div className="mono project-path">{short(p.path)}</div>
+            <div className="project-git">
+              <span className={p.has_git ? "" : "warn"}>{gitLabel(p)}</span>
+              {p.remote && <span className="mono muted" title="Credentials, if the URL had any, are hidden">{p.remote}</span>}
+            </div>
+            {rep && (
+              <div className="skipped">
+                <strong>Same name in {rep.paths.length} places.</strong> These may be copies of one project (or unrelated folders that share a name):
+                <ul>{rep.paths.map((x) => <li className="mono" key={x}>{short(x)}</li>)}</ul>
+              </div>
+            )}
+            <div className="project-actions">
+              <button onClick={() => open(p, "vscode")}>VS Code</button>
+              <button onClick={() => open(p, "intellij")}>IntelliJ</button>
+              <button onClick={() => open(p, "terminal")}>Terminal</button>
+              <button onClick={() => open(p, "file_manager")}>{fileManagerName(os)}</button>
+              {p.has_git && <button onClick={() => check(p)} disabled={c?.state === "checking"}>Check changes</button>}
+              {c?.state === "checking" && <span className="muted">checking…</span>}
+              {c?.state === "done" && <span className={c.changed ? "warn" : "muted"}>{c.changed ? `${c.changed} file${c.changed === 1 ? "" : "s"} with uncommitted changes` : "no uncommitted changes"}</span>}
+              {c?.state === "error" && <span className="warn">{c.message}</span>}
+              {note[p.path] && <span className="warn">{note[p.path]}</span>}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}

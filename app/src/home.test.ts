@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { archiveLine, humanBytes, plural, recentProjects, rulesLine, type HomeSummary } from "./home";
+import type { ProjectCard } from "./hub";
+
+const H = (o: Partial<HomeSummary> = {}): HomeSummary => ({
+  archive: { batches: 0, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: null, last_label: null },
+  archive_dir: "/a", pending_files: 0, pending_bytes: 0, watching: 0, problems: [], ...o,
+});
+const NOW = 1_000_000_000, D = 86400;
+
+describe("rulesLine", () => {
+  it("covers every state", () => {
+    expect(rulesLine(H())).toEqual({ text: "No auto-organize rules are switched on.", action: true });
+    expect(rulesLine(H({ watching: 2 }))).toEqual({ text: "Nothing is waiting. 2 folders watched.", action: false });
+    expect(rulesLine(H({ watching: 1 })).text).toBe("Nothing is waiting. 1 folder watched.");
+    expect(rulesLine(H({ watching: 1, pending_files: 1, pending_bytes: 2048 })).text).toBe("1 file (2.0 KB) waiting to be organized.");
+    expect(rulesLine(H({ watching: 1, pending_files: 3000, pending_bytes: 5 })).text).toContain("3,000 files");
+    // a problem wins over everything, even a stale pending count
+    expect(rulesLine(H({ problems: ["bad"], pending_files: 4, watching: 1 })).text).toContain("problem");
+  });
+});
+
+describe("archiveLine", () => {
+  it("is honest about empty, restored and used", () => {
+    expect(archiveLine(H(), NOW)).toBe("Nothing archived yet.");
+    const restored = H({ archive: { batches: 2, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: NOW - 3 * D, last_label: null } });
+    expect(archiveLine(restored, NOW)).toBe("Everything archived has been restored. Last move 3 days ago.");
+    const used = H({ archive: { batches: 1, files_in_archive: 1, bytes_in_archive: 1536, last_batch_at: NOW - 100, last_label: "Rules: PDFs" } });
+    expect(archiveLine(used, NOW)).toBe("1 file (1.5 KB) in the archive. Last move today: Rules: PDFs.");
+    const noDate = H({ archive: { batches: 1, files_in_archive: 2, bytes_in_archive: 0, last_batch_at: null, last_label: null } });
+    expect(archiveLine(noDate, NOW)).toBe("2 files (0 B) in the archive.");
+  });
+});
+
+describe("helpers", () => {
+  it("humanBytes and plural", () => {
+    expect(humanBytes(0)).toBe("0 B");
+    expect(humanBytes(1023)).toBe("1023 B");
+    expect(humanBytes(1024 ** 3 * 5)).toBe("5.0 GB");
+    expect(humanBytes(Number.MAX_SAFE_INTEGER)).toMatch(/PB$/);
+    expect(plural(1, "file")).toBe("1 file");
+    expect(plural(0, "file")).toBe("0 files");
+  });
+  it("recentProjects caps and tolerates nonsense counts", () => {
+    const mk = (n: string, m: number | null): ProjectCard => ({ name: n, path: "/" + n, stack: [], has_git: false, branch: null, detached: false, remote: null, last_modified: m });
+    const l = [mk("a", 1), mk("b", 3), mk("c", null), mk("d", 2)];
+    expect(recentProjects(l, 2).map((p) => p.name)).toEqual(["b", "d"]);
+    expect(recentProjects(l, 0)).toEqual([]);
+    expect(recentProjects(l, -3)).toEqual([]);
+    expect(recentProjects([], 5)).toEqual([]);
+  });
+});
