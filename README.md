@@ -54,6 +54,7 @@ This is the part to read if you are deciding whether to trust it with your files
 - **Only folders you choose are scanned.** There is no default scan. Symlinks are never followed out of a chosen folder, and are never moved.
 - **Cross-drive moves are verified.** If a file must be copied to another drive, the copy is hash-checked against the original before the original is removed. A failed, partial or corrupted copy is cleaned up and the original is left alone. A file held open by another program is not removed.
 - **Cloud-only files are skipped.** OneDrive / iCloud "online-only" placeholders are never read, scanned or moved (by the scan, by archiving and by rules), so nothing can silently download gigabytes.
+- **Overlapping folders and hard links are handled.** Choosing a folder and one of its subfolders lists each file once. Names that are hard links to the same file (macOS and Linux) are shown together but counted as one file, so the "can be freed" figure is never inflated by space that archiving would not actually free.
 - **An incomplete scan says so.** If a folder cannot be read (permissions, a drive that went away), the app and the CLI show a warning listing it. Nothing is silently left out.
 - **No overwrite, no rename.** If a destination file with the same name exists, that file is skipped and reported.
 - **Local only.** There is no account, no telemetry and no network access in the app. No AI is used, and file contents are never sent anywhere. File *names* flagged as sensitive are shown only to you.
@@ -252,6 +253,8 @@ Ideas and bug reports are welcome as GitHub issues.
 Checked by automated tests (and by deliberately breaking each safeguard to confirm a test fails): moves that fail halfway, a corrupted copy, a file held open by another program, a folder that cannot be read, cloud placeholders, paths over 260 characters, `\\?\` path spellings, Windows home-folder detection, the Match-system theme logic, and the menu-bar watcher.
 
 Known gaps:
+- Hard-link detection works on macOS and Linux. On Windows hard-linked names are still counted separately, which can only make the "can be freed" figure higher than the truth, never lose a file.
+- A very large result (thousands of groups) is drawn 100 at a time; this was measured: with 5,000 groups, switching tabs took about 26 seconds before and about 70 ms after.
 - Windows has not been run by a person on a real PC (see above).
 - On Linux a file name that is not valid text is skipped and reported; macOS and Windows cannot produce such names.
 - Moving a file to another drive copies it and removes the original only after the copy is proven identical. If the machine loses power in the middle, you can end up with both copies (never with neither); the undo journal is written before the move, so nothing is forgotten.
