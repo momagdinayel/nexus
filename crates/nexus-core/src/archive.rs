@@ -311,8 +311,23 @@ pub fn execute_archive_labeled(
     let mut done = Vec::new();
     let mut failed = Vec::new();
     for m in &plan.moves {
+        // The plan was made earlier. Look again NOW: what is at this path must still be a plain
+        // file. A folder or a link that took its place since the preview is never moved (a rename
+        // moves a whole folder), and the journal records the size the file has right now, because
+        // the one-file restore compares against it.
+        let now = match fs::symlink_metadata(&m.from) {
+            Ok(md) if md.is_file() => md,
+            Ok(_) => {
+                failed.push(Rejected { path: m.from.clone(), reason: "it is no longer a plain file (a folder or a link took its place), so it was not moved".into() });
+                continue;
+            }
+            Err(_) => {
+                failed.push(Rejected { path: m.from.clone(), reason: "it no longer exists, so it was not moved".into() });
+                continue;
+            }
+        };
         match safe_move(&m.from, &m.to) {
-            Ok(()) => done.push(m.clone()),
+            Ok(()) => done.push(PlannedMove { size: now.len(), ..m.clone() }),
             Err(e) => failed.push(Rejected {
                 path: m.from.clone(),
                 reason: e,

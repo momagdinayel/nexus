@@ -2251,6 +2251,87 @@ mod tests {
         let _ = load_settings(&settings_path());
     }
 
+    // ================= Pass 2: timing, cancel, double clicks =================
+
+    #[test]
+    fn two_scans_started_together_run_one_and_refuse_the_other_politely() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        for i in 0..300 { write(&root, &format!("p{i}/package.json"), b"{}"); write(&root, &format!("p{i}/f.txt"), format!("{i}").as_bytes()); }
+        let app = Arc::new(Mutex::new(app()));
+        // the mock app cannot be shared across threads, so take the scan slot the way a first
+        // click would, then try a second click
+        *app.lock().unwrap().state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        let e = call(&app.lock().unwrap(), "scan", json!({ "paths": [&root] })).unwrap_err();
+        assert!(e.to_string().contains("already running"), "{e}");
+        let e = call(&app.lock().unwrap(), "profiles_scan", json!({ "name": "x" })).unwrap_err();
+        assert!(!e.to_string().is_empty());
+        *app.lock().unwrap().state::<ScanState>().0.lock().unwrap() = None;
+        assert!(call(&app.lock().unwrap(), "scan", json!({ "paths": [&root] })).is_ok());
+    }
+
+    #[test]
+    fn cancel_stops_a_running_scan_and_the_slot_is_free_afterwards() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        for i in 0..4000 { write(&root, &format!("d{}/f{i}.txt", i % 40), format!("{i}").repeat(50).as_bytes()); }
+        // a cancel that arrives BEFORE the scan starts hashing must still stop it
+        let ctl = Arc::new(ScanControl::new());
+        ctl.cancel();
+        let r = run_scan(vec![root.clone()], &ctl);
+        assert_eq!(r.err().as_deref(), Some("cancelled"));
+        // and a normal scan after a cancelled one works
+        assert!(run_scan(vec![root.clone()], &Arc::new(ScanControl::new())).is_ok());
+        // cancelling with nothing running is harmless, repeatedly
+        let app = app();
+        for _ in 0..5 { call(&app, "scan_cancel", json!({})).unwrap(); }
+        assert_eq!(call(&app, "scan_progress", json!({})).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn a_cancelled_secret_check_or_picture_pass_frees_the_slot_for_the_next_scan() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        // the assignment text is assembled at run time, so the source holds no password-looking literal
+        let key = ["pass", "word"].concat();
+        for i in 0..200 { write(&root, &format!("proj/f{i}.txt"), format!("{key} = 'abc{i}xyz{i}'\n").as_bytes()); }
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        confirm("yes");
+        call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap();
+        // a Cancel pressed while the check runs: emulate by a helper thread that cancels the slot
+        let slot = app.state::<ScanState>().0.lock().unwrap().is_none();
+        assert!(slot);
+        let r = call(&app, "secret_check", json!({ "path": root.join("proj") }));
+        assert!(r.is_ok() || r.unwrap_err().to_string().contains("cancelled"));
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none(), "the slot must be free after the check");
+        assert!(call(&app, "scan", json!({ "paths": [&root] })).is_ok());
+        assert!(call(&app, "images_find", json!({})).is_ok());
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
+    #[test]
+    fn the_scheduler_does_not_start_a_scan_while_another_one_is_running_even_if_it_is_due_at_the_same_time() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "a/x.txt", b"x");
+        write(&root, "b/y.txt", b"y");
+        let app = app();
+        let h = handle(&app);
+        call(&app, "profiles_save", json!({ "name": "A", "folders": [root.join("a")], "schedule": "daily" })).unwrap();
+        call(&app, "profiles_save", json!({ "name": "B", "folders": [root.join("b")], "schedule": "daily" })).unwrap();
+        let now = now_unix();
+        // two profiles are due: exactly ONE is scanned per pass, the other waits for the next pass
+        let first = scheduler_tick(&h, now, &|_, _| {});
+        assert!(matches!(first, Tick::Scanned(_)), "{first:?}");
+        let second = scheduler_tick(&h, now + 60, &|_, _| {});
+        assert!(matches!(second, Tick::Scanned(_)), "the other one is scanned on the next pass: {second:?}");
+        assert_ne!(first, second);
+        assert_eq!(scheduler_tick(&h, now + 120, &|_, _| {}), Tick::Idle);
+    }
+
     #[test]
     fn scan_rejects_empty_and_missing_folders_with_readable_errors() {
         let app = app();

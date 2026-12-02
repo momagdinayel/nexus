@@ -4451,3 +4451,176 @@ fn a_thousand_near_identical_pictures_group_quickly_without_chaining() {
     let others_in_group = burst_group.members.iter().filter(|m| m.path.to_string_lossy().contains("other")).count();
     assert!(others_in_group <= 1, "unrelated pictures joined the burst group: {others_in_group}");
 }
+
+// ============================== Pass 2: file-safety scenarios ==============================
+
+fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            let md = fs::symlink_metadata(&p).unwrap();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            if md.is_dir() { walk(&p, base, out); } else if md.is_file() { out.insert(rel, fs::read(&p).unwrap()); }
+        }
+    }
+    let mut out = Default::default();
+    walk(root, root, &mut out);
+    out
+}
+
+#[test]
+fn archive_then_undo_returns_every_file_byte_for_byte_whatever_the_names_are() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    let long_name = "x".repeat(200);
+    let names = [
+        "plain.txt", "with space.txt", "ünï-cødé.txt", "файл.txt", "日本語.txt", "emoji-😀.txt", "UPPER.TXT", "a.b.c.d.txt", "no_extension",
+        ".hidden-but-archivable.txt", "trailing-dot.", "tab\tname.txt", "quote'name.txt", "semi;colon.txt", "amp&ersand.txt", "percent%20.txt",
+        "dollar$HOME.txt", "back`tick.txt", "paren(1).txt", "brace{1}.txt", "-leading-dash.txt", "--double-dash.txt", "~tilde.txt", long_name.as_str(),
+    ];
+    let mut files: Vec<PathBuf> = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        let sub = if i % 3 == 0 { "" } else if i % 3 == 1 { "sub dir/" } else { "deep/er/est/" };
+        let rel = format!("{sub}{n}");
+        let data = format!("content of {i} {n}").into_bytes();
+        if fs::create_dir_all(scan.join(&rel).parent().unwrap()).is_err() { continue; }
+        if fs::write(scan.join(&rel), &data).is_ok() { files.push(scan.join(&rel)); }
+    }
+    assert!(files.len() >= 20, "the file system must accept most of these names: {}", files.len());
+    let before = tree_snapshot(&scan);
+    let arch = r.join("arch");
+    let plan = plan_archive(&files, std::slice::from_ref(&scan), &arch);
+    assert!(plan.rejected.is_empty(), "{:?}", plan.rejected);
+    let ex = execute_archive(&plan, &arch).unwrap();
+    assert_eq!((ex.moved, ex.failed.len()), (files.len(), 0), "{:?}", ex.failed);
+    assert!(tree_snapshot(&scan).values().all(|_| false) || tree_snapshot(&scan).is_empty(), "everything left the scan folder");
+    let u = undo_batch(&arch, &ex.batch_id).unwrap();
+    assert_eq!((u.restored, u.failed.len()), (files.len(), 0), "{:?}", u.failed);
+    assert_eq!(tree_snapshot(&scan), before, "every file must come back identical, at its own place");
+}
+
+#[test]
+fn archiving_the_same_file_twice_or_listed_twice_moves_it_once() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    w(&scan, "a.txt", b"A");
+    let a = scan.join("a.txt");
+    let plan = plan_archive(&[a.clone(), a.clone(), scan.join("./a.txt"), scan.join("sub/../a.txt")], std::slice::from_ref(&scan), &r.join("arch"));
+    assert_eq!(plan.moves.len(), 1, "{:?} {:?}", plan.moves, plan.rejected);
+    let ex = execute_archive(&plan, &r.join("arch")).unwrap();
+    assert_eq!(ex.moved, 1);
+    // planning a file that is already gone is a refusal, not a crash
+    let again = plan_archive(std::slice::from_ref(&a), std::slice::from_ref(&scan), &r.join("arch"));
+    assert!(again.moves.is_empty() && !again.rejected.is_empty());
+}
+
+#[test]
+fn files_that_change_between_preview_and_move_are_handled_per_file() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    for n in ["a", "b", "c"] { w(&scan, &format!("{n}.txt"), n.as_bytes()); }
+    let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| scan.join(format!("{n}.txt"))).collect();
+    let arch = r.join("arch");
+    let plan = plan_archive(&files, std::slice::from_ref(&scan), &arch);
+    // between preview and Move: one file vanishes, one is replaced by a folder
+    fs::remove_file(scan.join("a.txt")).unwrap();
+    fs::remove_file(scan.join("b.txt")).unwrap();
+    fs::create_dir_all(scan.join("b.txt")).unwrap();
+    let ex = execute_archive(&plan, &arch).unwrap();
+    assert_eq!(ex.moved, 1, "only c.txt could move: {ex:?}");
+    assert_eq!(ex.failed.len(), 2);
+    assert!(scan.join("b.txt").is_dir(), "the folder that took b's place is untouched");
+    // and what DID move is still undoable
+    let u = undo_batch(&arch, &ex.batch_id).unwrap();
+    assert_eq!(u.restored, 1);
+    assert_eq!(fs::read(scan.join("c.txt")).unwrap(), b"c");
+}
+
+#[test]
+fn a_crash_after_the_journal_is_written_but_before_moving_leaves_a_safe_state() {
+    // The journal lists the moves BEFORE any file moves. Simulate the crash by writing the journal
+    // by hand for moves that never happened: undo must not invent files or fail loudly.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A"), ("b.txt", b"B")]);
+    // put one file back by hand, as if only half the moves had happened
+    let jf = arch.join(".nexus-journal").join(format!("{id}.json"));
+    let j: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+    let to_a = PathBuf::from(j["moves"][0]["to"].as_str().unwrap());
+    let from_a = PathBuf::from(j["moves"][0]["from"].as_str().unwrap());
+    fs::rename(&to_a, &from_a).unwrap();
+    let u = undo_batch(&arch, &id).unwrap();
+    assert_eq!(u.restored, 1, "only the file that is still in the archive is restored: {u:?}");
+    assert_eq!(u.failed.len(), 1);
+    assert!(u.failed[0].reason.contains("missing"), "{:?}", u.failed);
+    assert_eq!(fs::read(scan.join("a.txt")).unwrap(), b"A");
+    assert_eq!(fs::read(scan.join("b.txt")).unwrap(), b"B");
+}
+
+#[test]
+fn rules_skip_files_being_written_symlinks_and_files_inside_projects_and_never_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (watch, dest) = (r.join("W"), r.join("Sorted"));
+    w(&watch, "ok.pdf", b"fine");
+    w(&watch, "proj/package.json", b"{}");
+    w(&watch, "proj/in-project.pdf", b"keep");
+    w(&dest, "clash.pdf", b"existing");
+    w(&watch, "clash.pdf", b"incoming");
+    let link_ok = make_symlink(&r.join("ok.pdf"), &watch.join("link.pdf"));
+    let set = RuleSet { rules: vec![Rule { name: "PDFs".into(), enabled: true, watch: watch.to_string_lossy().into(), extensions: vec!["pdf".into()],
+        name_contains: vec![], older_than_days: None, min_size_mb: None, move_to: dest.to_string_lossy().into() }] };
+    let plan = plan_rules(&set, &list_watched_files(&set), now_unix() + 10);
+    let names: Vec<_> = plan.moves.iter().map(|m| m.from.file_name().unwrap().to_str().unwrap().to_string()).collect();
+    assert!(names.contains(&"ok.pdf".to_string()));
+    assert!(!names.contains(&"link.pdf".to_string()) || !link_ok);
+    assert!(!names.iter().any(|n| n == "in-project.pdf"), "files inside a project are never touched");
+    let ex = execute_rule_plan(&plan, &r.join("arch")).unwrap();
+    assert_eq!(fs::read(dest.join("clash.pdf")).unwrap(), b"existing", "an existing file is never overwritten");
+    assert_eq!(fs::read(watch.join("clash.pdf")).unwrap(), b"incoming", "and the clashing file stays where it was");
+    assert!(ex.moved >= 1);
+}
+
+#[test]
+fn a_file_edited_between_preview_and_move_can_still_be_restored_on_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    w(&scan, "a.txt", b"short");
+    let arch = r.join("arch");
+    let plan = plan_archive(&[scan.join("a.txt")], std::slice::from_ref(&scan), &arch);
+    fs::write(scan.join("a.txt"), b"a much longer text that was typed after the preview was made").unwrap();
+    let ex = execute_archive(&plan, &arch).unwrap();
+    assert_eq!(ex.moved, 1);
+    // the journal must describe what was REALLY moved, or the one-file restore refuses it
+    let res = undo_file(&arch, &ex.batch_id, &scan.join("a.txt")).unwrap();
+    assert_eq!((res.restored, res.failed.len()), (1, 0), "{:?}", res.failed);
+    assert_eq!(fs::read(scan.join("a.txt")).unwrap(), b"a much longer text that was typed after the preview was made");
+}
+
+#[test]
+fn a_folder_or_link_that_replaced_a_file_after_the_preview_is_never_moved() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    w(&scan, "a.txt", b"A");
+    w(&scan, "b.txt", b"B");
+    let arch = r.join("arch");
+    let plan = plan_archive(&[scan.join("a.txt"), scan.join("b.txt")], std::slice::from_ref(&scan), &arch);
+    fs::remove_file(scan.join("a.txt")).unwrap();
+    fs::create_dir_all(scan.join("a.txt/inside")).unwrap();
+    fs::write(scan.join("a.txt/inside/precious.txt"), b"mine").unwrap();
+    fs::remove_file(scan.join("b.txt")).unwrap();
+    let target = r.join("elsewhere.txt");
+    fs::write(&target, b"outside").unwrap();
+    let linked = make_symlink(&target, &scan.join("b.txt"));
+    let ex = execute_archive(&plan, &arch).unwrap();
+    assert_eq!(ex.moved, 0, "neither is a plain file any more: {ex:?}");
+    assert_eq!(fs::read(scan.join("a.txt/inside/precious.txt")).unwrap(), b"mine", "the folder and what is inside it stay");
+    if linked { assert!(scan.join("b.txt").exists() && target.exists()); }
+    assert_eq!(ex.failed.len(), 2);
+    assert!(ex.failed.iter().all(|f| f.reason.contains("no longer a plain file")), "{:?}", ex.failed);
+}
