@@ -71,13 +71,22 @@ export function App() {
   }, []);
 
   // A scan the app ran by itself (a scheduled profile) is shown only when nothing is on screen yet,
-  // so it can never change the results under someone who is ticking files.
+  // so it can never change the results under someone who is ticking files. The window is told when
+  // one finishes (it may have been open for hours), and asks again when it is brought to the front.
+  const reportRef = useRef<ScanReport | null>(null);
+  reportRef.current = report;
   useEffect(() => {
-    if (report) return;
-    invoke<{ profile: string; at: number; report: ScanReport } | null>("scheduled_result_take")
-      .then((r) => { if (r) { setReport(r.report); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
-      .catch(() => {});
-  }, [report]);
+    const take = () => {
+      if (reportRef.current) return;
+      invoke<{ profile: string; at: number; report: ScanReport } | null>("scheduled_result_take")
+        .then((r) => { if (r && !reportRef.current) { setReport(r.report); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
+        .catch(() => {});
+    };
+    take();
+    const un = listen("nexus:scheduled", take);
+    window.addEventListener("focus", take);
+    return () => { un.then((f) => f()); window.removeEventListener("focus", take); };
+  }, []);
 
   // The menu-bar item asks us to open a tab (e.g. "Review and organize").
   useEffect(() => {

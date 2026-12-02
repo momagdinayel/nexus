@@ -340,6 +340,9 @@ fn run_tools(cli: &Cli) {
                 return;
             }
             println!("Checked {} pictures ({} unreadable, {} blank/flat skipped).", rep.images_checked, rep.images_unreadable, rep.images_flat);
+            if rep.images_unsupported > 0 {
+                println!("{} photo(s) in HEIC or camera RAW formats were NOT checked (not supported yet).", rep.images_unsupported);
+            }
             if rep.groups.is_empty() {
                 println!("No look-alike pictures found.");
             }

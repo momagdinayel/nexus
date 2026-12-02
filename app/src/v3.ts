@@ -7,7 +7,7 @@ export interface Finding { path: string; line: number; kind: string }
 export interface LeakReport { findings: Finding[]; files_checked: number; files_skipped: number; truncated: boolean }
 export interface ImageMember { path: string; size: number; width: number; height: number; mtime: number }
 export interface ImageGroup { members: ImageMember[]; looks_identical: boolean; max_distance: number }
-export interface ImageReport { groups: ImageGroup[]; images_checked: number; images_unreadable: number; images_flat: number; truncated: boolean }
+export interface ImageReport { groups: ImageGroup[]; images_checked: number; images_unreadable: number; images_unsupported: number; images_flat: number; truncated: boolean }
 export type Schedule = "off" | "daily" | "weekly";
 export interface ProfileView { name: string; folders: string[]; schedule: Schedule; last_scanned: number | null; missing: string[] }
 export interface Settings { secret_scan_enabled: boolean; weekly_summary_enabled: boolean; last_summary_week: number | null }
@@ -43,7 +43,11 @@ export function imageGroupSavings(g: ImageGroup): number {
 }
 
 export function imageHeadline(r: ImageReport): string {
-  if (r.groups.length === 0) return `No look-alike pictures among ${plural(r.images_checked, "picture")}.`;
+  if (r.groups.length === 0) {
+    const looked = `No look-alike pictures among ${plural(r.images_checked, "picture")}`;
+    // Never say "none found" about pictures that were not looked at.
+    return r.images_unsupported > 0 ? `${looked} that NEXUS can open. ${plural(r.images_unsupported, "photo")} in HEIC or camera RAW formats were not checked.` : `${looked}.`;
+  }
   const total = r.groups.reduce((s, g) => s + imageGroupSavings(g), 0);
   return `${plural(r.groups.length, "group")} of look-alike pictures; the extra copies take ${humanBytes(total)}.`;
 }

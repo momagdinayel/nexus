@@ -70,8 +70,8 @@ export function ImagesTab({ onArchive, selected, toggle, onShown }: { onArchive:
       {rep && (
         <>
           <p role="status">{imageHeadline(rep)}</p>
-          {(rep.images_unreadable > 0 || rep.images_flat > 0) && (
-            <p className="muted">{rep.images_unreadable > 0 && `${plural(rep.images_unreadable, "picture")} could not be read (damaged, too large, or a format NEXUS cannot open such as HEIC). `}{rep.images_flat > 0 && `${plural(rep.images_flat, "blank picture")} skipped.`}</p>
+          {(rep.images_unreadable > 0 || rep.images_flat > 0 || rep.images_unsupported > 0) && (
+            <p className="muted">{rep.images_unreadable > 0 && `${plural(rep.images_unreadable, "picture")} could not be read (damaged or too large). `}{rep.images_unsupported > 0 && `${plural(rep.images_unsupported, "photo")} in HEIC or camera RAW formats were not checked (not supported yet). `}{rep.images_flat > 0 && `${plural(rep.images_flat, "blank picture")} skipped.`}</p>
           )}
           {rep.truncated && <p className="muted">More groups exist than are shown.</p>}
           {rep.groups.map((g, gi) => (

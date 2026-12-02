@@ -4242,3 +4242,18 @@ fn a_whole_batch_undo_racing_a_single_file_restore_leaves_a_correct_journal() {
     let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
     assert!(b.moves.is_empty() && b.undone, "journal out of step with the disk: {:?}", b.moves.len());
 }
+
+#[test]
+fn photos_in_formats_nexus_cannot_open_are_counted_not_silently_ignored() {
+    let (_d, r) = image_dir();
+    pics::save(&pics::scene(5, 120, 90), &r.join("ok.png"));
+    for n in ["IMG_1.HEIC", "IMG_2.heic", "IMG_3.heif", "raw1.CR2", "raw2.nef", "raw3.arw", "raw4.dng", "raw5.raf"] {
+        fs::write(r.join(n), b"not decodable here").unwrap();
+    }
+    fs::write(r.join("notes.txt"), b"x").unwrap();
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert_eq!(rep.images_unsupported, 8, "{rep:?}");
+    assert_eq!(rep.images_checked, 1);
+    assert_eq!(rep.images_unreadable, 0, "unsupported is not the same as damaged");
+    assert!(rep.groups.is_empty());
+}

@@ -66,9 +66,18 @@ pub struct ImageReport {
     pub images_checked: usize,
     /// Could not be read as an image (damaged, unsupported such as HEIC, or refused as too large).
     pub images_unreadable: usize,
+    /// Photos in formats NEXUS cannot open yet (HEIC/HEIF from iPhones, camera RAW). Counted so a
+    /// folder full of them never reads as "no look-alikes" without saying they were not looked at.
+    pub images_unsupported: usize,
     /// Left out because they are almost one flat colour.
     pub images_flat: usize,
     pub truncated: bool,
+}
+
+/// Formats people have photos in that NEXUS cannot decode. Listed only to be counted.
+fn is_unsupported_photo(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    matches!(ext.as_str(), "heic" | "heif" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2")
 }
 
 fn is_image_name(path: &Path) -> bool {
@@ -232,7 +241,10 @@ pub fn find_similar_images(
 ) -> Result<ImageReport, Cancelled> {
     let t = max_distance.min(MAX_ACCEPTED_DISTANCE);
     let mut candidates: Vec<&FileEntry> = files.iter().filter(|f| is_image_name(&f.path) && f.size > 0).collect();
-    let mut report = ImageReport::default();
+    let mut report = ImageReport {
+        images_unsupported: files.iter().filter(|f| f.size > 0 && is_unsupported_photo(&f.path)).count(),
+        ..Default::default()
+    };
     if candidates.len() > MAX_IMAGES {
         candidates.truncate(MAX_IMAGES);
         report.truncated = true;

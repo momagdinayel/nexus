@@ -1295,6 +1295,8 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
         if let Ok((report, data)) = res {
             *app.state::<Scheduled>().0.lock().unwrap() =
                 Some(ScheduledResult { profile: name.clone(), at: now, report, data: Arc::new(data) });
+            // Tell an open window there is a result waiting (it takes it only if it has nothing loaded).
+            let _ = app.emit("nexus:scheduled", name.clone());
         }
         return Tick::Scanned(name);
     }
@@ -1425,7 +1427,7 @@ mod tests {
     use serde_json::{json, Value};
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
     use tauri::webview::InvokeRequest;
-    use tauri::{ipc::CallbackFn, Manager, WebviewWindowBuilder};
+    use tauri::{ipc::CallbackFn, Listener, Manager, WebviewWindowBuilder};
 
     /// Env vars are process-wide, so every test that sets one takes this lock.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2115,6 +2117,30 @@ mod tests {
             let e = call(&app, "reveal_in_finder", json!({ "path": bad })).unwrap_err();
             assert!(e.to_string().contains("not a path NEXUS can show"), "{bad:?}: {e}");
         }
+    }
+
+    #[test]
+    fn a_finished_scheduled_scan_tells_the_open_window() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/a.txt", b"x");
+        let app = app();
+        let h = handle(&app);
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let g2 = Arc::clone(&got);
+        h.listen("nexus:scheduled", move |e| g2.lock().unwrap().push(e.payload().to_string()));
+        call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Scanned("Work".into()));
+        let t0 = Instant::now();
+        while got.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(got.lock().unwrap().as_slice(), ["\"Work\""], "the window was not told");
+        // a scan that produced nothing (the drive was unplugged) tells nobody
+        got.lock().unwrap().clear();
+        call(&app, "profiles_save", json!({ "name": "Usb", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        std::fs::remove_dir_all(root.join("w")).unwrap();
+        assert_eq!(scheduler_tick(&h, now_unix() + 1, &|_, _| {}), Tick::Scanned("Usb".into()));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(got.lock().unwrap().is_empty(), "nothing was scanned, so nothing to announce: {:?}", got.lock().unwrap());
     }
 
     #[test]

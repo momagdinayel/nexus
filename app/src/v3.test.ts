@@ -30,10 +30,13 @@ describe("images", () => {
     expect(imageGroupSavings(g([]))).toBe(0);
   });
   it("headlines and labels never overclaim", () => {
-    const empty = { groups: [], images_checked: 1, images_unreadable: 0, images_flat: 0, truncated: false };
+    const empty = { groups: [], images_checked: 1, images_unreadable: 0, images_unsupported: 0, images_flat: 0, truncated: false };
     expect(imageHeadline(empty)).toBe("No look-alike pictures among 1 picture.");
     expect(imageHeadline({ ...empty, images_checked: 0 })).toBe("No look-alike pictures among 0 pictures.");
     expect(imageHeadline({ ...empty, groups: [g([2048, 1024])] })).toBe("1 group of look-alike pictures; the extra copies take 1.0 KB.");
+    // photos that were not looked at are never hidden behind "none found"
+    expect(imageHeadline({ ...empty, images_unsupported: 500, images_checked: 0 })).toBe("No look-alike pictures among 0 pictures that NEXUS can open. 500 photos in HEIC or camera RAW formats were not checked.");
+    expect(imageHeadline({ ...empty, images_unsupported: 1 })).toContain("1 photo in HEIC");
     expect(imageGroupLabel(g([1, 1], true))).toBe("Look identical");
     expect(imageGroupLabel(g([1, 1], false))).toContain("not exactly the same");
   });
