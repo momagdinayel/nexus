@@ -663,7 +663,7 @@ fn quiet_on_closed_pipe() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let text = info.to_string();
-        if text.contains("Broken pipe") || text.contains("os error 32") || text.contains("os error 232") {
+        if is_closed_pipe_message(&text) {
             std::process::exit(0);
         }
         default(info);

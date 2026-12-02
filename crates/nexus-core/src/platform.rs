@@ -234,3 +234,23 @@ pub fn busy_code(code: Option<i32>, windows: bool) -> bool {
 pub fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     retry_if_busy(6, std::time::Duration::from_millis(25), || std::fs::rename(tmp, dest))
 }
+
+/// True when a panic message only says that the other end of an output pipe went away (for
+/// example `nexus scan | head`). Unix words it "Broken pipe (os error 32)"; Windows uses error
+/// 109 ("The pipe has been ended") and 232 ("The pipe is being closed"), whatever the language of
+/// the message. The error CODE is matched as a whole number, so `os error 1090` is not a match.
+pub fn is_closed_pipe_message(text: &str) -> bool {
+    if text.contains("Broken pipe") {
+        return true;
+    }
+    let mut rest = text;
+    while let Some(i) = rest.find("os error ") {
+        let after = &rest[i + "os error ".len()..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if matches!(digits.as_str(), "32" | "109" | "232") {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}

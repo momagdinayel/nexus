@@ -4750,3 +4750,25 @@ fn unusual_file_system_states_never_panic_or_hang_any_scan_feature() {
     fs::set_permissions(scan.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(scan.join("proj/unreadable.txt"), fs::Permissions::from_mode(0o644)).unwrap();
 }
+
+#[test]
+fn the_closed_pipe_check_recognises_every_wording_every_system_uses() {
+    for text in [
+        "failed printing to stdout: Broken pipe (os error 32)",
+        "failed printing to stdout: The pipe has been ended. (os error 109)",
+        "failed printing to stdout: The pipe is being closed. (os error 232)",
+        "failed printing to stdout: Le canal a \u{e9}t\u{e9} ferm\u{e9}. (os error 109)",
+        "failed printing to stdout: Broken pipe",
+        "first line\nthread 'main' panicked: failed printing to stdout: (os error 109)",
+    ] {
+        assert!(is_closed_pipe_message(text), "{text}");
+    }
+    for text in [
+        "failed printing to stdout: No space left on device (os error 28)",
+        "index out of bounds: the len is 3 but the index is 5",
+        "called `Result::unwrap()` on an `Err` value: PermissionDenied",
+        "os error 1090", "os error 3109", "os error 3232", "(os error ", "os error", "",
+    ] {
+        assert!(!is_closed_pipe_message(text), "{text:?} must still be reported as a real failure");
+    }
+}

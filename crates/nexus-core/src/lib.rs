@@ -47,7 +47,7 @@ pub use noise::is_noise;
 pub use platform::{
     canonical_or_self, canonicalize, data_dir, home_from, default_archive_dir, default_cache_path, home_dir,
     busy_code, is_busy_error, is_cloud_placeholder, is_hidden_or_system, replace_file, retry_if_busy, retry_while, path_starts_with, path_strip_prefix, reveal_in_file_manager,
-    strip_verbatim_str,
+    strip_verbatim_str, is_closed_pipe_message,
 };
 pub use rules::{
     example_rules, execute_rule_plan, expand_home, list_watched_files, load_rules, now_unix, parse_rules, plan_rules,
