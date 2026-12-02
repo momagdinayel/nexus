@@ -2096,12 +2096,19 @@ mod tests {
 
     #[test]
     fn the_file_manager_is_only_given_plain_absolute_paths() {
-        assert!(is_plain_path("/Users/me/Code/app"));
-        assert!(is_plain_path(r"C:\Users\Me\Code") == cfg!(windows), "a drive path is absolute only on Windows");
-        for bad in ["", "relative/path", "./x", "../x", "/a/b\"c", "/a/b\nc", "/a\0b", "/x\" /select,\"/etc/passwd"] {
+        // "absolute" depends on the system: /Users/me/x on Unix, C:\Users\Me\x on Windows
+        let (abs, other_style) = if cfg!(windows) { (r"C:\Users\Me\Code\app", "/Users/me/Code/app") } else { ("/Users/me/Code/app", r"C:\Users\Me\Code") };
+        assert!(is_plain_path(abs), "{abs}");
+        assert!(!is_plain_path(other_style), "a path in the other system's style is not absolute here: {other_style}");
+        let evil = [r#"/a/b"c"#, "/a/b\nc", "/a\0b", r#"/x" /select,"/etc/passwd"#];
+        for bad in ["", "relative/path", "./x", "../x"].iter().chain(evil.iter()) {
             assert!(!is_plain_path(bad), "{bad:?} must be refused");
         }
-        assert!(!is_plain_path(&format!("/{}", "a".repeat(40_000))));
+        // the same hostile text appended to a path that IS absolute here
+        for tail in ["\"", "\n", "\0", "\" /select,\"x"] {
+            assert!(!is_plain_path(&format!("{abs}{tail}")), "{tail:?}");
+        }
+        assert!(!is_plain_path(&format!("{abs}{}", "a".repeat(40_000))));
         let (_g, _d, _r) = data_env();
         let app = app();
         for bad in ["", "relative", "/tmp/x\" /select,\"/etc"] {
