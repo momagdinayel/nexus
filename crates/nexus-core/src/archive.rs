@@ -155,12 +155,26 @@ pub fn plan_archive(
         }
         // Mirror the path RELATIVE to its scan root (prefixed with the root's folder
         // name) under the batch folder, so names never collide and paths stay short.
-        let root = allowed_roots
+        let (root_idx, root) = allowed_roots
             .iter()
-            .filter(|r| crate::platform::path_starts_with(&canon, r))
-            .max_by_key(|r| r.components().count())
+            .enumerate()
+            .filter(|(_, r)| crate::platform::path_starts_with(&canon, r))
+            .max_by_key(|(_, r)| r.components().count())
             .expect("checked above");
-        let mut rel = PathBuf::from(root.file_name().unwrap_or_default());
+        // Two chosen folders can have the same name (`~/Work/Docs` and `~/Old/Docs`), and then
+        // files with the same relative path would land on one destination and the second would
+        // fail ("destination already exists"). The folder's position in the chosen list is added
+        // to the name only when another chosen folder shares it.
+        let name = root.file_name().unwrap_or_default().to_os_string();
+        let shared = allowed_roots
+            .iter()
+            .enumerate()
+            .any(|(i, r)| i != root_idx && r.file_name().unwrap_or_default() == name);
+        let mut label = name;
+        if shared {
+            label.push(format!("-{}", root_idx + 1));
+        }
+        let mut rel = PathBuf::from(label);
         match crate::platform::path_strip_prefix(&canon, root) {
             Some(r) => rel.push(r),
             None => rel.push(&canon),

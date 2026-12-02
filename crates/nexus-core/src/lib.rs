@@ -24,7 +24,7 @@ pub use dupes::{find_duplicates, find_duplicates_with, DupeGroup, DupeReport};
 pub use projects::{find_projects, Project};
 pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
-pub use walk::{unlistable_reason, walk, walk_with, FileEntry, ScanOptions, Skipped, WalkResult};
+pub use walk::{file_identity, unlistable_reason, walk, walk_with, FileEntry, ScanOptions, Skipped, WalkResult};
 pub use archive::{
     execute_archive, execute_archive_labeled, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,

@@ -783,8 +783,8 @@ fn symlinks_are_never_moved_by_rules() {
     let mut r = rule("PDF", &watch, &root.join("X"));
     r.extensions = vec!["pdf".into()];
     let files: Vec<FileEntry> = vec![
-        FileEntry { path: watch.join("link.pdf"), size: 1, mtime: 0 },
-        FileEntry { path: watch.join("real.pdf"), size: 1, mtime: 0 },
+        FileEntry { path: watch.join("link.pdf"), size: 1, mtime: 0, identity: None },
+        FileEntry { path: watch.join("real.pdf"), size: 1, mtime: 0, identity: None },
     ];
     let plan = plan_rules(&RuleSet { rules: vec![r] }, &files, now_unix());
     assert_eq!(plan.moves.len(), 1);
@@ -1687,4 +1687,100 @@ fn the_retry_loop_retries_until_success_gives_up_after_the_limit_and_never_on_ot
     n.set(0);
     let _ = retry_while(0, zero, busy, || { n.set(n.get() + 1); Err::<(), _>(Error::from(ErrorKind::WouldBlock)) });
     assert_eq!(n.get(), 1);
+}
+
+// ---------- round 2 of the audit: written BEFORE the fixes ----------
+
+#[test]
+fn overlapping_scan_folders_do_not_list_a_file_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "a.txt", b"same content here");
+    w(&root, "sub/b.txt", b"same content here");
+    // the user picked a folder AND one of its subfolders
+    let r = walk(&[root.clone(), root.join("sub")], &ScanOptions::default());
+    let mut paths: Vec<_> = r.files.iter().map(|f| f.path.clone()).collect();
+    let before = paths.len();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(before, paths.len(), "each file must be listed once: {paths:?}");
+    let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
+    assert_eq!(rep.groups.len(), 1);
+    assert_eq!(rep.groups[0].paths.len(), 2, "a.txt and b.txt, not b.txt twice: {:?}", rep.groups[0].paths);
+    assert_eq!(rep.groups[0].wasted_bytes, 17, "one extra copy of 17 bytes");
+}
+
+#[test]
+fn the_same_folder_chosen_twice_is_scanned_once() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "a.txt", b"x");
+    let r = walk(&[root.clone(), root.clone()], &ScanOptions::default());
+    assert_eq!(r.files.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_are_one_file_and_free_nothing_when_archived() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "orig.txt", b"twelve bytes");
+    fs::hard_link(root.join("orig.txt"), root.join("link.txt")).unwrap(); // same inode
+    w(&root, "real_copy.txt", b"twelve bytes");                           // a genuine second copy
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
+    assert_eq!(rep.groups.len(), 1);
+    let g = &rep.groups[0];
+    assert_eq!(g.paths.len(), 3, "all three names are shown so the user can see them");
+    // Only TWO distinct copies of the data exist on disk, so only ONE copy can ever be freed.
+    assert_eq!(g.wasted_bytes, 12, "hard-linked names share storage; claimed {}", g.wasted_bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_group_made_only_of_hard_links_reclaims_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "a.txt", b"shared data");
+    fs::hard_link(root.join("a.txt"), root.join("b.txt")).unwrap();
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
+    let freed: u64 = rep.groups.iter().map(|g| g.wasted_bytes).sum();
+    assert_eq!(freed, 0, "archiving one name of a hard link frees no space");
+}
+
+#[test]
+fn two_chosen_folders_with_the_same_name_never_collide_in_the_archive() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    let (j, a) = (root.join("p1/Docs"), root.join("p2/Docs"));
+    w(&j, "same.txt", b"one");
+    w(&a, "same.txt", b"two");
+    let archive = root.join("arch");
+    let plan = plan_archive(&[j.join("same.txt"), a.join("same.txt")], &[j.clone(), a.clone()], &archive);
+    assert_eq!(plan.moves.len(), 2);
+    assert_ne!(plan.moves[0].to, plan.moves[1].to, "two different files must get two different destinations");
+    let res = execute_archive(&plan, &archive).unwrap();
+    assert_eq!(res.moved, 2, "{:?}", res.failed);
+    assert!(!j.join("same.txt").exists() && !a.join("same.txt").exists());
+    let un = undo_batch(&archive, &plan.batch_id).unwrap();
+    assert_eq!(un.restored, 2);
+    assert_eq!(fs::read(j.join("same.txt")).unwrap(), b"one", "each file returns to ITS place with ITS content");
+    assert_eq!(fs::read(a.join("same.txt")).unwrap(), b"two");
+}
+
+#[test]
+fn a_file_that_disappears_between_the_walk_and_the_hash_is_reported_not_fatal() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    for i in 0..4 {
+        w(&root, &format!("f{i}.bin"), &vec![7u8; 100_000]);
+    }
+    let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
+    fs::remove_file(root.join("f2.bin")).unwrap(); // gone after it was listed
+    let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
+    assert_eq!(rep.unreadable.len(), 1, "{:?}", rep.unreadable);
+    assert!(rep.unreadable[0].ends_with("f2.bin"));
+    assert_eq!(rep.groups.len(), 1);
+    assert_eq!(rep.groups[0].paths.len(), 3, "the three files that still exist");
 }

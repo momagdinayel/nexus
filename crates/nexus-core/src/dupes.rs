@@ -10,6 +10,9 @@ use std::path::PathBuf;
 
 const PARTIAL_BYTES: usize = 64 * 1024;
 
+/// A path together with the identity of the file it names (for spotting hard links).
+type NamedFile = (PathBuf, Option<(u64, u64)>);
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DupeGroup {
     pub hash: String,
@@ -184,7 +187,7 @@ pub fn find_duplicates_with(
         return Err(Cancelled);
     }
 
-    let mut by_full: HashMap<(u64, String), Vec<PathBuf>> = HashMap::new();
+    let mut by_full: HashMap<(u64, String), Vec<NamedFile>> = HashMap::new();
     for (e, h, fresh) in full {
         match h {
             Some(h) => {
@@ -192,16 +195,30 @@ pub fn find_duplicates_with(
                     report.full_hashed += 1;
                     cache.record(e, true, h.clone());
                 }
-                by_full.entry((e.size, h)).or_default().push(e.path.clone());
+                by_full.entry((e.size, h)).or_default().push((e.path.clone(), e.identity));
             }
             None => report.unreadable.push(e.path.clone()),
         }
     }
 
-    for ((size, hash), mut paths) in by_full {
-        if paths.len() > 1 {
-            paths.sort();
-            let wasted_bytes = size * (paths.len() as u64 - 1);
+    for ((size, hash), mut entries) in by_full {
+        if entries.len() > 1 {
+            entries.sort();
+            // Names that point at the same file on disk (hard links) share their storage.
+            // Archiving one of them frees nothing, so only DISTINCT files count as extra copies.
+            let mut distinct: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+            let mut unidentified = 0u64;
+            for (_, id) in &entries {
+                match id {
+                    Some(id) => {
+                        distinct.insert(*id);
+                    }
+                    None => unidentified += 1,
+                }
+            }
+            let copies_on_disk = distinct.len() as u64 + unidentified;
+            let wasted_bytes = size * copies_on_disk.saturating_sub(1);
+            let paths: Vec<PathBuf> = entries.into_iter().map(|(p, _)| p).collect();
             let noise = paths.iter().all(|p| crate::noise::is_noise(p));
             report.groups.push(DupeGroup {
                 hash,

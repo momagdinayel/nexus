@@ -11,6 +11,26 @@ pub struct FileEntry {
     pub size: u64,
     /// Modified time, seconds since the Unix epoch.
     pub mtime: i64,
+    /// Which file on disk this name points to, as (device, inode) on Unix. Two names with the
+    /// same identity are HARD LINKS: one file with two names, which share their storage, so
+    /// archiving one of them frees nothing. `None` where the OS does not give a cheap identity
+    /// (Windows file ids need an extra open per file), in which case names are treated as
+    /// separate files, which can only over-state what could be freed, never lose data.
+    #[serde(skip)]
+    pub identity: Option<(u64, u64)>,
+}
+
+/// (device, inode) of a file, where available without opening it.
+#[cfg(unix)]
+pub fn file_identity(md: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    // A file with one link cannot be a hard link of anything; skip the identity work for it.
+    (md.nlink() > 1).then(|| (md.dev(), md.ino()))
+}
+
+#[cfg(not(unix))]
+pub fn file_identity(_md: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +80,7 @@ pub struct Skipped {
     pub reason: String,
 }
 
-type State = ((), Option<(u64, i64)>);
+type State = ((), Option<(u64, i64, Option<(u64, u64)>)>);
 
 /// Why a path cannot be listed, or `None` if it can. Pure and OS-independent so it is tested on
 /// every platform; the Linux-only test builds a genuinely non-UTF-8 name on disk.
@@ -84,6 +104,9 @@ pub fn walk_with(
     let mut out = WalkResult::default();
     let git_roots: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
     let mut pending = 0u64;
+    // The user may choose a folder AND one of its subfolders (or the same folder twice). A file
+    // reached twice must be listed once, or it would be reported as a duplicate of itself.
+    let mut seen_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
     for root in roots {
         let excludes = opts.excludes.clone();
@@ -119,7 +142,7 @@ pub fn walk_with(
                                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                                 .map(|d| d.as_secs() as i64)
                                 .unwrap_or(0);
-                            child.client_state = Some((md.len(), mtime));
+                            child.client_state = Some((md.len(), mtime, file_identity(&md)));
                         }
                     }
                 }
@@ -141,7 +164,7 @@ pub fn walk_with(
             if let Some(err) = &entry.read_children_error {
                 out.skipped.push(Skipped { path: entry.path(), reason: err.to_string() });
             }
-            if let Some((size, mtime)) = entry.client_state {
+            if let Some((size, mtime, identity)) = entry.client_state {
                 // A name that is not valid Unicode (possible on Linux, or an unpaired surrogate on
                 // Windows) cannot be sent to the interface or saved in a journal: serde refuses it,
                 // which used to fail the WHOLE scan. Skip just that file and say so.
@@ -149,10 +172,14 @@ pub fn walk_with(
                     out.skipped.push(Skipped { path: entry.path(), reason: reason.to_string() });
                     continue;
                 }
+                if !seen_paths.insert(entry.path()) {
+                    continue; // already listed through another chosen folder that contains it
+                }
                 out.files.push(FileEntry {
                     path: entry.path(),
                     size,
                     mtime,
+                    identity,
                 });
                 pending += 1;
                 if pending >= 256 {

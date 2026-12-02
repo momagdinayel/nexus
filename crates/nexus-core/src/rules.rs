@@ -246,7 +246,7 @@ pub fn list_watched_files(set: &RuleSet) -> Vec<FileEntry> {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            out.push(FileEntry { path: e.path(), size: md.len(), mtime });
+            out.push(FileEntry { path: e.path(), size: md.len(), mtime, identity: None });
         }
     }
     out
