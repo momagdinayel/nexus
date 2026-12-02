@@ -101,7 +101,7 @@ pub fn find_duplicate_folders(
         }
     }
 
-    let mut out: Vec<FolderPair> = pairs
+    let out: Vec<FolderPair> = pairs
         .into_iter()
         .filter_map(|((a, b), (matched, bytes))| {
             let (fa, fb) = (*count.get(a)?, *count.get(b)?);
@@ -118,15 +118,7 @@ pub fn find_duplicate_folders(
         })
         .collect();
 
-    // Prune pairs covered by a qualifying pair of enclosing folders.
-    let keys: Vec<(PathBuf, PathBuf)> = out.iter().map(|p| (p.a.clone(), p.b.clone())).collect();
-    out.retain(|p| {
-        !keys.iter().any(|(ka, kb)| {
-            (*ka != p.a || *kb != p.b)
-                && ((p.a.starts_with(ka) && p.b.starts_with(kb))
-                    || (p.a.starts_with(kb) && p.b.starts_with(ka)))
-        })
-    });
+    let mut out = prune_covered(out);
 
     out.sort_by(|x, y| {
         y.shared_bytes
@@ -135,4 +127,44 @@ pub fn find_duplicate_folders(
             .then(x.b.cmp(&y.b))
     });
     out
+}
+
+/// Drop every pair that is covered by a qualifying pair of ENCLOSING folders (A/x vs B/x is not
+/// news when A vs B is already reported).
+///
+/// Each pair looks at its own parent folders and asks a hash set "is that pair reported?", about
+/// depth x depth lookups, instead of comparing against every other pair. With hundreds of projects
+/// repeating the same content the all-against-all comparison took seconds; this takes milliseconds.
+fn prune_covered(out: Vec<FolderPair>) -> Vec<FolderPair> {
+    let key = |a: &Path, b: &Path| if a < b { (a.to_path_buf(), b.to_path_buf()) } else { (b.to_path_buf(), a.to_path_buf()) };
+    let have: HashSet<(PathBuf, PathBuf)> = out.iter().map(|p| key(&p.a, &p.b)).collect();
+    out.into_iter()
+        .filter(|p| {
+            !p.a.ancestors().any(|x| {
+                p.b.ancestors().any(|y| {
+                    // the pair itself (a, b) does not cover itself
+                    !(x == p.a.as_path() && y == p.b.as_path()) && have.contains(&key(x, y))
+                })
+            })
+        })
+        .collect()
+}
+
+#[doc(hidden)]
+pub mod __testing {
+    use super::*;
+    pub fn prune_fast(v: Vec<FolderPair>) -> Vec<FolderPair> {
+        prune_covered(v)
+    }
+    /// The simple all-against-all version the fast one replaced; kept to prove they agree.
+    pub fn prune_naive(mut out: Vec<FolderPair>) -> Vec<FolderPair> {
+        let keys: Vec<(PathBuf, PathBuf)> = out.iter().map(|p| (p.a.clone(), p.b.clone())).collect();
+        out.retain(|p| {
+            !keys.iter().any(|(ka, kb)| {
+                (*ka != p.a || *kb != p.b)
+                    && ((p.a.starts_with(ka) && p.b.starts_with(kb)) || (p.a.starts_with(kb) && p.b.starts_with(ka)))
+            })
+        });
+        out
+    }
 }

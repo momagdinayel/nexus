@@ -4374,3 +4374,57 @@ fn fuzz_search_and_compare_with_hostile_names_and_queries_never_panic() {
     let _ = find_secret_names(&files);
     let _ = find_repeated_projects(&find_projects(&files, &[]));
 }
+
+// ---- performance: duplicate folders must not go quadratic
+fn many_projects_with_repeated_content(n: usize, variants: usize) -> (Vec<FileEntry>, Vec<PathBuf>) {
+    let mut files = Vec::new();
+    for i in 0..n {
+        for j in 0..55 {
+            let mut f = fe(&format!("/r/Code/proj{i}/src/m{}/file{j}.txt", j % 9), 100 + (i % variants) as u64 * 1000 + j as u64, 1);
+            f.size += 1;
+            files.push(f);
+        }
+    }
+    (files, vec![PathBuf::from("/r")])
+}
+
+fn dupes_for(files: &[FileEntry]) -> DupeReport {
+    // same size + same "content key" -> one group; built directly so the test needs no disk
+    let mut by: std::collections::BTreeMap<u64, Vec<PathBuf>> = Default::default();
+    for f in files { by.entry(f.size).or_default().push(f.path.clone()); }
+    DupeReport {
+        groups: by.into_iter().filter(|(_, v)| v.len() > 1).map(|(size, paths)| DupeGroup { hash: format!("{size}"), size, wasted_bytes: size * (paths.len() as u64 - 1), paths, noise: false }).collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn duplicate_folders_stay_fast_when_hundreds_of_projects_repeat_the_same_content() {
+    let (files, roots) = many_projects_with_repeated_content(400, 50);
+    let rep = dupes_for(&files);
+    let t = std::time::Instant::now();
+    let pairs = find_duplicate_folders(&files, &rep, &roots, 0.8, 3);
+    let took = t.elapsed();
+    assert!(!pairs.is_empty());
+    assert!(took < std::time::Duration::from_secs(3), "duplicate-folder detection took {took:?} for 22,000 files");
+}
+
+#[test]
+fn the_fast_pruning_gives_exactly_the_same_pairs_as_the_simple_check() {
+    use nexus_core::folders::__testing::{prune_fast, prune_naive};
+    let mut rng = Rng(0xABCDEF);
+    for round in 0..400 {
+        let dirs: Vec<String> = (0..12).map(|i| format!("/r/{}/{}/{}", i % 3, i % 4, i)).chain((0..6).map(|i| format!("/r/{i}"))).chain((0..6).map(|i| format!("/r/{}/{}", i % 3, i % 2))).collect();
+        let mut pairs: Vec<FolderPair> = Vec::new();
+        for _ in 0..(5 + round % 40) {
+            let (a, b) = (dirs[rng.below(dirs.len())].clone(), dirs[rng.below(dirs.len())].clone());
+            if a == b { continue; }
+            // the real code always orders a pair (lo, hi), so the same two folders never appear twice
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+            pairs.push(FolderPair { a: PathBuf::from(lo), b: PathBuf::from(hi), matched_files: 3, files_a: 3, files_b: 3, similarity: 1.0, shared_bytes: rng.below(1000) as u64 });
+        }
+        pairs.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b))); pairs.dedup_by(|x, y| x.a == y.a && x.b == y.b);
+        let key = |v: Vec<FolderPair>| { let mut k: Vec<_> = v.into_iter().map(|p| (p.a, p.b)).collect(); k.sort(); k };
+        assert_eq!(key(prune_fast(pairs.clone())), key(prune_naive(pairs.clone())), "round {round}: {:?}", pairs.iter().map(|p| (&p.a, &p.b)).collect::<Vec<_>>());
+    }
+}
