@@ -7,7 +7,7 @@ import { HomeTab } from "./HomeTab";
 import { QuickSearch } from "./QuickSearch";
 import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
 import { BackupTab, ImagesTab, ProfilesBox, SettingsBox } from "./Tools3";
-import { asList, asStrings, countHidden, sanitizeScan } from "./v3";
+import { asList, asStrings, countHidden, sanitizeScan, undoFailureNote } from "./v3";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
@@ -200,7 +200,7 @@ export function App() {
     setError(null);
     try {
       const r = await invoke<{ restored: number; failed: { path: string; reason: string }[] }>("archive_undo", { batchId: id });
-      setNotice(`Restored ${r.restored} file(s).${r.failed.length ? ` ${r.failed.length} could not be restored (a file already exists there); they remain safe in the archive.` : ""}`);
+      setNotice(`Restored ${r.restored} file(s).${r.failed.length ? ` ${undoFailureNote(asList<{ reason: string }>(r.failed))}` : ""}`);
       await loadHistory();
     } catch (e) {
       setError(explainError(e, "undo"));

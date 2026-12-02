@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  countFrom, asStrings, sanitizeScan, asRulesState, asList, withLists, countHidden, backupHeadline, cleanProfileName, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
+  undoFailureNote, countFrom, asStrings, sanitizeScan, asRulesState, asList, withLists, countHidden, backupHeadline, cleanProfileName, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
   profileLine, profileProblem, riskCounts, type BackupItem, type ImageGroup, type ProfileView,
 } from "./v3";
 
@@ -149,5 +149,26 @@ describe("countFrom", () => {
     expect(countFrom({ changed: 3 }, "changed")).toBe(3);
     expect(countFrom({ changed: 0 }, "changed")).toBe(0);
     for (const bad of [null, undefined, 5, "x", {}, { changed: "3" }, { changed: -1 }, { changed: NaN }, { changed: Infinity }]) expect(countFrom(bad, "changed")).toBeNull();
+  });
+});
+
+describe("undoFailureNote", () => {
+  it("says nothing when everything was restored", () => {
+    expect(undoFailureNote([])).toBe("");
+  });
+  it("names the real cause instead of always blaming an existing file", () => {
+    expect(undoFailureNote([{ reason: "destination already exists" }])).toContain("already in the original place");
+    const gone = undoFailureNote([{ reason: "archived copy is missing" }, { reason: "archived copy is missing" }]);
+    expect(gone).toContain("2 could not be restored");
+    expect(gone).toContain("missing");
+    expect(gone).not.toContain("already");
+    expect(undoFailureNote([{ reason: "the archived file is not the size NEXUS recorded (it was changed), so it was not moved" }])).toContain("changed");
+    expect(undoFailureNote([{ reason: "what is at the archived place is not a plain file, so it was not moved" }])).toContain("changed");
+  });
+  it("lists every cause when they differ, and never crashes on an odd reason", () => {
+    const t = undoFailureNote([{ reason: "destination already exists" }, { reason: "archived copy is missing" }]);
+    expect(t).toContain("already in the original place");
+    expect(t).toContain("missing");
+    expect(undoFailureNote([{ reason: "" }, { reason: "weird" }])).toContain("2 could not be restored");
   });
 });

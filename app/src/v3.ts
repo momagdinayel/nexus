@@ -163,3 +163,22 @@ export function withLists<T extends object>(v: unknown, keys: (keyof T)[], numbe
   for (const k of numbers) if (typeof o[k as string] !== "number" || !Number.isFinite(o[k as string])) o[k as string] = 0;
   return o as T;
 }
+
+/**
+ * What to tell the user after a restore that did not restore everything. The backend gives one
+ * reason per file; saying "a file already exists there" for all of them was wrong when the
+ * archived copy had been removed or changed. Says the real causes, in plain words.
+ */
+export function undoFailureNote(failed: { reason: string }[]): string {
+  if (failed.length === 0) return "";
+  const n = failed.length;
+  const has = (re: RegExp) => failed.some((f) => re.test(f.reason));
+  const causes: string[] = [];
+  if (has(/already exists/i)) causes.push("a file is already in the original place");
+  if (has(/missing/i)) causes.push("the archived copy is missing (removed outside NEXUS)");
+  if (has(/size NEXUS recorded|not a plain file/i)) causes.push("the archived file was changed, so it was left alone");
+  if (causes.length === 0) causes.push("see the reason shown for the file");
+  const first = causes.join("; ").replace(/^./, (c) => c.toUpperCase());
+  const keep = has(/missing/i) && failed.every((f) => /missing/i.test(f.reason)) ? "" : " They stay where they are.";
+  return `${n} could not be restored. ${first}.${keep}`;
+}
