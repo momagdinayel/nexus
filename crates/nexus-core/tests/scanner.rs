@@ -2075,6 +2075,9 @@ fn a_worktrees_real_config_lives_in_the_main_repo_and_is_checked_there() {
     assert!(!repo_config_is_safe(&root.join("wt")));
 }
 
+// Unix only: the planted program is a shell script, and a Windows path written into a git config
+// file needs escaping, so on Windows this test would either fail to set up or prove nothing.
+#[cfg(unix)]
 #[test]
 fn status_is_asked_to_ignore_submodules_whose_own_config_is_not_checked() {
     if !git_ok() { return; }
@@ -2091,7 +2094,7 @@ fn status_is_asked_to_ignore_submodules_whose_own_config_is_not_checked() {
     let marker = root.join("RAN");
     let evil = root.join("evil.sh");
     fs::write(&evil, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap(); }
+    { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap(); }
     fs::create_dir_all(root.join("outer/sub")).unwrap();
     run(&root.join("outer"), &["init", "-q"]);
     run(&root.join("outer/sub"), &["init", "-q"]);
