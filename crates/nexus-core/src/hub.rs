@@ -235,7 +235,10 @@ pub fn plan_open(opener: Opener, path: &Path, os: &str) -> OpenCommand {
         (Opener::FileManager, "macos") => cmd("open", &[], p),
         // Windows: `code` / `idea` are on PATH when installed with "add to PATH"; Explorer opens
         // a folder given one argument. `wt -d` opens Windows Terminal in a folder.
-        (Opener::VsCode, "windows") => cmd("code", &["--"], p),
+        // `code` is a .cmd batch file on Windows, and a bare name is only searched for as .exe,
+        // so the extension must be explicit. Rust starts a .cmd safely (it refuses an argument it
+        // cannot quote), and the failure is shown to the user instead of being ignored.
+        (Opener::VsCode, "windows") => cmd("code.cmd", &["--"], p),
         (Opener::IntelliJ, "windows") => cmd("idea64.exe", &[], p),
         (Opener::Terminal, "windows") => cmd("wt.exe", &["-d"], p),
         (Opener::FileManager, "windows") => cmd("explorer.exe", &[], p),

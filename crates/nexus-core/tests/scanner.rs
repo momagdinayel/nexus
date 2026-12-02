@@ -2127,3 +2127,10 @@ fn a_launcher_that_fails_is_reported_and_one_that_works_is_not() {
     assert!(run_open_checked(&missing, true).unwrap_err().contains("was not found"));
     assert!(run_open_checked(&missing, false).unwrap_err().contains("was not found"));
 }
+
+#[test]
+fn on_windows_vs_code_is_started_by_its_real_file_name() {
+    // A bare `code` is never found on Windows: the launcher is code.cmd.
+    assert_eq!(plan_open(Opener::VsCode, Path::new(r"C:\Users\Me\p"), "windows").program, "code.cmd");
+    assert_eq!(plan_open(Opener::VsCode, Path::new("/home/me/p"), "linux").program, "code");
+}
