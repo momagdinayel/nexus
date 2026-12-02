@@ -33,11 +33,14 @@ You pick folders. NEXUS scans only those, and opens on a **Home** screen and sho
 | View | What it shows |
 |---|---|
 | **Home** | What needs attention at a glance: rules with files waiting, duplicates from the last scan, your most recently changed projects, and what the archive holds. Needs no scan to show the archive and rules. |
+| **Quick search** | `⌘K` / `Ctrl+K` from anywhere: type part of a file or project name from your last scan and jump to it. Searches names and folders only; never file contents. |
 | **True duplicates** | Files with identical content, whatever they are named. Confirmed by a full-content hash, never by name or size alone. |
 | **Duplicate folders** | Folders whose files are mostly byte-for-byte copies of another folder (for example a project and its backup). |
 | **Similar names** | *Candidates only*: `report_v2.docx` next to `report.docx`, `(1)` and `copy` suffixes, a `.zip` beside its extracted folder. NEXUS does not claim which one is newer or correct. |
 | **Projects** | A project hub. Folders recognised as software projects (`package.json`, `pom.xml`, `Cargo.toml`, `.git`, ...), newest first, each with its branch, remote, and when it last changed (build output and dependency folders ignored). One click opens it in VS Code, IntelliJ, Terminal or your file manager; **Check changes** counts uncommitted files. Flags the same project name in several places. |
 | **Sensitive names** | Files whose *names* suggest secrets (`credentials`, `.env`, `*.pem`, ...). Contents are never opened. This is a hint, not a security scan. |
+| **Git check** | Every Git project at once: files not committed, commits not pushed, and repositories in odd places (for example one in your home folder). Read-only. |
+| **Archive** | What the archive holds batch by batch, biggest first, with undo. Emptying it stays your job. |
 | **Rules** | Your own "files like this in that folder go there" rules, with a live count of what is waiting. |
 | **History** | Everything NEXUS has moved, with one-click undo. |
 
@@ -58,7 +61,7 @@ This is the part to read if you are deciding whether to trust it with your files
 - **Overlapping folders and hard links are handled.** Choosing a folder and one of its subfolders lists each file once. Names that are hard links to the same file (macOS and Linux) are shown together but counted as one file, so the "can be freed" figure is never inflated by space that archiving would not actually free.
 - **An incomplete scan says so.** If a folder cannot be read (permissions, a drive that went away), the app and the CLI show a warning listing it. Nothing is silently left out.
 - **No overwrite, no rename.** If a destination file with the same name exists, that file is skipped and reported.
-- **Local only.** There is no account, no telemetry and no network access in the app. No AI is used, and file contents are never sent anywhere. File *names* flagged as sensitive are shown only to you.
+- **Local only.** There is no account and no telemetry. No AI is used, and file contents and file names are never sent anywhere. The one thing that touches the network is the **Check for updates** button in the footer: it makes a single request to this repository's public releases page, sends nothing about you or your files, only when you press it, and never downloads or installs anything. File *names* flagged as sensitive are shown only to you.
 - **The watcher never moves files.** The menu-bar monitor only counts what is waiting. Moving always needs your preview and confirmation.
 
 ## Screens
@@ -113,6 +116,15 @@ The footer of the app shows the version and the exact commit it was built from, 
 - **Check changes** runs `git status` only when you click. It is read-only, ignores your global git settings, never asks for a password, does not look inside submodules or nested repositories, and is refused for a repository whose own settings could make git start other programs (hooks, file-system monitors, filters, `include` files). You are told why.
 - Needs VS Code's `code` command, IntelliJ and Windows Terminal installed; if one is missing the app says so instead of doing nothing. On Windows, VS Code and IntelliJ must have been installed with "add to PATH".
 - NEXUS never modifies a project.
+
+### Home, search and the rest of the day-to-day tools
+
+- **Home** shows, at a glance: free disk space (and the biggest folders when it is getting full), rules with files waiting, what changed since the last scan of the same folders (new large files, folders that grew, duplicate copies gained or lost), your **pinned** folders, files changed in the last 7 days, your most recently changed projects and the archive.
+- **Pinned folders.** Pin the places you open every day (from Home, or **Pin** on a project card). A pin only ever opens a folder in your file manager. A pinned folder that was moved or unplugged shows as "missing".
+- **Disk space.** The menu-bar / tray menu adds a line only when the disk is low (under 10% or 10 GB free) or almost full (under 5% or 2 GB). Nothing is shown while the disk is fine, and an unreadable disk is never reported as fine.
+- **Ready-made rule packs.** In **Rules**: old installers, old screenshots, API collections, documents in Downloads, big old files, and a one-click **Downloads tidy-up**. Every pack is added **switched off**; you review the preview before anything can move, and adding a pack twice never overwrites your edits.
+- **Compare versions.** In **Similar names**, *Compare the first two* shows size, dates and, for text files, a line-by-line difference. It never says which file is newer or correct. Files whose names look sensitive (`.env`, keys, passwords) are refused, so their lines are never put on screen.
+- **Check for updates** (footer) compares your version with the newest release and opens the download page. That is all it does.
 
 ### Menu bar / system tray
 
@@ -169,6 +181,8 @@ Every command that could move files refuses to run without an explicit `--yes`, 
 |---|---|---|
 | Archive (moved files + undo journals) | `~/NEXUS_Archive` | `%USERPROFILE%\NEXUS_Archive` |
 | Hash cache (speeds up re-scans) | `~/Library/Application Support/nexus/cache.db` | `%LOCALAPPDATA%\nexus\cache.db` |
+| Pins | `~/Library/Application Support/nexus/pins.json` | `%LOCALAPPDATA%\nexus\pins.json` |
+| Last-scan records (for "what changed") | `~/Library/Application Support/nexus/snapshots/` | `%LOCALAPPDATA%\nexus\snapshots\` |
 | Your rules | `~/Library/Application Support/nexus/rules.json` | `%LOCALAPPDATA%\nexus\rules.json` |
 | Theme choice | stored in the app window's local storage | same |
 
@@ -232,17 +246,12 @@ None of the following is built or promised. They are directions being considered
 - A real **Windows pass**: run the installer on a physical PC and fix whatever differs from the CI machine.
 - **Intel Mac** installer and a universal `.dmg`.
 - **Code signing and notarization**, so installs stop showing warnings.
-- **Archive overview**: show how large the archive has grown and let you review old batches (emptying it stays a manual step).
-- **Version compare** for similar-name candidates: size, dates and a text diff, still without ever declaring one file "newer".
-- **"What changed since last scan"** using the data the cache already holds.
-- **Git hygiene view**: uncommitted work across all projects at once, and unusual repositories (for example one accidentally created in a home folder).
 
 **Further out**
 - Optional rules that run on their own for a *specific* rule you trust (today everything needs your confirmation).
-- A command-palette style quick launcher.
-- Search across scanned files (file names first).
+- Searching *inside* files (today search is by name only).
 - Translations, starting with Arabic and right-to-left layout.
-- Auto-update.
+- Installing updates automatically (today the app only tells you a new version exists).
 
 **Deliberately not planned for now**
 - Deleting files. NEXUS moves; you decide what to empty.
@@ -260,6 +269,10 @@ Ideas and bug reports are welcome as GitHub issues.
 - The "keep the oldest copy" rule trusts file modified times, which copying can reset. When dates tie or are unknown, NEXUS leaves the choice to you.
 - File dates and the menu-bar count rely on operating-system file events, which can be delayed on network drives.
 - The app has no accessibility audit beyond contrast checks and keyboard focus styling; screen-reader support is untested.
+- **Check for updates** cannot see releases while this repository is private (it says so). It works once the repository is public.
+- Quick search, recent files and compare answer from your **last scan**; a file created or moved afterwards appears after the next scan.
+- "Unpushed commits" compares with the branch's configured upstream as last fetched; it does not contact the remote, so it can be out of date until you fetch.
+- The Git check refuses a repository whose own settings could make git run other programs (hooks, file-system monitors, filters, `include` files) and tells you so; check those in a terminal.
 
 ## What was checked, and what was not
 
