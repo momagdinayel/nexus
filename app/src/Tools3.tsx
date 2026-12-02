@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MoreBar, useShown } from "./Paged";
+import { visibleSlice } from "./paging";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { humanBytes, plural } from "./home";
@@ -15,6 +17,7 @@ const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/
 export function BackupTab() {
   const short = useShort();
   const [items, setItems] = useState<BackupItem[] | null>(null);
+  const [shownItems, setShownItems] = useShown(String(items?.length ?? 0) + "|" + String(items?.[0]?.path));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   async function run() {
@@ -29,13 +32,14 @@ export function BackupTab() {
       {items && (
         <>
           <p role="status">{backupHeadline(items)}</p>
-          {items.map((i) => (
+          {visibleSlice(items, shownItems).map((i) => (
             <div className="project" key={i.path}>
               <div className="project-h"><strong>{i.name}</strong><span className={`tag risk-${i.risk}`}>{RISK_LABEL[i.risk]}</span></div>
               <div className="mono project-path">{short(i.path)}</div>
               {i.reasons.map((r) => <div key={r} className={i.risk === "at_risk" ? "warn" : "muted"}>{r}</div>)}
             </div>
           ))}
+          <MoreBar shown={shownItems} total={items.length} setShown={setShownItems} />
         </>
       )}
     </>
@@ -46,6 +50,7 @@ export function BackupTab() {
 export function ImagesTab({ onArchive, selected, toggle, onShown }: { onArchive: () => void; selected: Set<string>; toggle: (p: string) => void; onShown: (paths: string[]) => void }) {
   const short = useShort();
   const [rep, setRep] = useState<ImageReport | null>(null);
+  const [shownGroups, setShownGroups] = useShown(String(rep?.groups.length ?? 0) + "|" + String(rep?.groups[0]?.members[0]?.path));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [strict, setStrict] = useState(false);
@@ -74,7 +79,7 @@ export function ImagesTab({ onArchive, selected, toggle, onShown }: { onArchive:
             <p className="muted">{rep.images_unreadable > 0 && `${plural(rep.images_unreadable, "picture")} could not be read (damaged or too large). `}{rep.images_unsupported > 0 && `${plural(rep.images_unsupported, "photo")} in HEIC or camera RAW formats were not checked (not supported yet). `}{rep.images_flat > 0 && `${plural(rep.images_flat, "blank picture")} skipped.`}</p>
           )}
           {rep.truncated && <p className="muted">More groups exist than are shown.</p>}
-          {rep.groups.map((g, gi) => (
+          {visibleSlice(rep.groups, shownGroups).map((g, gi) => (
             <div className="card" key={gi}>
               <div className="card-h">{imageGroupLabel(g)} <span className="muted">· {plural(g.members.length, "picture")} · extra copies {humanBytes(imageGroupSavings(g))}</span></div>
               {g.members.map((m, mi) => (
@@ -88,6 +93,7 @@ export function ImagesTab({ onArchive, selected, toggle, onShown }: { onArchive:
               ))}
             </div>
           ))}
+          <MoreBar shown={shownGroups} total={rep.groups.length} setShown={setShownGroups} />
           {selected.size > 0 && <p><button className="linklike" onClick={onArchive}>Preview archiving the {selected.size} selected</button></p>}
         </>
       )}

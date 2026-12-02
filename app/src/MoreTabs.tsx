@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { MoreBar, useShown } from "./Paged";
+import { visibleSlice } from "./paging";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
@@ -16,6 +18,7 @@ const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/
 export function HygieneTab() {
   const short = useShort();
   const [rep, setRep] = useState<HygieneReport | null>(null);
+  const [shownRepos, setShownRepos] = useShown(String(rep?.items.length ?? 0) + "|" + String(rep?.items[0]?.path));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   async function run() {
@@ -35,12 +38,13 @@ export function HygieneTab() {
           {rep.unusual.map((u) => (
             <div className="skipped" key={u.path}><strong>Unusual repository.</strong> {u.why}<div className="mono path">{short(u.path)}</div></div>
           ))}
-          {items.map((h) => (
+          {visibleSlice(items, shownRepos).map((h) => (
             <div className="project" key={h.path}>
               <div className="mono">{short(h.path)}</div>
               <div className={h.problem ? "muted" : needsAttention(h) ? "warn" : "muted"}>{hygieneText(h)}</div>
             </div>
           ))}
+          <MoreBar shown={shownRepos} total={items.length} setShown={setShownRepos} />
         </>
       )}
     </>

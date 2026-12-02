@@ -25,6 +25,9 @@ const report = {
 };
 const answers = {
   app_info: { version: "0.3.2", commit: "abc1234", os: "macos", home: "/Users/me", archive_dir: "~/NEXUS_Archive" }, pick_folders: ["/Users/me"],
+  hygiene: { items: Array.from({ length: 20000 }, (_, i) => ({ path: dir(i) + "repo" + i, changed: i % 3, unpushed: i % 2, problem: null })), unusual: [] },
+  backup_check_run: Array.from({ length: 20000 }, (_, i) => ({ path: dir(i) + "proj" + i, name: "proj" + i, risk: "watch", reasons: ["Only one copy found."] })),
+  images_find: { groups: Array.from({ length: 10000 }, (_, i) => ({ looks_identical: false, max_distance: 3, members: [0, 1].map((k) => ({ path: dir(i) + "IMG_" + i + "_" + k + ".png", size: 4e6 - k, width: 800, height: 600, mtime: 1 })) })), images_checked: 20000, images_unreadable: 0, images_unsupported: 0, images_flat: 0, truncated: false },
   archive_batches: [], archive_overview_get: [], home_summary: { archive: { batches: 0, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: null, last_label: null }, archive_dir: "/a", pending_files: 0, pending_bytes: 0, watching: 0, problems: [] },
   monitor_status: { pending: 0, pending_bytes: 0, watching: [], problems: [] }, pins_get: [], recent: [], scheduled_result_take: null, profiles_get: [], packs_list: [],
   rules_get: { rules: [], error: null }, settings_get: { secret_scan_enabled: false, weekly_summary_enabled: false, last_summary_week: 0 },
@@ -54,10 +57,11 @@ const measure = async (label) => {
   rows.push({ label, ms: Date.now() - t0, ...m });
 };
 await measure("scan shown");
-const tabs = ["True duplicates", "Duplicate folders", "Similar names", "Projects", "Sensitive names", "History", "Home"];
-for (const tab of tabs) {
+const tabs = [["True duplicates"], ["Duplicate folders"], ["Similar names"], ["Projects"], ["Sensitive names"], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["History"], ["Home"]];
+for (const [tab, button] of tabs) {
   t0 = Date.now();
   await page.click(`.tabs .tab:has-text("${tab}")`).catch(() => {});
+  if (button) await page.click(`button:has-text("${button}")`).catch(() => {});
   await page.waitForTimeout(50);
   await measure(tab);
 }
