@@ -135,6 +135,30 @@ fn similar_names_are_candidates_and_never_cross_folders() {
 }
 
 #[test]
+fn a_huge_min_size_never_wraps_around_into_matching_everything() {
+    // min_size_mb * 1024 * 1024 overflows u64 for 2^44 and up. In a release build that silently
+    // wraps (2^44 MB becomes 0 bytes), and a rule meaning "only enormous files" would move a
+    // 5-byte file. A size nobody can have must match nothing.
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    let (watch, dest) = (root.join("W"), root.join("Out"));
+    w(&watch, "tiny.txt", b"hello");
+    for mb in [1u64 << 44, (1u64 << 44) + 1, 1u64 << 50, u64::MAX / 2, u64::MAX] {
+        let mut r = rule("huge", &watch, &dest);
+        r.min_size_mb = Some(mb);
+        let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+        assert!(plan.moves.is_empty(), "min_size_mb={mb} matched a 5-byte file: {plan:?}");
+    }
+    // a normal threshold still works on both sides of the line
+    let mut r = rule("ok", &watch, &dest);
+    r.min_size_mb = Some(1);
+    assert!(plan_rules(&RuleSet { rules: vec![r.clone()] }, &scan_files(&watch), now_unix()).moves.is_empty());
+    w(&watch, "big.bin", &vec![0u8; 1024 * 1024]);
+    let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
+    assert_eq!(plan.moves.len(), 1, "{plan:?}");
+}
+
+#[test]
 fn an_installed_build_is_never_told_to_update_to_its_own_release() {
     // Releases are tagged vX.Y.Z-beta.N and the app reports X.Y.Z, so the same build must not look old.
     for v in ["0.3.4", "1.0.0", "0.10.2"] {

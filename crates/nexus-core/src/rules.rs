@@ -210,8 +210,12 @@ fn matches(rule: &Rule, f: &FileEntry, now: i64) -> bool {
         }
     }
     if let Some(mb) = rule.min_size_mb {
-        if f.size < mb * 1024 * 1024 {
-            return false;
+        // A threshold too big to count in bytes is bigger than any file: nothing matches. (A plain
+        // `mb * 1024 * 1024` wraps around in a release build, so 2^44 MB would become 0 bytes and
+        // match every file, and it panics in a debug build.)
+        match mb.checked_mul(1024 * 1024) {
+            Some(bytes) if f.size >= bytes => {}
+            _ => return false,
         }
     }
     true
