@@ -29,6 +29,11 @@ struct ScanReport {
     /// Same project folder name in more than one place (a hint to look, not a claim).
     repeated_projects: Vec<RepeatedProject>,
     secret_name_warnings: Vec<SecretWarning>,
+    /// What changed since the last scan of the same folders (empty the first time).
+    changes: ChangeReport,
+    /// Where the space is, biggest first.
+    biggest_folders: Vec<FolderSize>,
+    disk: DiskStatus,
 }
 
 /// A project plus what the Project Hub shows about it. Branch and remote are read from `.git`
@@ -60,6 +65,34 @@ fn known_project(state: &KnownProjects, path: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "That folder is not a project from the last scan. Scan again, then retry.".to_string())
 }
 
+/// What the last scan saw. Search, recent files, compare and "show in folder" answer only from
+/// this, so the interface can never name a file the scan did not find.
+#[derive(Default)]
+struct LastScan(Mutex<Option<Arc<ScanData>>>);
+
+struct ScanData {
+    files: Vec<FileEntry>,
+    projects: Vec<Project>,
+}
+
+fn last_scan(state: &LastScan) -> Result<Arc<ScanData>, String> {
+    state.0.lock().unwrap().clone().ok_or_else(|| "Scan some folders first.".to_string())
+}
+
+/// A file that the last scan found, matched by path (either spelling on Windows).
+fn known_file<'a>(d: &'a ScanData, path: &str) -> Option<&'a FileEntry> {
+    let want = nexus_core::platform::comparable(&PathBuf::from(path));
+    d.files.iter().find(|f| nexus_core::platform::comparable(&f.path) == want)
+}
+
+/// NEXUS's own data folder (pins, scan records). Tests point this at a temp folder.
+fn data_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("NEXUS_DATA_DIR_FOR_TESTS").filter(|_| cfg!(test)) {
+        return PathBuf::from(p);
+    }
+    data_dir()
+}
+
 fn cache_path() -> PathBuf {
     default_cache_path()
 }
@@ -71,6 +104,7 @@ async fn scan(
     paths: Vec<String>,
     state: tauri::State<'_, ScanState>,
     known: tauri::State<'_, KnownProjects>,
+    last: tauri::State<'_, LastScan>,
 ) -> Result<ScanReport, String> {
     if paths.is_empty() {
         return Err("Choose at least one folder to scan.".into());
@@ -96,7 +130,7 @@ async fn scan(
     }
 
     let ctl2 = Arc::clone(&ctl);
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<ScanReport, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(ScanReport, ScanData), String> {
         let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
 
         let t = Instant::now();
@@ -131,8 +165,20 @@ async fn scan(
             })
             .collect();
         let _ = cache.flush();
+
+        // What changed since the last scan of these same folders, then remember this scan.
+        // A scan that cannot read or write the record still works; it just has nothing to compare.
+        let wasted: u64 = duplicates.groups.iter().filter(|g| !g.noise).fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
+        let now = now_unix();
+        let snap = take_snapshot(&w.files, &roots, wasted, now);
+        let snap_file = snapshot_file(&data_root(), &roots);
+        let changes = diff_snapshots(load_snapshot(&snap_file).as_ref(), &snap);
+        let _ = save_snapshot(&snap_file, &snap);
+        let disk = disk_status(&roots[0]);
+        let biggest = biggest_folders(&w.files, &roots, 10);
+
         ctl2.set_phase(Phase::Done);
-        Ok(ScanReport {
+        let report = ScanReport {
             files_scanned: w.files.len(),
             skipped: w.skipped.clone(),
             walk_ms,
@@ -144,14 +190,23 @@ async fn scan(
             projects,
             repeated_projects,
             secret_name_warnings: find_secret_names(&w.files),
-        })
+            changes,
+            biggest_folders: biggest,
+            disk,
+        };
+        let data = ScanData {
+            projects: report.projects.iter().map(|p| p.project.clone()).collect(),
+            files: w.files,
+        };
+        Ok((report, data))
     })
     .await;
 
     // Always free the slot, even if the worker panicked.
     *state.0.lock().unwrap() = None;
-    let report = result.map_err(|e| e.to_string())??;
+    let (report, data) = result.map_err(|e| e.to_string())??;
     *known.0.lock().unwrap() = report.projects.iter().map(|p| p.project.path.clone()).collect();
+    *last.0.lock().unwrap() = Some(Arc::new(data));
     Ok(report)
 }
 
@@ -392,6 +447,211 @@ async fn rules_apply() -> Result<ExecResult, String> {
     .map_err(|e| e.to_string())?
 }
 
+
+// ---------- v0.2: search, recent, pins, hygiene, compare, packs, updates ----------
+
+#[derive(Serialize)]
+struct SearchResult {
+    files: Vec<Hit>,
+    projects: Vec<Project>,
+}
+
+/// Quick search over the LAST scan's list. Answers from memory; reads nothing from disk.
+#[tauri::command]
+fn search(query: String, last: tauri::State<'_, LastScan>) -> Result<SearchResult, String> {
+    let d = last_scan(&last)?;
+    Ok(SearchResult {
+        files: search_files(&d.files, &query, 30),
+        projects: search_projects(&d.projects, &query, 8).into_iter().cloned().collect(),
+    })
+}
+
+#[tauri::command]
+fn recent(days: u32, last: tauri::State<'_, LastScan>) -> Result<Vec<Hit>, String> {
+    let d = last_scan(&last)?;
+    Ok(recent_files(&d.files, now_unix(), days.clamp(1, 365), 30))
+}
+
+/// Show a file the last scan found in the file manager (reveal; never opens or runs it).
+#[tauri::command]
+fn reveal_known(path: String, last: tauri::State<'_, LastScan>) -> Result<(), String> {
+    let d = last_scan(&last)?;
+    let f = known_file(&d, &path).ok_or_else(|| "That file is not from the last scan.".to_string())?;
+    if !f.path.exists() {
+        return Err("That file no longer exists. It may have been moved or deleted.".into());
+    }
+    reveal_in_file_manager(&f.path).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct PinView {
+    path: PathBuf,
+    exists: bool,
+}
+
+fn pins_path() -> PathBuf {
+    pins_file(&data_root())
+}
+
+fn pin_views(p: &Pins) -> Vec<PinView> {
+    p.paths.iter().map(|x| PinView { path: x.clone(), exists: x.is_dir() }).collect()
+}
+
+#[tauri::command]
+fn pins_get() -> Vec<PinView> {
+    pin_views(&load_pins(&pins_path()))
+}
+
+/// Pin a folder the USER chose in the folder picker (the UI cannot pass an arbitrary path here:
+/// the picker is opened by this command itself).
+#[tauri::command]
+async fn pins_add_pick() -> Result<Vec<PinView>, String> {
+    let picked = rfd::AsyncFileDialog::new().set_title("Pin a folder").pick_folder().await;
+    let mut p = load_pins(&pins_path());
+    if let Some(h) = picked {
+        add_pin(&mut p, h.path())?;
+        save_pins(&pins_path(), &p).map_err(|e| format!("Could not save your pins: {e}"))?;
+    }
+    Ok(pin_views(&p))
+}
+
+/// Pin a project folder the last scan found (one click from the project card).
+#[tauri::command]
+fn pins_add_project(path: String, known: tauri::State<'_, KnownProjects>) -> Result<Vec<PinView>, String> {
+    let project = known_project(&known, &path)?;
+    let mut p = load_pins(&pins_path());
+    add_pin(&mut p, &project)?;
+    save_pins(&pins_path(), &p).map_err(|e| format!("Could not save your pins: {e}"))?;
+    Ok(pin_views(&p))
+}
+
+/// Remove a pin. Only paths that are currently pinned can be named; it removes nothing else.
+#[tauri::command]
+fn pins_remove(path: String) -> Result<Vec<PinView>, String> {
+    let mut p = load_pins(&pins_path());
+    let want = nexus_core::platform::comparable(&PathBuf::from(&path));
+    if let Some(found) = p.paths.iter().find(|x| nexus_core::platform::comparable(x) == want).cloned() {
+        remove_pin(&mut p, &found);
+        save_pins(&pins_path(), &p).map_err(|e| format!("Could not save your pins: {e}"))?;
+    }
+    Ok(pin_views(&p))
+}
+
+/// Open a pinned folder in the file manager. Only a path that IS pinned is accepted.
+#[tauri::command]
+fn pins_open(path: String) -> Result<(), String> {
+    let p = load_pins(&pins_path());
+    let want = nexus_core::platform::comparable(&PathBuf::from(&path));
+    let found = p
+        .paths
+        .iter()
+        .find(|x| nexus_core::platform::comparable(x) == want)
+        .ok_or_else(|| "That folder is not pinned.".to_string())?;
+    if !found.is_dir() {
+        return Err("That folder no longer exists. It may have been moved, renamed or unplugged.".into());
+    }
+    run_open(&plan_open(Opener::FileManager, found, std::env::consts::OS))
+}
+
+#[derive(Serialize)]
+struct HygieneReport {
+    items: Vec<Hygiene>,
+    unusual: Vec<UnusualRepo>,
+}
+
+#[derive(Serialize)]
+struct UnusualRepo {
+    path: PathBuf,
+    why: &'static str,
+}
+
+/// Uncommitted and unpushed work across every git project of the last scan. Runs git (guarded),
+/// and only when asked.
+#[tauri::command]
+async fn hygiene(last: tauri::State<'_, LastScan>) -> Result<HygieneReport, String> {
+    let d = last_scan(&last)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let git: Vec<&std::path::Path> = d.projects.iter().filter(|p| p.has_git).map(|p| p.path.as_path()).collect();
+        HygieneReport {
+            items: hygiene_all(&git),
+            unusual: unusual_repos(&d.projects, &home_dir())
+                .into_iter()
+                .map(|(path, why)| UnusualRepo { path, why })
+                .collect(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Compare two files the last scan found. A file whose NAME looks sensitive is refused, so a
+/// key or a password file's lines are never put on screen.
+#[tauri::command]
+async fn compare(a: String, b: String, last: tauri::State<'_, LastScan>) -> Result<Comparison, String> {
+    let d = last_scan(&last)?;
+    let (fa, fb) = (
+        known_file(&d, &a).ok_or_else(|| "The first file is not from the last scan.".to_string())?.path.clone(),
+        known_file(&d, &b).ok_or_else(|| "The second file is not from the last scan.".to_string())?.path.clone(),
+    );
+    for f in [&fa, &fb] {
+        if let Some(why) = secret_reason(f) {
+            return Err(format!("Not shown: this file's name looks sensitive ({why}). Open it yourself if you need to compare it."));
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || compare_files(&fa, &fb)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn packs_list() -> Vec<PackInfo> {
+    list_packs()
+}
+
+/// Add a pack's rules, switched OFF. Nothing moves until the user reviews the preview and
+/// switches a rule on.
+#[tauri::command]
+fn packs_add(id: String) -> Result<RulesState, String> {
+    let mut set = load_rules(&rules_path())?;
+    add_pack(&mut set, &id).ok_or_else(|| "Unknown rule pack.".to_string())?;
+    save_rules(&rules_path(), &set)?;
+    Ok(RulesState { rules: set.rules, error: None })
+}
+
+/// The Downloads tidy-up: the installers, documents and big-files packs together (all off).
+#[tauri::command]
+fn downloads_tidyup_add() -> Result<RulesState, String> {
+    let mut set = load_rules(&rules_path())?;
+    for id in downloads_pack_ids() {
+        add_pack(&mut set, id);
+    }
+    save_rules(&rules_path(), &set)?;
+    Ok(RulesState { rules: set.rules, error: None })
+}
+
+#[tauri::command]
+async fn archive_overview_get() -> Result<Vec<BatchInfo>, String> {
+    let dir = archive_root();
+    tauri::async_runtime::spawn_blocking(move || archive_overview(&dir)).await.map_err(|e| e.to_string())
+}
+
+/// The only network request the app can make, and only when the user presses "Check for updates".
+#[tauri::command]
+async fn update_check() -> Result<UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    tauri::async_runtime::spawn_blocking(move || check_for_update(&current)).await.map_err(|e| e.to_string())
+}
+
+/// Open the fixed releases page in the browser.
+#[tauri::command]
+fn update_open_page() -> Result<(), String> {
+    run_open(&open_releases_command(std::env::consts::OS))
+}
+
+/// The disk's free space right now (cheap; Home refreshes it).
+#[tauri::command]
+fn disk_now() -> DiskStatus {
+    disk_status(&home_dir())
+}
+
 /// Native folder picker. Returns the folders the user selected (possibly none).
 #[tauri::command]
 async fn pick_folders() -> Vec<String> {
@@ -573,6 +833,17 @@ fn tray_text(st: &MonitorStatus) -> (String, String) {
     }
 }
 
+/// The menu line for disk space, or None when there is nothing to say (all fine, or unreadable:
+/// the menu never claims anything it does not know).
+fn disk_tray_text(d: &DiskStatus) -> Option<(String, String)> {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / (1024.0 * 1024.0 * 1024.0));
+    match d.level {
+        DiskLevel::Critical => Some((format!("Disk almost full: {} free", gb(d.free)), format!("NEXUS: disk almost full ({} free)", gb(d.free)))),
+        DiskLevel::Low => Some((format!("Disk getting full: {} free", gb(d.free)), format!("NEXUS: disk getting full ({} free)", gb(d.free)))),
+        DiskLevel::Ok | DiskLevel::Unknown => None,
+    }
+}
+
 fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tab: Option<&str>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -616,12 +887,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
 
     let status_item = MenuItem::with_id(app, "status", "Checking…", false, None::<&str>)?;
+    let disk_item = MenuItem::with_id(app, "disk", "", false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open NEXUS", true, None::<&str>)?;
     let review = MenuItem::with_id(app, "review", "Review and organize…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit NEXUS", true, Some("CmdOrCtrl+Q"))?;
     let menu = Menu::with_items(
         app,
-        &[&status_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit],
+        &[&status_item, &disk_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
 
     let builder = TrayIconBuilder::with_id("nexus");
@@ -661,6 +933,24 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         },
     );
     *handle.state::<MonitorState>().monitor.lock().unwrap() = Some(monitor);
+
+    // Disk space: checked now and then every 10 minutes. The menu line is empty (and the item
+    // hidden) while the disk is fine, so the menu shows a disk line only when it matters.
+    let (disk_item2, tray3) = (disk_item.clone(), tray.clone());
+    let _ = disk_item.set_enabled(false);
+    std::thread::spawn(move || loop {
+        let d = disk_status(&home_dir());
+        match disk_tray_text(&d) {
+            Some((line, _tip)) => {
+                let _ = disk_item2.set_text(line);
+            }
+            None => {
+                let _ = disk_item2.set_text("");
+            }
+        }
+        let _ = &tray3;
+        std::thread::sleep(Duration::from_secs(10 * 60));
+    });
     Ok(())
 }
 
@@ -670,12 +960,13 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
     tauri::Builder::<R>::new()
         .manage(ScanState::default())
         .manage(KnownProjects::default())
+        .manage(LastScan::default())
         .manage(MonitorState::default())
         .manage(ThemeState::default())
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
@@ -738,11 +1029,12 @@ mod tests {
         let b = mock_builder()
             .manage(ScanState::default())
             .manage(KnownProjects::default())
+            .manage(LastScan::default())
             .manage(MonitorState::default())
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
-                project_open, project_changes, home_summary, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
@@ -860,6 +1152,167 @@ mod tests {
         assert_eq!(r["archive"]["batches"], 1);
         assert_eq!(r["archive"]["files_in_archive"], 1);
         assert_eq!(r["archive"]["bytes_in_archive"], 5);
+    }
+
+    fn data_env() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir, PathBuf) {
+        let (g, d, root) = rules_env();
+        std::env::set_var("NEXUS_DATA_DIR_FOR_TESTS", root.join("data"));
+        (g, d, root)
+    }
+
+    #[test]
+    fn every_new_command_needs_a_scan_first_and_says_so() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        for (cmd, body) in [
+            ("search", json!({ "query": "x" })),
+            ("recent", json!({ "days": 7 })),
+            ("hygiene", json!({})),
+            ("compare", json!({ "a": "/x", "b": "/y" })),
+            ("reveal_known", json!({ "path": "/x" })),
+        ] {
+            let e = call(&app, cmd, body).unwrap_err();
+            assert!(e.to_string().contains("Scan some folders first"), "{cmd}: {e}");
+        }
+    }
+
+    #[test]
+    fn scan_adds_changes_disk_and_biggest_folders_and_search_recent_work_from_it() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        write(&root, "proj/src/report_final.txt", b"hello");
+        write(&root, "docs/notes.txt", b"n");
+        let app = app();
+        let r = call(&app, "scan", json!({ "paths": [&root] })).expect("scan");
+        for k in ["changes", "biggest_folders", "disk"] {
+            assert!(r.get(k).is_some(), "missing `{k}`: {r}");
+        }
+        assert_eq!(r["changes"]["since"], Value::Null, "first scan: nothing to compare with");
+        assert!(r["disk"]["level"].is_string() && r["disk"]["total"].as_u64().unwrap() > 0);
+        // a second scan compares with the first
+        write(&root, "docs/more.txt", b"m");
+        let r2 = call(&app, "scan", json!({ "paths": [&root] })).expect("scan 2");
+        assert!(r2["changes"]["since"].is_i64(), "{}", r2["changes"]);
+        assert_eq!(r2["changes"]["files_delta"], 1);
+        // search and recent answer from the scan
+        let s = call(&app, "search", json!({ "query": "report" })).unwrap();
+        assert_eq!(s["files"].as_array().unwrap().len(), 1, "{s}");
+        assert!(s["projects"].is_array());
+        let rc = call(&app, "recent", json!({ "days": 7 })).unwrap();
+        assert!(rc.as_array().unwrap().len() >= 3, "{rc}");
+        assert!(call(&app, "recent", json!({ "days": 0 })).is_ok(), "a silly day count is clamped, not an error");
+    }
+
+    #[test]
+    fn compare_and_reveal_only_touch_files_the_scan_found_and_refuse_sensitive_names() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "a/report.txt", b"one\ntwo\n");
+        write(&root, "b/report.txt", b"one\nTWO\n");
+        write(&root, "a/.env", b"SECRET=hunter2\n");
+        write(&root, "b/.env", b"SECRET=hunter3\n");
+        let outside = d.path().join("outside.txt");
+        std::fs::write(&outside, b"nope").unwrap();
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).expect("scan");
+        let ok = call(&app, "compare", json!({ "a": root.join("a/report.txt"), "b": root.join("b/report.txt") })).expect("compare");
+        assert_eq!(ok["identical"], false);
+        assert!(ok["diff"].as_array().unwrap().iter().any(|l| l["text"] == "TWO"));
+        // a file the scan did not find is refused, even though it exists
+        let e = call(&app, "compare", json!({ "a": &outside, "b": root.join("b/report.txt") })).unwrap_err();
+        assert!(e.to_string().contains("not from the last scan"), "{e}");
+        let e = call(&app, "reveal_known", json!({ "path": &outside })).unwrap_err();
+        assert!(e.to_string().contains("not from the last scan"), "{e}");
+        // sensitive names are never read, and the answer never contains their lines
+        let e = call(&app, "compare", json!({ "a": root.join("a/.env"), "b": root.join("b/.env") })).unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("looks sensitive") && !text.contains("hunter"), "{text}");
+    }
+
+    #[test]
+    fn pins_open_only_pinned_folders_and_are_never_given_an_arbitrary_path() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        let other = d.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let app = app();
+        assert_eq!(call(&app, "pins_get", json!({})).unwrap().as_array().unwrap().len(), 0);
+        // a folder that is not pinned is refused
+        let e = call(&app, "pins_open", json!({ "path": &other })).unwrap_err();
+        assert!(e.to_string().contains("not pinned"), "{e}");
+        // pinning a path that no scan found is refused (only the picker can add arbitrary folders)
+        let e = call(&app, "pins_add_project", json!({ "path": &other })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "{e}");
+        call(&app, "scan", json!({ "paths": [&root] })).expect("scan");
+        let p = call(&app, "pins_add_project", json!({ "path": root.join("proj") })).expect("pin");
+        assert_eq!(p.as_array().unwrap().len(), 1);
+        assert_eq!(p[0]["exists"], true);
+        let again = call(&app, "pins_add_project", json!({ "path": root.join("proj") })).unwrap();
+        assert_eq!(again.as_array().unwrap().len(), 1, "pinning twice does not duplicate");
+        // removing a path that is not pinned changes nothing and does not fail
+        let p = call(&app, "pins_remove", json!({ "path": &other })).unwrap();
+        assert_eq!(p.as_array().unwrap().len(), 1);
+        let p = call(&app, "pins_remove", json!({ "path": root.join("proj") })).unwrap();
+        assert_eq!(p.as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn packs_add_switched_off_rules_and_reject_unknown_ids() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        let list = call(&app, "packs_list", json!({})).unwrap();
+        assert!(list.as_array().unwrap().len() >= 4);
+        for k in ["id", "title", "about", "rules"] {
+            assert!(list[0].get(k).is_some(), "missing `{k}`");
+        }
+        let e = call(&app, "packs_add", json!({ "id": "../../etc/passwd" })).unwrap_err();
+        assert!(e.to_string().contains("Unknown rule pack"), "{e}");
+        let st = call(&app, "packs_add", json!({ "id": "installers" })).unwrap();
+        let rules = st["rules"].as_array().unwrap();
+        assert!(!rules.is_empty() && rules.iter().all(|r| r["enabled"] == false), "{st}");
+        // a pack never moves anything by itself: nothing is enabled, so the preview is empty
+        let pv = call(&app, "rules_preview", json!({})).unwrap();
+        assert_eq!(pv["moves"].as_array().unwrap().len(), 0);
+        let st = call(&app, "downloads_tidyup_add", json!({})).unwrap();
+        assert!(st["rules"].as_array().unwrap().len() > rules.len());
+        assert!(st["rules"].as_array().unwrap().iter().all(|r| r["enabled"] == false));
+    }
+
+    #[test]
+    fn archive_overview_and_disk_have_every_field_the_ui_reads() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "a.txt", b"hello");
+        let app = app();
+        assert_eq!(call(&app, "archive_overview_get", json!({})).unwrap().as_array().unwrap().len(), 0);
+        call(&app, "archive_execute", json!({ "files": [root.join("a.txt")], "roots": [&root] })).expect("archive");
+        let o = call(&app, "archive_overview_get", json!({})).unwrap();
+        for k in ["batch_id", "created_at", "label", "files", "bytes", "undone"] {
+            assert!(o[0].get(k).is_some(), "missing `{k}`: {o}");
+        }
+        let disk = call(&app, "disk_now", json!({})).unwrap();
+        for k in ["total", "free", "level"] {
+            assert!(disk.get(k).is_some(), "missing `{k}`: {disk}");
+        }
+    }
+
+    #[test]
+    fn updates_use_only_the_fixed_page_and_hygiene_covers_every_git_project() {
+        let (_g, d, _r) = data_env();
+        // the page that gets opened is fixed in the program
+        let c = nexus_core::open_releases_command("macos");
+        assert_eq!(c.args.last().unwrap(), nexus_core::RELEASES_PAGE);
+        assert!(nexus_core::open_releases_command("windows").program == "rundll32");
+        // hygiene with a scan that has no git projects is an empty answer, not an error
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "plain/package.json", b"{}");
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).expect("scan");
+        let h = call(&app, "hygiene", json!({})).expect("hygiene");
+        assert_eq!(h["items"].as_array().unwrap().len(), 0);
+        assert!(h["unusual"].is_array());
     }
 
     #[test]
@@ -1237,6 +1690,18 @@ mod tests {
         for c in ["dark", "light", "system", "nonsense"] {
             call(&app, "set_window_theme", json!({ "theme": c })).unwrap_or_else(|e| panic!("{c}: {e}"));
         }
+    }
+
+    #[test]
+    fn disk_menu_line_only_appears_when_the_disk_is_low_or_critical() {
+        let g = 1024u64 * 1024 * 1024;
+        let st = |free: u64, level| DiskStatus { total: 500 * g, free, level };
+        assert_eq!(disk_tray_text(&st(200 * g, DiskLevel::Ok)), None);
+        assert_eq!(disk_tray_text(&st(0, DiskLevel::Unknown)), None, "unknown is never reported as a problem or as fine");
+        assert_eq!(disk_tray_text(&st(30 * g, DiskLevel::Low)).unwrap().0, "Disk getting full: 30.0 GB free");
+        let c = disk_tray_text(&st(g, DiskLevel::Critical)).unwrap();
+        assert_eq!(c.0, "Disk almost full: 1.0 GB free");
+        assert!(c.1.contains("almost full"));
     }
 
     #[test]
