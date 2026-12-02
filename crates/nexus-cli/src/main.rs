@@ -14,6 +14,9 @@ struct Cli {
     /// Path of the SQLite hash cache.
     #[arg(long, global = true)]
     cache: Option<PathBuf>,
+    /// NEXUS's data folder (settings, pins, scan records). Default: the app's own folder.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
     /// Include system/cache duplicates (.DS_Store, *.lastUpdated, ...) in the output.
     #[arg(long, global = true)]
     show_noise: bool,
@@ -70,10 +73,63 @@ enum Cmd {
         #[arg(long, global = true)]
         file: Option<PathBuf>,
     },
+    /// Find files and projects by name (from a fresh scan of the folders you give).
+    Search {
+        /// What to look for: every word must appear in the file name or its folder.
+        query: String,
+        paths: Vec<PathBuf>,
+        /// Most results to show.
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Files changed recently, newest first (build output, dependency folders and hidden files left out).
+    Recent {
+        paths: Vec<PathBuf>,
+        /// How many days back.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Uncommitted and unpushed work in every Git project (read-only; runs a guarded `git status`).
+    Hygiene { paths: Vec<PathBuf> },
+    /// For each project: is there a copy somewhere else? (Git remote, unpushed work, synced folder.)
+    Backup { paths: Vec<PathBuf> },
+    /// Look-alike pictures: the same image at another size or quality. Only suggests; moves nothing.
+    Images {
+        paths: Vec<PathBuf>,
+        /// How many of 64 hash bits may differ (0 = identical only; default 6; at most 24).
+        #[arg(long, default_value_t = DEFAULT_MAX_DISTANCE)]
+        distance: u32,
+    },
+    /// Look INSIDE one project's text files for passwords, keys and tokens. Off until you allow it
+    /// with `nexus settings secret-scan on`. Shows file, line and kind; never the secret itself.
+    Leaks {
+        /// The project folder.
+        project: PathBuf,
+    },
+    /// NEXUS's switches.
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCmd,
+    },
     /// List archive batches.
     Batches { archive: PathBuf },
     /// Restore every file of a batch to its original location.
     Undo { archive: PathBuf, batch_id: String },
+    /// Restore ONE file of a batch (give the path it had before it was moved).
+    UndoFile { archive: PathBuf, batch_id: String, original: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum SettingsCmd {
+    /// Show the current switches.
+    Show,
+    /// Allow or forbid the secret check. Turning it ON asks you to confirm at the terminal.
+    SecretScan {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -123,6 +179,274 @@ fn check_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     ok
+}
+
+
+fn data_root(cli: &Cli) -> PathBuf {
+    cli.data_dir.clone().unwrap_or_else(data_dir)
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1);
+}
+
+/// Walk the folders for a read-only command, with Ctrl-C support and a progress line.
+/// What a read-only command needs after the walk: the folders, what was found, the cancel handle,
+/// and a function that stops the progress line.
+struct Scanned {
+    roots: Vec<PathBuf>,
+    walk: WalkResult,
+    ctl: Arc<ScanControl>,
+    stop: Box<dyn FnOnce()>,
+}
+
+fn scan_for(cli: &Cli, paths: &[PathBuf]) -> Scanned {
+    let roots = check_paths(paths);
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let c = Arc::clone(&ctl);
+        let _ = ctrlc::set_handler(move || {
+            if c.is_cancelled() {
+                std::process::exit(130);
+            }
+            c.cancel();
+        });
+    }
+    let show_progress = !cli.json && std::io::stderr().is_terminal() && ansi_ok();
+    let stop = start_progress(Arc::clone(&ctl), show_progress);
+    let w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
+        Ok(w) => w,
+        Err(_) => {
+            stop();
+            eprintln!("Cancelled while scanning folders. Nothing was changed.");
+            std::process::exit(130);
+        }
+    };
+    if !w.skipped.is_empty() && !cli.json {
+        eprintln!("warning: {} folder(s) could not be read, so results may be incomplete.", w.skipped.len());
+    }
+    Scanned { roots, walk: w, ctl, stop: Box::new(stop) }
+}
+
+fn run_tools(cli: &Cli) {
+    let now = now_unix();
+    match &cli.cmd {
+        Cmd::Search { query, paths, limit } => {
+            let Scanned { walk: w, stop, .. } = scan_for(cli, paths);
+            stop();
+            let files = search_files(&w.files, query, *limit);
+            let projects = find_projects(&w.files, &w.git_roots);
+            let found = search_projects(&projects, query, 8);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "files": files, "projects": found })).unwrap());
+                return;
+            }
+            if files.is_empty() && found.is_empty() {
+                println!("Nothing matches \"{query}\".");
+            }
+            for p in &found {
+                println!("[project] {:<30} {}", p.name, p.path.display());
+            }
+            for h in &files {
+                println!("[file]    {:>9}  {}", human(h.size), h.path.display());
+            }
+        }
+        Cmd::Recent { paths, days, limit } => {
+            let Scanned { roots, walk: w, stop, .. } = scan_for(cli, paths);
+            stop();
+            let hits = recent_files_in(&w.files, &roots, now, (*days).clamp(1, 365), *limit);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+                return;
+            }
+            if hits.is_empty() {
+                println!("No files changed in the last {days} days.");
+            }
+            for h in &hits {
+                println!("{:<14} {:>9}  {}", agoline(h.mtime, now), human(h.size), h.path.display());
+            }
+        }
+        Cmd::Hygiene { paths } => {
+            let Scanned { walk: w, stop, .. } = scan_for(cli, paths);
+            stop();
+            let projects = find_projects(&w.files, &w.git_roots);
+            let git: Vec<&std::path::Path> = projects.iter().filter(|p| p.has_git).map(|p| p.path.as_path()).collect();
+            let items = hygiene_all(&git);
+            let unusual = unusual_repos(&projects, &home_dir());
+            if cli.json {
+                let u: Vec<_> = unusual.iter().map(|(p, why)| serde_json::json!({ "path": p, "why": why })).collect();
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "items": items, "unusual": u })).unwrap());
+                return;
+            }
+            if items.is_empty() {
+                println!("No Git projects found.");
+            }
+            for (p, why) in &unusual {
+                println!("UNUSUAL  {}  ({why})", p.display());
+            }
+            let mut sorted = items.clone();
+            sorted.sort_by_key(|h| std::cmp::Reverse(h.changed.unwrap_or(0) + h.unpushed.unwrap_or(0)));
+            for h in &sorted {
+                let text = match &h.problem {
+                    Some(p) => p.clone(),
+                    None => format!(
+                        "{} uncommitted, {}",
+                        h.changed.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        h.unpushed.map(|n| format!("{n} unpushed")).unwrap_or_else(|| "no upstream to compare".into())
+                    ),
+                };
+                println!("{:<60} {text}", h.path.display());
+            }
+        }
+        Cmd::Backup { paths } => {
+            let Scanned { walk: w, stop, .. } = scan_for(cli, paths);
+            stop();
+            let projects = find_projects(&w.files, &w.git_roots);
+            let items = backup_check(&projects, &w.files, &home_dir(), now);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&items).unwrap());
+                return;
+            }
+            if items.is_empty() {
+                println!("No projects found.");
+            }
+            for i in &items {
+                let tag = match i.risk {
+                    Risk::AtRisk => "AT RISK",
+                    Risk::Unknown => "UNKNOWN",
+                    Risk::Watch => "WATCH  ",
+                    Risk::Ok => "ok     ",
+                };
+                println!("[{tag}] {}  {}", i.name, i.path.display());
+                for r in &i.reasons {
+                    println!("           {r}");
+                }
+            }
+            println!("\nThis cannot see Time Machine, external drives or company backups: it only reports what it found.");
+        }
+        Cmd::Images { paths, distance } => {
+            let Scanned { walk: w, ctl, stop, .. } = scan_for(cli, paths);
+            let mut cache = HashCache::open(&cli.cache.clone().unwrap_or_else(default_cache)).unwrap_or_else(|_| HashCache::memory());
+            let rep = find_similar_images(&w.files, &mut cache, *distance, &ctl);
+            stop();
+            let _ = cache.flush();
+            let Ok(rep) = rep else {
+                eprintln!("Cancelled. Pictures already checked were saved. Nothing was changed.");
+                std::process::exit(130);
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                return;
+            }
+            println!("Checked {} pictures ({} unreadable, {} blank/flat skipped).", rep.images_checked, rep.images_unreadable, rep.images_flat);
+            if rep.groups.is_empty() {
+                println!("No look-alike pictures found.");
+            }
+            for g in &rep.groups {
+                println!("\n  {} pictures{}", g.members.len(), if g.looks_identical { " that look identical" } else { " that look alike" });
+                for m in &g.members {
+                    println!("    {:>9}  {}x{}  {}", human(m.size), m.width, m.height, m.path.display());
+                }
+            }
+            if rep.truncated {
+                println!("\n(more exist than are shown)");
+            }
+            println!("\nThese are candidates: look at them before archiving anything.");
+        }
+        Cmd::Leaks { project } => {
+            let settings = load_settings(&settings_file(&data_root(cli)));
+            let Some(consent) = settings.secret_scan_consent() else {
+                eprintln!("error: the secret check is switched off. It reads the text of files, so it needs your OK.\nTurn it on with:  nexus settings secret-scan on");
+                std::process::exit(2);
+            };
+            let Scanned { roots, walk: w, ctl, stop } = scan_for(cli, std::slice::from_ref(project));
+            let rep = scan_project_for_secrets(&consent, &roots[0], &w.files, &ctl);
+            stop();
+            let Ok(rep) = rep else {
+                eprintln!("Cancelled. Nothing was changed.");
+                std::process::exit(130);
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!("Checked {} files ({} skipped: binary, huge or generated).", rep.files_checked, rep.files_skipped);
+                if rep.findings.is_empty() {
+                    println!("No likely secrets found. (This is a hint, not a guarantee.)");
+                }
+                for f in &rep.findings {
+                    println!("  {}:{}  [{}]", f.path.display(), f.line, f.kind);
+                }
+                if rep.truncated {
+                    println!("  (more findings exist than are shown)");
+                }
+                println!("\nThe values themselves are never shown. Add `nexus-ignore` to a line to mark it as intended.");
+            }
+            if !rep.findings.is_empty() {
+                std::process::exit(3); // lets a script or a pre-push hook stop on a finding
+            }
+        }
+        Cmd::Settings { action } => {
+            let file = settings_file(&data_root(cli));
+            let mut s = load_settings(&file);
+            match action {
+                SettingsCmd::Show => {
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&s).unwrap());
+                    } else {
+                        println!("secret check (reads file text): {}", if s.secret_scan_enabled { "ON" } else { "off" });
+                        println!("weekly summary (app only):       {}", if s.weekly_summary_enabled { "on" } else { "off" });
+                    }
+                }
+                SettingsCmd::SecretScan { state } => {
+                    let on = state == "on";
+                    if on && !s.secret_scan_enabled {
+                        // Consent must be given by a person at a terminal. A script with no
+                        // terminal cannot switch it on.
+                        if !std::io::stdin().is_terminal() {
+                            fail("the secret check can only be switched on by answering a question at a terminal.");
+                        }
+                        eprintln!("The secret check reads the TEXT of files inside a project you choose, to look for passwords, keys and tokens.\nNothing leaves this computer, and the matched text is never shown or saved: only the file, the line and the kind.");
+                        eprint!("Allow it? Type yes to confirm: ");
+                        let mut line = String::new();
+                        let _ = std::io::stdin().read_line(&mut line);
+                        if line.trim() != "yes" {
+                            fail("not confirmed; the secret check stays off.");
+                        }
+                    }
+                    s.secret_scan_enabled = on;
+                    if let Err(e) = save_settings(&file, &s) {
+                        fail(&format!("could not save the setting: {e}"));
+                    }
+                    println!("Secret check is now {}.", if on { "ON" } else { "off" });
+                }
+            }
+        }
+        Cmd::UndoFile { archive, batch_id, original } => match undo_file(archive, batch_id, original) {
+            Ok(r) => {
+                println!("Restored {} file.", r.restored);
+                for f in &r.failed {
+                    println!("  NOT RESTORED {}  ({}); it stays where it is", f.path.display(), f.reason);
+                }
+                if r.restored == 0 {
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => fail(&e),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// "3 days ago" style, for the terminal.
+fn agoline(mtime: i64, now: i64) -> String {
+    let d = now.saturating_sub(mtime).max(0);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        _ => format!("{} d ago", d / 86_400),
+    }
 }
 
 fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
@@ -324,6 +648,15 @@ fn start_progress(ctl: Arc<ScanControl>, enabled: bool) -> impl FnOnce() {
 
 fn main() {
     let cli = Cli::parse();
+
+    // The newer read-only tools and the settings.
+    if matches!(
+        cli.cmd,
+        Cmd::Search { .. } | Cmd::Recent { .. } | Cmd::Hygiene { .. } | Cmd::Backup { .. } | Cmd::Images { .. }
+            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. }
+    ) {
+        return run_tools(&cli);
+    }
 
     // Commands that do not scan.
     match &cli.cmd {

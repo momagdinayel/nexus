@@ -86,6 +86,31 @@ fn known_file<'a>(d: &'a ScanData, path: &str) -> Option<&'a FileEntry> {
     d.files.iter().find(|f| nexus_core::platform::comparable(&f.path) == want)
 }
 
+/// The project check and image results from the last run of each, so the interface can redraw them.
+/// The secret check is deliberately NOT remembered: its answer is shown once and dropped.
+#[derive(Default)]
+struct Extras {
+    /// Serialises the heavy on-demand checks so two never run at once.
+    busy: Mutex<bool>,
+}
+
+#[derive(Debug)]
+struct BusyGuard<'a>(&'a Mutex<bool>);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = false;
+    }
+}
+fn take_busy(e: &Extras) -> Result<BusyGuard<'_>, String> {
+    let mut b = e.busy.lock().unwrap();
+    if *b {
+        return Err("Another check is still running. Wait for it to finish.".into());
+    }
+    *b = true;
+    drop(b);
+    Ok(BusyGuard(&e.busy))
+}
+
 /// NEXUS's own data folder (pins, scan records). Tests point this at a temp folder.
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("NEXUS_DATA_DIR_FOR_TESTS").filter(|_| cfg!(test)) {
@@ -95,11 +120,130 @@ fn data_root() -> PathBuf {
 }
 
 fn cache_path() -> PathBuf {
+    // Tests keep their cache in their own temp folder, never in the real one.
+    if std::env::var_os("NEXUS_DATA_DIR_FOR_TESTS").filter(|_| cfg!(test)).is_some() {
+        return data_root().join("cache.db");
+    }
     default_cache_path()
 }
 
-/// Read-only scan of folders the user picked. Paths are re-validated here:
-/// the UI is not trusted to name arbitrary locations.
+/// Check and clean the folders a scan was asked for. The interface is not trusted to name
+/// arbitrary locations.
+fn canonical_roots(paths: &[String]) -> Result<Vec<PathBuf>, String> {
+    if paths.is_empty() {
+        return Err("Choose at least one folder to scan.".into());
+    }
+    let mut roots = Vec::new();
+    for p in paths {
+        let c = nexus_core::canonicalize(&PathBuf::from(p)).map_err(|_| format!("Not a readable folder: {p}"))?;
+        if !c.is_dir() {
+            return Err(format!("Not a folder: {p}"));
+        }
+        roots.push(c);
+    }
+    Ok(roots)
+}
+
+/// The scan itself, shared by the Scan button, scan profiles and the scheduled re-scan.
+fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(ScanReport, ScanData), String> {
+    let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
+
+    let t = Instant::now();
+    let w = walk_with(&roots, &ScanOptions::default(), ctl).map_err(|_| "cancelled".to_string())?;
+    let walk_ms = t.elapsed().as_millis();
+
+    let t = Instant::now();
+    let duplicates = match find_duplicates_with(&w.files, &mut cache, 1, ctl) {
+        Ok(d) => d,
+        Err(_) => {
+            let _ = cache.flush(); // keep the hashes already computed
+            return Err("cancelled".to_string());
+        }
+    };
+    let hash_ms = t.elapsed().as_millis();
+
+    ctl.set_phase(Phase::Analyzing);
+    let duplicate_folders = find_duplicate_folders(&w.files, &duplicates, &roots, 0.8, 3);
+    let found = find_projects(&w.files, &w.git_roots);
+    let repeated_projects = find_repeated_projects(&found);
+    let projects: Vec<ProjectCard> = found
+        .into_iter()
+        .map(|project| {
+            let g = read_git_info(&project.path);
+            ProjectCard {
+                last_modified: project_last_modified(&project, &w.files),
+                branch: g.as_ref().and_then(|g| g.branch.clone()),
+                detached: g.as_ref().is_some_and(|g| g.detached),
+                remote: g.and_then(|g| g.remote),
+                project,
+            }
+        })
+        .collect();
+    let _ = cache.flush();
+
+    // What changed since the last scan of these same folders, then remember this scan.
+    let wasted: u64 = duplicates.groups.iter().filter(|g| !g.noise).fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
+    let now = now_unix();
+    let snap = take_snapshot(&w.files, &roots, wasted, now);
+    let snap_file = snapshot_file(&data_root(), &roots);
+    // A scan that could not read some folders is not compared and not remembered.
+    let changes = record_scan(&snap_file, &snap, w.skipped.is_empty());
+    let disk = disk_status(&roots[0]);
+    let biggest = biggest_folders(&w.files, &roots, 10);
+
+    ctl.set_phase(Phase::Done);
+    let report = ScanReport {
+        files_scanned: w.files.len(),
+        skipped: w.skipped.clone(),
+        walk_ms,
+        hash_ms,
+        duplicates,
+        duplicate_folders,
+        roots: roots.clone(),
+        similar: find_similar(&w.files),
+        projects,
+        repeated_projects,
+        secret_name_warnings: find_secret_names(&w.files),
+        changes,
+        biggest_folders: biggest,
+        disk,
+    };
+    let data = ScanData {
+        projects: report.projects.iter().map(|p| p.project.clone()).collect(),
+        files: w.files,
+        roots,
+    };
+    Ok((report, data))
+}
+
+/// Run one scan in the single scan slot and remember its result for search, recent files and the
+/// project checks. Used by the Scan button, a profile's scan and the scheduler.
+async fn scan_into_state(
+    roots: Vec<PathBuf>,
+    scan_state: &ScanState,
+    known: &KnownProjects,
+    last: &LastScan,
+) -> Result<ScanReport, String> {
+    // One scan at a time: a second click must not start a competing scan.
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is already running.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let result = tauri::async_runtime::spawn_blocking(move || run_scan(roots, &ctl2)).await;
+    // Always free the slot, even if the worker panicked.
+    *scan_state.0.lock().unwrap() = None;
+    let (report, data) = result.map_err(|e| e.to_string())??;
+    *known.0.lock().unwrap() = report.projects.iter().map(|p| p.project.path.clone()).collect();
+    *last.0.lock().unwrap() = Some(Arc::new(data));
+    Ok(report)
+}
+
+/// Read-only scan of folders the user picked.
 #[tauri::command]
 async fn scan(
     paths: Vec<String>,
@@ -107,109 +251,8 @@ async fn scan(
     known: tauri::State<'_, KnownProjects>,
     last: tauri::State<'_, LastScan>,
 ) -> Result<ScanReport, String> {
-    if paths.is_empty() {
-        return Err("Choose at least one folder to scan.".into());
-    }
-    let mut roots = Vec::new();
-    for p in &paths {
-        let c = nexus_core::canonicalize(&PathBuf::from(p))
-            .map_err(|_| format!("Not a readable folder: {p}"))?;
-        if !c.is_dir() {
-            return Err(format!("Not a folder: {p}"));
-        }
-        roots.push(c);
-    }
-
-    // One scan at a time: a second click must not start a competing scan.
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is already running.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
-
-    let ctl2 = Arc::clone(&ctl);
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(ScanReport, ScanData), String> {
-        let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
-
-        let t = Instant::now();
-        let w = walk_with(&roots, &ScanOptions::default(), &ctl2).map_err(|_| "cancelled".to_string())?;
-        let walk_ms = t.elapsed().as_millis();
-
-        let t = Instant::now();
-        let duplicates = match find_duplicates_with(&w.files, &mut cache, 1, &ctl2) {
-            Ok(d) => d,
-            Err(_) => {
-                let _ = cache.flush(); // keep the hashes already computed
-                return Err("cancelled".to_string());
-            }
-        };
-        let hash_ms = t.elapsed().as_millis();
-
-        ctl2.set_phase(Phase::Analyzing);
-        let duplicate_folders = find_duplicate_folders(&w.files, &duplicates, &roots, 0.8, 3);
-        let found = find_projects(&w.files, &w.git_roots);
-        let repeated_projects = find_repeated_projects(&found);
-        let projects: Vec<ProjectCard> = found
-            .into_iter()
-            .map(|project| {
-                let g = read_git_info(&project.path);
-                ProjectCard {
-                    last_modified: project_last_modified(&project, &w.files),
-                    branch: g.as_ref().and_then(|g| g.branch.clone()),
-                    detached: g.as_ref().is_some_and(|g| g.detached),
-                    remote: g.and_then(|g| g.remote),
-                    project,
-                }
-            })
-            .collect();
-        let _ = cache.flush();
-
-        // What changed since the last scan of these same folders, then remember this scan.
-        // A scan that cannot read or write the record still works; it just has nothing to compare.
-        let wasted: u64 = duplicates.groups.iter().filter(|g| !g.noise).fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
-        let now = now_unix();
-        let snap = take_snapshot(&w.files, &roots, wasted, now);
-        let snap_file = snapshot_file(&data_root(), &roots);
-        // A scan that could not read some folders is not compared and not remembered.
-        let changes = record_scan(&snap_file, &snap, w.skipped.is_empty());
-        let disk = disk_status(&roots[0]);
-        let biggest = biggest_folders(&w.files, &roots, 10);
-
-        ctl2.set_phase(Phase::Done);
-        let report = ScanReport {
-            files_scanned: w.files.len(),
-            skipped: w.skipped.clone(),
-            walk_ms,
-            hash_ms,
-            duplicates,
-            duplicate_folders,
-            roots: roots.clone(),
-            similar: find_similar(&w.files),
-            projects,
-            repeated_projects,
-            secret_name_warnings: find_secret_names(&w.files),
-            changes,
-            biggest_folders: biggest,
-            disk,
-        };
-        let data = ScanData {
-            projects: report.projects.iter().map(|p| p.project.clone()).collect(),
-            files: w.files,
-            roots,
-        };
-        Ok((report, data))
-    })
-    .await;
-
-    // Always free the slot, even if the worker panicked.
-    *state.0.lock().unwrap() = None;
-    let (report, data) = result.map_err(|e| e.to_string())??;
-    *known.0.lock().unwrap() = report.projects.iter().map(|p| p.project.path.clone()).collect();
-    *last.0.lock().unwrap() = Some(Arc::new(data));
-    Ok(report)
+    let roots = canonical_roots(&paths)?;
+    scan_into_state(roots, &state, &known, &last).await
 }
 
 /// Open a project from the last scan in an editor / terminal / file manager. The UI names one of
@@ -654,6 +697,214 @@ fn disk_now() -> DiskStatus {
     disk_status(&home_dir())
 }
 
+
+// ---------- v0.3: settings, secret check, backup, images, restore, profiles ----------
+
+fn settings_path() -> PathBuf {
+    settings_file(&data_root())
+}
+fn profiles_path() -> PathBuf {
+    profiles_file(&data_root())
+}
+
+#[tauri::command]
+fn settings_get() -> Settings {
+    load_settings(&settings_path())
+}
+
+/// Switch the weekly summary on or off. (The secret check has its own command below, because
+/// turning it ON is confirmed by the operating system, not by the interface.)
+#[tauri::command]
+fn settings_set_summary(enabled: bool) -> Result<Settings, String> {
+    let mut s = load_settings(&settings_path());
+    s.weekly_summary_enabled = enabled;
+    save_settings(&settings_path(), &s).map_err(|e| format!("Could not save the setting: {e}"))?;
+    Ok(s)
+}
+
+/// Ask the user to confirm, in a native window the web page cannot click, before the secret check
+/// is switched on. Tests replace the answer through an environment variable that only exists in
+/// test builds.
+async fn native_confirm(title: &str, text: &str) -> bool {
+    if let Some(v) = std::env::var_os("NEXUS_CONFIRM_FOR_TESTS").filter(|_| cfg!(test)) {
+        return v == "yes";
+    }
+    let r = rfd::AsyncMessageDialog::new()
+        .set_title(title)
+        .set_description(text)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        .await;
+    r == rfd::MessageDialogResult::Yes
+}
+
+/// Turn the secret check on (after a native confirmation) or off (immediately).
+#[tauri::command]
+async fn settings_set_secret_scan(enabled: bool) -> Result<Settings, String> {
+    if enabled
+        && !native_confirm(
+            "Allow NEXUS to read file contents?",
+            "The secret check reads the TEXT of files inside a project you choose, to look for passwords, keys and tokens before you push them.\n\nNothing leaves this computer. The matched text is never shown or saved: you only see the file, the line number and the kind of secret.\n\nYou can switch this off at any time.",
+        )
+        .await
+    {
+        return Err("The secret check stays off.".into());
+    }
+    let mut s = load_settings(&settings_path());
+    s.secret_scan_enabled = enabled;
+    save_settings(&settings_path(), &s).map_err(|e| format!("Could not save the setting: {e}"))?;
+    Ok(s)
+}
+
+/// Check the files of one project from the last scan for secrets. Refused unless the user has
+/// switched the check on; the settings are read from disk on EVERY call.
+#[tauri::command]
+async fn secret_check(
+    path: String,
+    known: tauri::State<'_, KnownProjects>,
+    last: tauri::State<'_, LastScan>,
+    extras: tauri::State<'_, Extras>,
+    scan_state: tauri::State<'_, ScanState>,
+) -> Result<LeakReport, String> {
+    let settings = load_settings(&settings_path());
+    let consent = settings
+        .secret_scan_consent()
+        .ok_or_else(|| "The secret check is switched off. Turn it on first; it needs your confirmation.".to_string())?;
+    let project = known_project(&known, &path)?;
+    let d = last_scan(&last)?;
+    let _busy = take_busy(&extras)?;
+    // reuse the scan slot's cancel button for this check
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is running. Wait for it to finish.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let res = tauri::async_runtime::spawn_blocking(move || scan_project_for_secrets(&consent, &project, &d.files, &ctl2)).await;
+    *scan_state.0.lock().unwrap() = None;
+    res.map_err(|e| e.to_string())?.map_err(|_| "cancelled".to_string())
+}
+
+#[tauri::command]
+async fn backup_check_run(last: tauri::State<'_, LastScan>, extras: tauri::State<'_, Extras>) -> Result<Vec<BackupItem>, String> {
+    let d = last_scan(&last)?;
+    let _busy = take_busy(&extras)?;
+    tauri::async_runtime::spawn_blocking(move || backup_check(&d.projects, &d.files, &home_dir(), now_unix()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Look for similar pictures among the last scan's files.
+#[tauri::command]
+async fn images_find(
+    max_distance: Option<u32>,
+    last: tauri::State<'_, LastScan>,
+    extras: tauri::State<'_, Extras>,
+    scan_state: tauri::State<'_, ScanState>,
+) -> Result<ImageReport, String> {
+    let d = last_scan(&last)?;
+    let _busy = take_busy(&extras)?;
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is running. Wait for it to finish.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let dist = max_distance.unwrap_or(DEFAULT_MAX_DISTANCE);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
+        let r = find_similar_images(&d.files, &mut cache, dist, &ctl2);
+        let _ = cache.flush(); // keep what was decoded, even when cancelled
+        r
+    })
+    .await;
+    *scan_state.0.lock().unwrap() = None;
+    res.map_err(|e| e.to_string())?.map_err(|_| "cancelled".to_string())
+}
+
+/// Restore one file of a batch (the original path must be one the batch's journal recorded).
+#[tauri::command]
+fn archive_undo_file(batch_id: String, original: String) -> Result<UndoResult, String> {
+    undo_file(&archive_root(), &batch_id, &PathBuf::from(original))
+}
+
+#[derive(Serialize)]
+struct ProfileView {
+    name: String,
+    folders: Vec<PathBuf>,
+    schedule: Schedule,
+    last_scanned: Option<i64>,
+    /// Folders that no longer exist (unplugged drive, renamed).
+    missing: Vec<PathBuf>,
+}
+
+fn profile_views(p: &Profiles) -> Vec<ProfileView> {
+    p.profiles
+        .iter()
+        .map(|x| ProfileView {
+            name: x.name.clone(),
+            folders: x.folders.clone(),
+            schedule: x.schedule,
+            last_scanned: x.last_scanned,
+            missing: x.folders.iter().filter(|f| !f.is_dir()).cloned().collect(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn profiles_get() -> Vec<ProfileView> {
+    profile_views(&load_profiles(&profiles_path()))
+}
+
+/// Save a profile from folders the user picked in the interface's folder list. Every folder is
+/// re-validated here (exists, is a folder), like a scan's folders are.
+#[tauri::command]
+fn profiles_save(name: String, folders: Vec<String>, schedule: Schedule) -> Result<Vec<ProfileView>, String> {
+    let mut all = load_profiles(&profiles_path());
+    let folders: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
+    upsert_profile(&mut all, &name, &folders, schedule)?;
+    save_profiles(&profiles_path(), &all).map_err(|e| format!("Could not save the profile: {e}"))?;
+    Ok(profile_views(&all))
+}
+
+#[tauri::command]
+fn profiles_delete(name: String) -> Result<Vec<ProfileView>, String> {
+    let mut all = load_profiles(&profiles_path());
+    delete_profile(&mut all, &name);
+    save_profiles(&profiles_path(), &all).map_err(|e| format!("Could not save the profiles: {e}"))?;
+    Ok(profile_views(&all))
+}
+
+/// Scan a saved profile: its folders come from the saved file, never from the interface.
+#[tauri::command]
+async fn profiles_scan(
+    name: String,
+    state: tauri::State<'_, ScanState>,
+    known: tauri::State<'_, KnownProjects>,
+    last: tauri::State<'_, LastScan>,
+) -> Result<ScanReport, String> {
+    let all = load_profiles(&profiles_path());
+    let p = find_profile(&all, &name).ok_or_else(|| "That profile no longer exists.".to_string())?;
+    let present: Vec<String> = p.folders.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
+    if present.is_empty() {
+        return Err("None of this profile's folders can be found right now (moved, renamed or not connected).".into());
+    }
+    let roots = canonical_roots(&present)?;
+    let pname = p.name.clone();
+    let report = scan_into_state(roots, &state, &known, &last).await?;
+    let mut all = load_profiles(&profiles_path());
+    mark_scanned(&mut all, &pname, now_unix());
+    let _ = save_profiles(&profiles_path(), &all);
+    Ok(report)
+}
+
 /// Native folder picker. Returns the folders the user selected (possibly none).
 #[tauri::command]
 async fn pick_folders() -> Vec<String> {
@@ -936,6 +1187,149 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+
+// ---------- scheduled re-scans and the weekly summary ----------
+
+/// The newest result of a SCHEDULED scan, waiting to be shown. It is handed to the interface only
+/// when the interface has nothing loaded (a freshly opened window), so a scheduled scan can never
+/// change the results under someone who is in the middle of ticking files.
+#[derive(Default)]
+struct Scheduled(Mutex<Option<ScheduledResult>>);
+
+struct ScheduledResult {
+    profile: String,
+    at: i64,
+    report: ScanReport,
+    data: Arc<ScanData>,
+}
+
+#[derive(Serialize)]
+struct ScheduledView {
+    profile: String,
+    at: i64,
+    report: ScanReport,
+}
+
+/// Take the waiting scheduled result (once), making it the "last scan" for search and the
+/// project checks. Returns None when there is nothing waiting.
+#[tauri::command]
+fn scheduled_result_take(
+    sched: tauri::State<'_, Scheduled>,
+    known: tauri::State<'_, KnownProjects>,
+    last: tauri::State<'_, LastScan>,
+) -> Option<ScheduledView> {
+    let r = sched.0.lock().unwrap().take()?;
+    *known.0.lock().unwrap() = r.report.projects.iter().map(|p| p.project.path.clone()).collect();
+    *last.0.lock().unwrap() = Some(r.data);
+    Some(ScheduledView { profile: r.profile, at: r.at, report: r.report })
+}
+
+/// What the weekly summary says, from a scan's results. `pending` is the files waiting for rules.
+fn summary_facts_from(report: &ScanReport, data: &ScanData, pending: usize, now: i64) -> SummaryFacts {
+    let at_risk = backup_check(&data.projects, &data.files, &home_dir(), now)
+        .iter()
+        .filter(|i| i.risk == Risk::AtRisk)
+        .count();
+    SummaryFacts {
+        projects_at_risk: at_risk,
+        reclaimable_bytes: report
+            .duplicates
+            .groups
+            .iter()
+            .filter(|g| !g.noise)
+            .fold(0u64, |a, g| a.saturating_add(g.wasted_bytes)),
+        new_large_files: report.changes.new_large.len(),
+        rules_waiting: pending,
+        disk_low: matches!(report.disk.level, DiskLevel::Low | DiskLevel::Critical),
+    }
+}
+
+/// What one pass of the background scheduler did (so tests can check it).
+#[derive(Debug, PartialEq, Eq)]
+enum Tick {
+    Idle,
+    /// A scan was running or the app was busy; nothing was marked, try again next pass.
+    Busy,
+    Scanned(String),
+    SummarySent,
+    /// The summary was due but there was nothing worth a notification.
+    SummaryQuiet,
+}
+
+/// One pass: first a due scheduled scan (at most one), otherwise the weekly summary. `notify`
+/// shows a system notification. Runs on a background thread; blocks while a scan runs.
+fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify: &dyn Fn(&str, &str)) -> Tick {
+    // 1. a scheduled scan that is due
+    let mut profiles = load_profiles(&profiles_path());
+    if let Some(p) = next_due(&profiles, now) {
+        let name = p.name.clone();
+        let present: Vec<String> = p.folders.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
+        // Mark it before and whatever happens, so an unplugged drive is retried at the next
+        // interval, not every minute.
+        let busy = app.state::<ScanState>().0.lock().unwrap().is_some();
+        if busy {
+            return Tick::Busy;
+        }
+        mark_scanned(&mut profiles, &name, now);
+        let _ = save_profiles(&profiles_path(), &profiles);
+        let Ok(roots) = canonical_roots(&present) else { return Tick::Scanned(name) };
+        let ctl = Arc::new(ScanControl::new());
+        {
+            let st = app.state::<ScanState>();
+            let mut slot = st.0.lock().unwrap();
+            if slot.is_some() {
+                return Tick::Busy;
+            }
+            *slot = Some(Arc::clone(&ctl));
+        }
+        let res = run_scan(roots, &ctl);
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        if let Ok((report, data)) = res {
+            *app.state::<Scheduled>().0.lock().unwrap() =
+                Some(ScheduledResult { profile: name.clone(), at: now, report, data: Arc::new(data) });
+        }
+        return Tick::Scanned(name);
+    }
+
+    // 2. the weekly summary
+    let mut settings = load_settings(&settings_path());
+    if !summary_due(settings.weekly_summary_enabled, settings.last_summary_week, now) {
+        return Tick::Idle;
+    }
+    let pending = app.state::<MonitorState>().monitor.lock().unwrap().as_ref().map(|m| m.status().pending).unwrap_or(0);
+    let facts = {
+        let sched = app.state::<Scheduled>();
+        let held = sched.0.lock().unwrap();
+        let last = app.state::<LastScan>();
+        let last_data = last.0.lock().unwrap().clone();
+        match (&*held, last_data) {
+            (Some(r), _) => summary_facts_from(&r.report, &r.data, pending, now),
+            // no ScanReport is kept for a manual scan, so use what is cheap and true without one
+            (None, Some(d)) => SummaryFacts {
+                projects_at_risk: backup_check(&d.projects, &d.files, &home_dir(), now).iter().filter(|i| i.risk == Risk::AtRisk).count(),
+                rules_waiting: pending,
+                disk_low: matches!(disk_status(&home_dir()).level, DiskLevel::Low | DiskLevel::Critical),
+                ..Default::default()
+            },
+            (None, None) => SummaryFacts {
+                rules_waiting: pending,
+                disk_low: matches!(disk_status(&home_dir()).level, DiskLevel::Low | DiskLevel::Critical),
+                ..Default::default()
+            },
+        }
+    };
+    // This week is used up whether or not there was something to say.
+    settings.last_summary_week = Some(week_of(now));
+    let _ = save_settings(&settings_path(), &settings);
+    match summary_text(&facts) {
+        Some((title, body)) => {
+            notify(&title, &body);
+            Tick::SummarySent
+        }
+        None => Tick::SummaryQuiet,
+    }
+}
+
 /// Builds the app with every command registered. `main` and the tests share this, so
 /// the tests exercise the same IPC surface the UI uses.
 fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
@@ -943,12 +1337,14 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ScanState::default())
         .manage(KnownProjects::default())
         .manage(LastScan::default())
+        .manage(Extras::default())
+        .manage(Scheduled::default())
         .manage(MonitorState::default())
         .manage(ThemeState::default())
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
@@ -957,11 +1353,29 @@ fn main() {
     builder::<tauri::Wry>()
         // A second launch (Dock click, login item, `open`) shows the running app instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
         ))
         .setup(|app| {
+            // Scheduled re-scans and the weekly summary: one background pass a minute, starting a
+            // little after launch so startup is not slowed. It only ever READS (a scan moves
+            // nothing) and shows a notification; it does nothing at all unless a profile has a
+            // schedule or the weekly summary is switched on.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                use tauri_plugin_notification::NotificationExt;
+                std::thread::sleep(Duration::from_secs(45));
+                loop {
+                    let h = handle.clone();
+                    let notify = move |title: &str, body: &str| {
+                        let _ = h.notification().builder().title(title).body(body).show();
+                    };
+                    scheduler_tick(&handle, now_unix(), &notify);
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
             // The tray is a convenience. If the system refuses it (no tray on this desktop, or a
             // broken icon), the app must still open instead of failing to start at all.
             match setup_tray(app) {
@@ -1012,11 +1426,13 @@ mod tests {
             .manage(ScanState::default())
             .manage(KnownProjects::default())
             .manage(LastScan::default())
+            .manage(Extras::default())
+            .manage(Scheduled::default())
             .manage(MonitorState::default())
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
-                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
@@ -1295,6 +1711,264 @@ mod tests {
         let h = call(&app, "hygiene", json!({})).expect("hygiene");
         assert_eq!(h["items"].as_array().unwrap().len(), 0);
         assert!(h["unusual"].is_array());
+    }
+
+    fn confirm(answer: &str) {
+        std::env::set_var("NEXUS_CONFIRM_FOR_TESTS", answer);
+    }
+
+    #[test]
+    fn the_secret_check_cannot_run_until_the_user_confirms_it_natively_and_can_be_turned_off() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        let key = ["AKIA", "ABCDEFGH", "IJKLMNOP"].concat();
+        write(&root, "proj/package.json", b"{}");
+        write(&root, "proj/config.txt", format!("aws = {key}\n").as_bytes());
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).expect("scan");
+        let path = root.join("proj");
+        // OFF by default: refused, and it says why
+        assert_eq!(call(&app, "settings_get", json!({})).unwrap()["secret_scan_enabled"], false);
+        let e = call(&app, "secret_check", json!({ "path": &path })).unwrap_err();
+        assert!(e.to_string().contains("switched off"), "{e}");
+        // the user says NO in the native window: it stays off, and the check still refuses
+        confirm("no");
+        let e = call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap_err();
+        assert!(e.to_string().contains("stays off"), "{e}");
+        assert_eq!(call(&app, "settings_get", json!({})).unwrap()["secret_scan_enabled"], false);
+        assert!(call(&app, "secret_check", json!({ "path": &path })).is_err());
+        // the user says YES: it works, and the answer has the place and kind but never the value
+        confirm("yes");
+        assert_eq!(call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap()["secret_scan_enabled"], true);
+        let r = call(&app, "secret_check", json!({ "path": &path })).expect("check");
+        assert_eq!(r["findings"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r["findings"][0]["kind"], "AWS access key");
+        assert_eq!(r["findings"][0]["line"], 1);
+        assert!(!r.to_string().contains(&key) && !r.to_string().contains("IJKLMNOP"), "the key value leaked: {r}");
+        // a folder that is not a scanned project is refused even with consent
+        let outside = d.path().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        let e = call(&app, "secret_check", json!({ "path": &outside })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "{e}");
+        // turning it OFF needs no confirmation and takes effect at once
+        confirm("no");
+        assert_eq!(call(&app, "settings_set_secret_scan", json!({ "enabled": false })).unwrap()["secret_scan_enabled"], false);
+        assert!(call(&app, "secret_check", json!({ "path": &path })).unwrap_err().to_string().contains("switched off"));
+        std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
+    #[test]
+    fn the_settings_file_is_read_on_every_check_so_editing_it_to_off_stops_the_check() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        write(&root, "proj/a.txt", b"hello");
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        confirm("yes");
+        call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap();
+        assert!(call(&app, "secret_check", json!({ "path": root.join("proj") })).is_ok());
+        // someone (or the user) switches it off in the file; no restart needed
+        std::fs::write(settings_path(), br#"{"secret_scan_enabled": false}"#).unwrap();
+        assert!(call(&app, "secret_check", json!({ "path": root.join("proj") })).is_err());
+        // a broken file also means off
+        std::fs::write(settings_path(), b"garbage").unwrap();
+        assert!(call(&app, "secret_check", json!({ "path": root.join("proj") })).is_err());
+        std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
+    #[test]
+    fn restore_one_file_through_ipc_only_for_files_in_that_batch() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "a.txt", b"A");
+        write(&root, "b.txt", b"B");
+        let app = app();
+        let ex = call(&app, "archive_execute", json!({ "files": [root.join("a.txt"), root.join("b.txt")], "roots": [&root] })).unwrap();
+        let id = ex["batch_id"].as_str().unwrap().to_string();
+        let r = call(&app, "archive_undo_file", json!({ "batchId": id, "original": root.join("a.txt") })).unwrap();
+        assert_eq!(r["restored"], 1);
+        assert!(root.join("a.txt").exists() && !root.join("b.txt").exists());
+        // a file that is not in the batch, or already restored, is refused
+        for bad in [root.join("a.txt"), d.path().join("other.txt"), std::path::PathBuf::from("/etc/passwd")] {
+            let e = call(&app, "archive_undo_file", json!({ "batchId": id, "original": bad })).unwrap_err();
+            assert!(e.to_string().contains("not in that batch"), "{e}");
+        }
+        let e = call(&app, "archive_undo_file", json!({ "batchId": "../x", "original": root.join("b.txt") })).unwrap_err();
+        assert!(e.to_string().contains("invalid batch id"), "{e}");
+    }
+
+    #[test]
+    fn profiles_save_scan_and_delete_through_ipc_and_take_folders_from_the_saved_file() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/proj/package.json", b"{}");
+        write(&root, "w/proj/readme.txt", b"hello");
+        let app = app();
+        assert_eq!(call(&app, "profiles_get", json!({})).unwrap().as_array().unwrap().len(), 0);
+        let e = call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("nope")], "schedule": "off" })).unwrap_err();
+        assert!(e.to_string().contains("Not a readable folder"), "{e}");
+        let p = call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        assert_eq!(p[0]["name"], "Work");
+        assert_eq!(p[0]["schedule"], "daily");
+        assert_eq!(p[0]["missing"].as_array().unwrap().len(), 0);
+        // a schedule the code does not know is refused by the type, not guessed
+        assert!(call(&app, "profiles_save", json!({ "name": "x", "folders": [root.join("w")], "schedule": "every-second" })).is_err());
+        // scanning by name uses the SAVED folders
+        let r = call(&app, "profiles_scan", json!({ "name": "work" })).expect("scan profile");
+        assert!(r["projects"].as_array().unwrap().iter().any(|p| p["name"] == "proj"), "{r}");
+        let after = call(&app, "profiles_get", json!({})).unwrap();
+        assert!(after[0]["last_scanned"].is_i64(), "the scan time is recorded");
+        assert!(call(&app, "profiles_scan", json!({ "name": "ghost" })).unwrap_err().to_string().contains("no longer exists"));
+        // a missing folder is reported, and a profile whose folders are ALL gone says so
+        std::fs::remove_dir_all(root.join("w")).unwrap();
+        let after = call(&app, "profiles_get", json!({})).unwrap();
+        assert_eq!(after[0]["missing"].as_array().unwrap().len(), 1);
+        let e = call(&app, "profiles_scan", json!({ "name": "Work" })).unwrap_err();
+        assert!(e.to_string().contains("None of this profile's folders"), "{e}");
+        assert_eq!(call(&app, "profiles_delete", json!({ "name": "WORK" })).unwrap().as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn backup_and_images_commands_need_a_scan_and_have_every_field_the_ui_reads() {
+        let (_g, d, _r) = data_env();
+        let app = app();
+        assert!(call(&app, "backup_check_run", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        assert!(call(&app, "images_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        let img = {
+            let im = image::ImageBuffer::from_fn(120, 90, |x, y| image::Rgb([(x * 2) as u8, (y * 2) as u8, ((x + y) % 255) as u8]));
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgb8(im).write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+            buf
+        };
+        write(&root, "pics/a.png", &img);
+        write(&root, "pics/b.png", &img);
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        let b = call(&app, "backup_check_run", json!({})).unwrap();
+        for k in ["path", "name", "risk", "reasons"] {
+            assert!(b[0].get(k).is_some(), "missing `{k}`: {b}");
+        }
+        assert_eq!(b[0]["risk"], "at_risk", "a plain folder with no git and no sync");
+        let i = call(&app, "images_find", json!({})).unwrap();
+        for k in ["groups", "images_checked", "images_unreadable", "images_flat", "truncated"] {
+            assert!(i.get(k).is_some(), "missing `{k}`: {i}");
+        }
+        assert_eq!(i["groups"].as_array().unwrap().len(), 1, "{i}");
+        for k in ["path", "size", "width", "height"] {
+            assert!(i["groups"][0]["members"][0].get(k).is_some(), "missing `{k}`");
+        }
+        // an absurd distance is accepted and clamped, not an error
+        assert!(call(&app, "images_find", json!({ "maxDistance": 100000 })).is_ok());
+    }
+
+    #[test]
+    fn two_heavy_checks_never_run_at_the_same_time() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        let extras = app.state::<Extras>();
+        let first = take_busy(&extras).expect("first");
+        assert!(take_busy(&extras).unwrap_err().contains("still running"));
+        drop(first);
+        assert!(take_busy(&extras).is_ok(), "released when the first finishes (also on error)");
+    }
+
+    // ---- the scheduler and the weekly summary
+
+    fn handle(app: &tauri::App<MockRuntime>) -> tauri::AppHandle<MockRuntime> {
+        let _ = app.get_webview_window("main").unwrap_or_else(|| WebviewWindowBuilder::new(app, "main", Default::default()).build().unwrap());
+        app.handle().clone()
+    }
+
+    #[test]
+    fn a_scheduled_profile_is_scanned_once_when_due_and_its_result_waits_for_the_interface() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/proj/package.json", b"{}");
+        let app = app();
+        let h = handle(&app);
+        call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        let notes = std::cell::RefCell::new(Vec::<String>::new());
+        let notify = |t: &str, b: &str| notes.borrow_mut().push(format!("{t}|{b}"));
+        let now = now_unix();
+        assert_eq!(scheduler_tick(&h, now, &notify), Tick::Scanned("Work".into()));
+        // marked as scanned: the next pass has nothing due
+        assert_eq!(scheduler_tick(&h, now + 60, &notify), Tick::Idle);
+        // the result waits; taking it makes it the last scan, once
+        let v = call(&app, "scheduled_result_take", json!({})).unwrap();
+        assert_eq!(v["profile"], "Work");
+        assert!(v["report"]["projects"].as_array().unwrap().iter().any(|p| p["name"] == "proj"));
+        assert!(call(&app, "scheduled_result_take", json!({})).unwrap().is_null(), "handed over once");
+        assert!(call(&app, "search", json!({ "query": "proj" })).is_ok(), "now search works from it");
+        // a day later it is due again
+        assert_eq!(scheduler_tick(&h, now + 86_400 + 5, &notify), Tick::Scanned("Work".into()));
+        assert!(notes.borrow().is_empty(), "scans never notify");
+    }
+
+    #[test]
+    fn a_scheduled_scan_is_skipped_while_a_scan_is_running_and_not_marked_done() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/a.txt", b"x");
+        let app = app();
+        let h = handle(&app);
+        call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Busy);
+        assert!(load_profiles(&profiles_path()).profiles[0].last_scanned.is_none(), "not marked: it will be retried");
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Scanned("Work".into()));
+    }
+
+    #[test]
+    fn a_profile_whose_drive_is_unplugged_is_not_retried_every_minute() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/a.txt", b"x");
+        let app = app();
+        let h = handle(&app);
+        call(&app, "profiles_save", json!({ "name": "Usb", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        std::fs::remove_dir_all(root.join("w")).unwrap();
+        let now = now_unix();
+        assert_eq!(scheduler_tick(&h, now, &|_, _| {}), Tick::Scanned("Usb".into()));
+        assert_eq!(scheduler_tick(&h, now + 60, &|_, _| {}), Tick::Idle, "marked, so it waits for the next interval");
+        assert!(call(&app, "scheduled_result_take", json!({})).unwrap().is_null(), "no result to show");
+    }
+
+    #[test]
+    fn the_weekly_summary_is_off_by_default_sent_once_a_week_and_silent_when_quiet() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        let h = handle(&app);
+        let notes = std::cell::RefCell::new(Vec::<String>::new());
+        let notify = |t: &str, b: &str| notes.borrow_mut().push(format!("{t}|{b}"));
+        let now = 1_800_000_000;
+        // off by default: nothing, ever
+        assert_eq!(scheduler_tick(&h, now, &notify), Tick::Idle);
+        assert!(notes.borrow().is_empty());
+        // switched on, but nothing worth saying: the week is used up and no notification is shown
+        call(&app, "settings_set_summary", json!({ "enabled": true })).unwrap();
+        assert_eq!(scheduler_tick(&h, now, &notify), Tick::SummaryQuiet);
+        assert!(notes.borrow().is_empty());
+        assert_eq!(scheduler_tick(&h, now + 3600, &notify), Tick::Idle, "already handled this week");
+        // something to say: a rule has files waiting (a real monitor over a real folder)
+        let root = nexus_core::canonicalize(_d.path()).unwrap();
+        write(&root, "W/a.pdf", b"1");
+        call(&app, "rules_save", json!({ "rules": [pdf_rule(&root.join("W"), &root.join("X"), true)] })).unwrap();
+        let m = Monitor::start(rules_path(), Duration::from_millis(50), Duration::from_secs(3600), |_| {});
+        let t0 = Instant::now();
+        while m.status().pending == 0 && t0.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(20)); }
+        *app.state::<MonitorState>().monitor.lock().unwrap() = Some(m);
+        let next_week = now + 8 * 86_400;
+        assert_eq!(scheduler_tick(&h, next_week, &notify), Tick::SummarySent);
+        let n = notes.borrow().clone();
+        assert_eq!(n.len(), 1);
+        assert!(n[0].starts_with("NEXUS weekly summary|") && n[0].contains("1 file waiting for your rules"), "{n:?}");
+        assert_eq!(scheduler_tick(&h, next_week + 60, &notify), Tick::Idle, "once a week");
+        // switching it off again stops it
+        call(&app, "settings_set_summary", json!({ "enabled": false })).unwrap();
+        assert_eq!(scheduler_tick(&h, next_week + 8 * 86_400, &notify), Tick::Idle);
     }
 
     #[test]
