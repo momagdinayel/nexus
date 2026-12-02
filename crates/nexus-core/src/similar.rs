@@ -34,7 +34,7 @@ fn base_key(stem: &str, re: &Regex) -> String {
 
 pub fn find_similar(files: &[FileEntry]) -> Vec<SimilarGroup> {
     let marker = Regex::new(
-        r"(?i)([ _\-.]*(\(\d+\)|v\d+(\.\d+)*|final|copy|backup|bak|old|new|draft|rev\d*))$",
+        r"(?i)(?:[ _\-.]*[(\[]\s*(?:\d+|v\d+(?:\.\d+)*|final|copy|backup|bak|old|new|draft|rev\d*)(?:[ _\-.]*\d+)?\s*[)\]]|[ _\-.]+(?:v\d+(?:\.\d+)*|final|copy|backup|bak|old|new|draft|rev\d*)(?:[ _\-.]*\d+)?)$",
     )
     .unwrap();
 

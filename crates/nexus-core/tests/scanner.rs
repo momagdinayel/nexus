@@ -135,6 +135,37 @@ fn similar_names_are_candidates_and_never_cross_folders() {
 }
 
 #[test]
+fn bracketed_version_and_copy_markers_group_with_the_original() {
+    let d = tempfile::tempdir().unwrap();
+    w(d.path(), "A/report.txt", b"1");
+    w(d.path(), "A/report (copy).txt", b"22");
+    w(d.path(), "A/report (final).txt", b"333");
+    w(d.path(), "A/report [v2].txt", b"4444");
+    w(d.path(), "B/plan_v1 (copy).txt", b"1");
+    w(d.path(), "B/plan_v2 (copy).txt", b"22");
+    w(d.path(), "C/notes.txt", b"1");
+    w(d.path(), "C/notes (copy 2).txt", b"22");
+    let r = scan(d.path());
+    let s = find_similar(&r.files);
+    let by = |b: &str| s.iter().find(|g| g.base == b && g.kind == SimilarKind::VersionedName).map(|g| g.paths.len());
+    assert_eq!(by("report"), Some(4), "{s:?}");
+    assert_eq!(by("plan"), Some(2), "{s:?}");
+    assert_eq!(by("notes"), Some(2), "{s:?}");
+}
+
+#[test]
+fn words_that_only_contain_a_marker_are_not_stripped() {
+    let d = tempfile::tempdir().unwrap();
+    w(d.path(), "A/recopy.txt", b"1");
+    w(d.path(), "A/re.txt", b"22");
+    w(d.path(), "A/finalist.txt", b"1");
+    w(d.path(), "A/finalist (copyright).txt", b"22");
+    let r = scan(d.path());
+    let s = find_similar(&r.files);
+    assert!(s.iter().all(|g| g.kind != SimilarKind::VersionedName), "{s:?}");
+}
+
+#[test]
 fn archive_beside_extracted_folder_is_flagged() {
     let d = tempfile::tempdir().unwrap();
     w(d.path(), "Apidog.zip", b"zipbytes");
