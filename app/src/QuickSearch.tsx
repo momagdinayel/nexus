@@ -16,8 +16,19 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
   const [idx, setIdx] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
+  const box = useRef<HTMLDivElement>(null);
+  const opener = useRef<Element | null>(null);
 
-  useEffect(() => { if (open) { setQ(""); setRes(null); setErr(null); setIdx(0); setTimeout(() => input.current?.focus(), 0); } }, [open]);
+  useEffect(() => {
+    if (open) {
+      opener.current = document.activeElement; // where focus goes back to when this closes
+      setQ(""); setRes(null); setErr(null); setIdx(0);
+      setTimeout(() => input.current?.focus(), 0);
+    } else if (opener.current instanceof HTMLElement && document.contains(opener.current)) {
+      opener.current.focus();
+      opener.current = null;
+    }
+  }, [open]);
 
   // Search as you type, but only the newest answer is kept (a slow reply must not overwrite a newer one).
   useEffect(() => {
@@ -46,7 +57,15 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
   if (!open) return null;
   return (
     <div className="qs-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="qs" role="dialog" aria-modal="true" aria-label="Quick search">
+      <div className="qs" ref={box} role="dialog" aria-modal="true" aria-label="Quick search" onKeyDown={(e) => {
+        // Keep Tab inside the dialog: the page behind it is not reachable while it is open.
+        if (e.key !== "Tab") return;
+        const items = box.current?.querySelectorAll<HTMLElement>("input, button, [tabindex]:not([tabindex='-1'])");
+        if (!items || items.length === 0) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }}>
         <input
           ref={input} className="qs-input" value={q} placeholder="Find a file or project from your last scan…"
           aria-label="Search" aria-controls="qs-list" aria-activedescendant={rows[idx] ? `qs-${idx}` : undefined}

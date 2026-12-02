@@ -4032,3 +4032,213 @@ fn picture_decoding_memory_is_bounded_whatever_the_number_of_cores() {
     let mut c = HashCache::memory();
     assert!(find_similar_images(&files, &mut c, 6, &ScanControl::new()).is_ok());
 }
+
+// ======================= review round (code-review / security-review / verify) =================
+
+fn leak_lines(lines: &[String]) -> Vec<usize> {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "p/cfg.txt", lines.join("\n").as_bytes());
+    leak_scan(&r).findings.iter().map(|f| f.line).collect()
+}
+
+#[test]
+fn real_looking_passwords_that_start_or_end_with_symbols_are_still_found() {
+    // Passwords often start with !, #, @, $, %, & or * and often contain parentheses.
+    let real = [
+        fake(&["password = !Qx9Lm", "2Pw7z"]),
+        fake(&["password = #Tr0ub", "4dor9x"]),
+        fake(&["password = @dm1n_", "P4ss!"]),
+        fake(&["password = *Abc12", "345!"]),
+        fake(&["password = &Vb7Rn", "2Xd9q"]),
+        fake(&["password = %Zq8Lm", "2Pw9Vb"]),
+        fake(&["password = P@ss(w0r", "d)42"]),
+        fake(&["password = Zq8Lm2P", "w9Vb]"]),
+        fake(&["password = Zq8Lm2P", "w9Vb}"]),
+        fake(&["db.password: Zq8Lm2P", "w9Vb>"]),
+        fake(&["password = Tr0ub4d", "or-none-9x"]),
+        fake(&["password = Tr0ub4d", "or-your-9x"]),
+        fake(&["password = Zq8Lm2.", "env.9Vb"]),
+        fake(&["password = Summer.Winter", "2026"]),
+    ];
+    let found = leak_lines(&real);
+    let missed: Vec<usize> = (1..=real.len()).filter(|i| !found.contains(i)).collect();
+    assert!(missed.is_empty(), "real-looking passwords were not found on lines {missed:?}: {:?}", missed.iter().map(|i| real[*i - 1].split('=').next().unwrap_or("")).collect::<Vec<_>>());
+}
+
+#[test]
+fn references_tags_and_templates_are_still_not_flagged_after_that_fix() {
+    let refs: Vec<String> = [
+        "password = $DB_PASS_FROM_ENV_X1", "password = ${DB_PASS_FROM_ENV}", "secret: %SECRET_VALUE_FROM_ENV%",
+        "token = {{ vault_token_value_9 }}", "api_key = @Value(\"${api.key.prop}\")", "secret = <REPLACE_WITH_REAL_SECRET_1>",
+        "password: [REDACTED_PASSWORD_VALUE_1]", "password: !secret db_password_value", "password: !vault encrypted_value_x",
+        "password: !Ref DatabasePasswordParam", "password: *default_password_anchor", "password: &default_password_anchor",
+        "password = os.environ.get('DB_PASSWORD')", "password = process.env.DB_PASSWORD_V2", "password = config.database.password2",
+        "password = getenv(\"DB_PASSWORD\")", "password = settings.DB_PASSWORD", "password = secrets.token_hex(16)",
+        "password = form.password.value", "secret = your_secret_goes_here", "password = YOUR_PASSWORD_HERE",
+        "password = changeme", "password = placeholder_value", "token = example_token_value", "password = None", "secret = null_value_x",
+    ].iter().map(|s| s.to_string()).collect();
+    let found = leak_lines(&refs);
+    assert!(found.is_empty(), "false alarms on lines {found:?}: {:?}", found.iter().map(|i| &refs[*i - 1]).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_secret_on_a_long_but_ordinary_line_is_found_and_a_skipped_line_is_counted() {
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    // a compact one-line JSON config of about 9 KB: ordinary for a service-account file
+    let pad = "\"k\":\"v\",".repeat(1100);
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "p/compact.json", format!("{{{pad}\"aws\":\"{aws}\"}}").as_bytes());
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), 1, "a 9 KB line must be checked: {rep:?}");
+    // a truly huge line is skipped, and the report SAYS it was (never "all clear" after silently skipping)
+    let huge = format!("{}{aws}", "z".repeat(200_000));
+    w(&r, "q/huge.txt", huge.as_bytes());
+    let rep = leak_scan(&r);
+    assert!(rep.long_lines_skipped >= 1, "skipped lines must be counted: {rep:?}");
+}
+
+#[test]
+fn updating_one_setting_never_undoes_another_that_changed_in_the_meantime() {
+    // The weekly summary reads the settings, does slow work, then records "this week was shown".
+    // If the user switched the secret check OFF in between, writing back the old copy would turn
+    // it back ON without their confirmation.
+    let d = tempfile::tempdir().unwrap();
+    let f = settings_file(d.path());
+    save_settings(&f, &Settings { secret_scan_enabled: true, weekly_summary_enabled: true, last_summary_week: None }).unwrap();
+    let stale = load_settings(&f); // what a slow task is holding
+    assert!(stale.secret_scan_enabled);
+    // the user turns the secret check off while that task is busy
+    update_settings(&f, |s| s.secret_scan_enabled = false).unwrap();
+    // the slow task now records its week through the safe path, not by writing its stale copy
+    update_settings(&f, |s| s.last_summary_week = Some(42)).unwrap();
+    let now = load_settings(&f);
+    assert!(!now.secret_scan_enabled, "the user's OFF must survive");
+    assert_eq!(now.last_summary_week, Some(42));
+    assert!(now.weekly_summary_enabled);
+}
+
+#[test]
+fn concurrent_updates_to_different_settings_all_land() {
+    let d = tempfile::tempdir().unwrap();
+    let f = std::sync::Arc::new(settings_file(d.path()));
+    save_settings(&f, &Settings::default()).unwrap();
+    let mut hs = Vec::new();
+    for i in 0..8 {
+        let f = f.clone();
+        hs.push(std::thread::spawn(move || {
+            for _ in 0..25 {
+                update_settings(&f, |s| match i % 3 { 0 => s.weekly_summary_enabled = true, 1 => s.last_summary_week = Some(i as i64), _ => s.secret_scan_enabled = true }).unwrap();
+            }
+        }));
+    }
+    for h in hs { h.join().unwrap(); }
+    let s = load_settings(&f);
+    assert!(s.weekly_summary_enabled && s.secret_scan_enabled && s.last_summary_week.is_some(), "{s:?}");
+}
+
+#[test]
+fn updating_a_damaged_settings_file_starts_from_all_off_and_keeps_the_rest_safe() {
+    let d = tempfile::tempdir().unwrap();
+    let f = settings_file(d.path());
+    fs::write(&f, b"{ garbage").unwrap();
+    update_settings(&f, |s| s.weekly_summary_enabled = true).unwrap();
+    let s = load_settings(&f);
+    assert!(s.weekly_summary_enabled && !s.secret_scan_enabled, "{s:?}");
+}
+
+#[test]
+fn zz_measure_search_on_a_million_files() {
+    let files: Vec<FileEntry> = (0..1_000_000).map(|i| fe(&format!("/Users/me/Code/project{}/src/module{}/file{i}.txt", i % 900, i % 77), 1, i as i64)).collect();
+    let t = std::time::Instant::now();
+    let r = search_files(&files, "file99999", 30);
+    eprintln!("SEARCH 1M files, one word: {:?} ({} hits)", t.elapsed(), r.len());
+    let t = std::time::Instant::now();
+    let r = search_files(&files, "project5 module3 file", 30);
+    eprintln!("SEARCH 1M files, three words: {:?} ({} hits)", t.elapsed(), r.len());
+    let t = std::time::Instant::now();
+    let _ = recent_files_in(&files, &[], 1_000_000, 7, 30);
+    eprintln!("RECENT 1M files: {:?}", t.elapsed());
+}
+
+#[test]
+fn concurrent_restores_of_different_files_in_one_batch_all_land_in_the_journal() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let names: Vec<String> = (0..12).map(|i| format!("f{i}.txt")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"x" as &[u8])).collect();
+    let (scan, arch, id) = archived_batch(&r, &files);
+    let mut hs = Vec::new();
+    for n in names.clone() {
+        let (arch, id, p) = (arch.clone(), id.clone(), scan.join(&n));
+        hs.push(std::thread::spawn(move || undo_file(&arch, &id, &p)));
+    }
+    for h in hs { let _ = h.join().unwrap(); }
+    // every file is back on disk ...
+    for n in &names { assert!(scan.join(n).exists(), "{n} was not restored"); }
+    // ... so the journal must say NOTHING is left in the archive. A lost update would leave entries
+    // that point at files which are no longer there.
+    let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
+    assert!(b.moves.is_empty() && b.undone, "the journal still lists {} files that were restored: {:?}", b.moves.len(), b.moves.iter().map(|m| m.from.file_name().unwrap().to_owned()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_profile_saved_while_the_scheduler_marks_another_scanned_is_never_lost() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    for n in ["a", "b"] { fs::create_dir_all(r.join(n)).unwrap(); }
+    let f = std::sync::Arc::new(profiles_file(&r));
+    let mut seed = Profiles::default();
+    upsert_profile(&mut seed, "First", &[r.join("a")], Schedule::Daily).unwrap();
+    save_profiles(&f, &seed).unwrap();
+    let mut hs = Vec::new();
+    for i in 0..6 {
+        let (f, r) = (f.clone(), r.clone());
+        hs.push(std::thread::spawn(move || {
+            for k in 0..15 {
+                if i % 2 == 0 {
+                    update_profiles(&f, |p| mark_scanned(p, "First", 1000 + k)).unwrap();
+                } else {
+                    let name = format!("P{i}");
+                    update_profiles(&f, |p| { let _ = upsert_profile(p, &name, &[r.join("b")], Schedule::Off); }).unwrap();
+                }
+            }
+        }));
+    }
+    for h in hs { h.join().unwrap(); }
+    let p = load_profiles(&f);
+    for n in ["First", "P1", "P3", "P5"] { assert!(find_profile(&p, n).is_some(), "profile {n} was lost: {:?}", p.profiles.iter().map(|x| &x.name).collect::<Vec<_>>()); }
+    assert!(find_profile(&p, "First").unwrap().last_scanned.is_some());
+}
+
+#[test]
+fn whole_batch_undo_rejects_the_same_hostile_ids_as_single_file_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (_scan, arch, _id) = archived_batch(&r, &[("a.txt", b"A")]);
+    for id in ["../x", "a/b", "..", "a\\b", "..\\..\\x", ""] {
+        assert!(undo_batch(&arch, id).unwrap_err().contains("invalid batch id"), "{id:?}");
+    }
+}
+
+#[test]
+fn a_whole_batch_undo_racing_a_single_file_restore_leaves_a_correct_journal() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let names: Vec<String> = (0..10).map(|i| format!("g{i}.txt")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"y" as &[u8])).collect();
+    let (scan, arch, id) = archived_batch(&r, &files);
+    let (a1, i1) = (arch.clone(), id.clone());
+    let whole = std::thread::spawn(move || undo_batch(&a1, &i1));
+    let mut hs = Vec::new();
+    for n in names.iter().take(5) {
+        let (arch, id, p) = (arch.clone(), id.clone(), scan.join(n));
+        hs.push(std::thread::spawn(move || undo_file(&arch, &id, &p)));
+    }
+    let _ = whole.join().unwrap();
+    for h in hs { let _ = h.join().unwrap(); }
+    for n in &names { assert!(scan.join(n).exists(), "{n} is neither restored nor safe in the archive"); }
+    let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
+    assert!(b.moves.is_empty() && b.undone, "journal out of step with the disk: {:?}", b.moves.len());
+}

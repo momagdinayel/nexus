@@ -235,3 +235,15 @@ fn human(n: u64) -> String {
     }
     format!("{v:.1} {}", u[i])
 }
+
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Change the profiles safely: under a lock, re-read the file as it is NOW, apply `change`, save.
+/// Never save a copy loaded earlier; the scheduler and the interface both write this file.
+pub fn update_profiles(file: &Path, change: impl FnOnce(&mut Profiles)) -> std::io::Result<Profiles> {
+    let _g = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut p = load_profiles(file);
+    change(&mut p);
+    save_profiles(file, &p)?;
+    Ok(p)
+}

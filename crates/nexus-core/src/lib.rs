@@ -72,7 +72,7 @@ pub use pins::{add_pin, load_pins, pins_file, remove_pin, save_pins, Pins, MAX_P
 pub use snapshot::{diff_snapshots, load_snapshot, record_scan, save_snapshot, snapshot_file, take_snapshot, ChangeReport, FolderGrowth, Snapshot};
 pub use updates::{check_for_update, interpret, open_releases_command, is_newer, parse_version, UpdateInfo, LATEST_RELEASE_API, RELEASES_PAGE};
 pub use leaks::{scan_project_for_secrets, Finding, LeakReport, MAX_FINDINGS};
-pub use settings::{load_settings, save_settings, settings_file, SecretScanConsent, Settings};
+pub use settings::{load_settings, save_settings, update_settings, settings_file, SecretScanConsent, Settings};
 pub use backup::{backup_check, classify as classify_backup, synced_provider, BackupFacts, BackupItem, Risk};
 pub use images::{find_similar_images, ImageGroup, ImageMember, ImageReport, DEFAULT_MAX_DISTANCE};
-pub use profiles::{delete_profile, find_profile, load_profiles, mark_scanned, next_due, profiles_file, save_profiles, summary_due, summary_text, upsert_profile, week_of, Profile, Profiles, Schedule, SummaryFacts, MAX_PROFILES};
+pub use profiles::{delete_profile, find_profile, load_profiles, mark_scanned, next_due, profiles_file, save_profiles, update_profiles, summary_due, summary_text, upsert_profile, week_of, Profile, Profiles, Schedule, SummaryFacts, MAX_PROFILES};

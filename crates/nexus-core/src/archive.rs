@@ -267,6 +267,12 @@ pub fn copy_verify_remove_with(from: &Path, to: &Path, io: &dyn MoveIo) -> Resul
     Ok(())
 }
 
+/// Restoring changes a batch's journal (read it, move files, write it back). Two restores at the
+/// same time (a double click, a second window, the app and the command line) would each write back
+/// their own copy and the last one would win, leaving the journal listing files that are already
+/// restored. One restore at a time per process; the lock covers the whole read-move-write.
+static RESTORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn write_journal(archive_root: &Path, j: &Journal) -> Result<(), String> {
     let dir = journal_dir(archive_root);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -401,6 +407,7 @@ pub fn undo_file(archive_root: &Path, batch_id: &str, original: &Path) -> Result
     if batch_id.is_empty() || batch_id.contains(['/', '\\']) || batch_id.contains("..") {
         return Err("invalid batch id".into());
     }
+    let _lock = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = journal_dir(archive_root).join(format!("{batch_id}.json"));
     let mut j: Journal =
         serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?)
@@ -442,9 +449,12 @@ pub fn undo_file(archive_root: &Path, batch_id: &str, original: &Path) -> Result
 /// Put every file of a batch back where it came from. Never overwrites: if the
 /// original location is occupied now, that file is reported and left in the archive.
 pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, String> {
-    if batch_id.contains('/') || batch_id.contains("..") {
+    // The same check as `undo_file`: a backslash is a folder separator on Windows, and an empty id
+    // would name the journal folder itself.
+    if batch_id.is_empty() || batch_id.contains(['/', '\\']) || batch_id.contains("..") {
         return Err("invalid batch id".into());
     }
+    let _lock = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = journal_dir(archive_root).join(format!("{batch_id}.json"));
     let mut j: Journal =
         serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?)

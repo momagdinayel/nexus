@@ -257,7 +257,7 @@ async fn scan(
 
 /// Open a project from the last scan in an editor / terminal / file manager. The UI names one of
 /// four fixed openers; it never supplies a program or flags.
-#[tauri::command]
+#[tauri::command(async)]
 fn project_open(path: String, opener: String, known: tauri::State<'_, KnownProjects>) -> Result<(), String> {
     let opener = parse_opener(&opener).ok_or_else(|| "Unknown way of opening a project.".to_string())?;
     let project = known_project(&known, &path)?;
@@ -368,7 +368,7 @@ fn archive_batches() -> Vec<Journal> {
     list_batches(&archive_root())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn archive_undo(batch_id: String) -> Result<UndoResult, String> {
     undo_batch(&archive_root(), &batch_id)
 }
@@ -408,9 +408,22 @@ async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTi
     .map_err(|e| e.to_string())
 }
 
+/// A path that is safe to hand to the file manager: absolute, no control characters and no quote.
+/// (On Windows the path goes into one Explorer argument inside quotes; a quote or a line break
+/// would let a crafted string add options. A name with a quote cannot exist on Windows anyway.)
+fn is_plain_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() < 32_768
+        && !s.chars().any(|c| c.is_control() || c == '"')
+        && std::path::Path::new(s).is_absolute()
+}
+
 /// Show a file in Finder (reveal, never open or run it).
 #[tauri::command]
 fn reveal_in_finder(path: String) -> Result<(), String> {
+    if !is_plain_path(&path) {
+        return Err("That is not a path NEXUS can show.".into());
+    }
     let p = PathBuf::from(&path);
     if !p.exists() {
         return Err("File no longer exists.".into());
@@ -502,7 +515,7 @@ struct SearchResult {
 }
 
 /// Quick search over the LAST scan's list. Answers from memory; reads nothing from disk.
-#[tauri::command]
+#[tauri::command(async)]
 fn search(query: String, last: tauri::State<'_, LastScan>) -> Result<SearchResult, String> {
     let d = last_scan(&last)?;
     Ok(SearchResult {
@@ -511,14 +524,14 @@ fn search(query: String, last: tauri::State<'_, LastScan>) -> Result<SearchResul
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn recent(days: u32, last: tauri::State<'_, LastScan>) -> Result<Vec<Hit>, String> {
     let d = last_scan(&last)?;
     Ok(recent_files_in(&d.files, &d.roots, now_unix(), days.clamp(1, 365), 30))
 }
 
 /// Show a file the last scan found in the file manager (reveal; never opens or runs it).
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_known(path: String, last: tauri::State<'_, LastScan>) -> Result<(), String> {
     let d = last_scan(&last)?;
     let f = known_file(&d, &path).ok_or_else(|| "That file is not from the last scan.".to_string())?;
@@ -583,7 +596,7 @@ fn pins_remove(path: String) -> Result<Vec<PinView>, String> {
 }
 
 /// Open a pinned folder in the file manager. Only a path that IS pinned is accepted.
-#[tauri::command]
+#[tauri::command(async)]
 fn pins_open(path: String) -> Result<(), String> {
     let p = load_pins(&pins_path());
     let want = nexus_core::platform::comparable(&PathBuf::from(&path));
@@ -716,10 +729,7 @@ fn settings_get() -> Settings {
 /// turning it ON is confirmed by the operating system, not by the interface.)
 #[tauri::command]
 fn settings_set_summary(enabled: bool) -> Result<Settings, String> {
-    let mut s = load_settings(&settings_path());
-    s.weekly_summary_enabled = enabled;
-    save_settings(&settings_path(), &s).map_err(|e| format!("Could not save the setting: {e}"))?;
-    Ok(s)
+    update_settings(&settings_path(), |s| s.weekly_summary_enabled = enabled).map_err(|e| format!("Could not save the setting: {e}"))
 }
 
 /// Ask the user to confirm, in a native window the web page cannot click, before the secret check
@@ -751,10 +761,7 @@ async fn settings_set_secret_scan(enabled: bool) -> Result<Settings, String> {
     {
         return Err("The secret check stays off.".into());
     }
-    let mut s = load_settings(&settings_path());
-    s.secret_scan_enabled = enabled;
-    save_settings(&settings_path(), &s).map_err(|e| format!("Could not save the setting: {e}"))?;
-    Ok(s)
+    update_settings(&settings_path(), |s| s.secret_scan_enabled = enabled).map_err(|e| format!("Could not save the setting: {e}"))
 }
 
 /// Check the files of one project from the last scan for secrets. Refused unless the user has
@@ -830,7 +837,7 @@ async fn images_find(
 }
 
 /// Restore one file of a batch (the original path must be one the batch's journal recorded).
-#[tauri::command]
+#[tauri::command(async)]
 fn archive_undo_file(batch_id: String, original: String) -> Result<UndoResult, String> {
     undo_file(&archive_root(), &batch_id, &PathBuf::from(original))
 }
@@ -867,18 +874,22 @@ fn profiles_get() -> Vec<ProfileView> {
 /// re-validated here (exists, is a folder), like a scan's folders are.
 #[tauri::command]
 fn profiles_save(name: String, folders: Vec<String>, schedule: Schedule) -> Result<Vec<ProfileView>, String> {
-    let mut all = load_profiles(&profiles_path());
     let folders: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
-    upsert_profile(&mut all, &name, &folders, schedule)?;
-    save_profiles(&profiles_path(), &all).map_err(|e| format!("Could not save the profile: {e}"))?;
+    // Check first (without writing), then change the file as it is NOW: the scheduler also writes it.
+    upsert_profile(&mut load_profiles(&profiles_path()), &name, &folders, schedule)?;
+    let all = update_profiles(&profiles_path(), |p| {
+        let _ = upsert_profile(p, &name, &folders, schedule);
+    })
+    .map_err(|e| format!("Could not save the profile: {e}"))?;
     Ok(profile_views(&all))
 }
 
 #[tauri::command]
 fn profiles_delete(name: String) -> Result<Vec<ProfileView>, String> {
-    let mut all = load_profiles(&profiles_path());
-    delete_profile(&mut all, &name);
-    save_profiles(&profiles_path(), &all).map_err(|e| format!("Could not save the profiles: {e}"))?;
+    let all = update_profiles(&profiles_path(), |p| {
+        delete_profile(p, &name);
+    })
+    .map_err(|e| format!("Could not save the profiles: {e}"))?;
     Ok(profile_views(&all))
 }
 
@@ -899,9 +910,7 @@ async fn profiles_scan(
     let roots = canonical_roots(&present)?;
     let pname = p.name.clone();
     let report = scan_into_state(roots, &state, &known, &last).await?;
-    let mut all = load_profiles(&profiles_path());
-    mark_scanned(&mut all, &pname, now_unix());
-    let _ = save_profiles(&profiles_path(), &all);
+    let _ = update_profiles(&profiles_path(), |p| mark_scanned(p, &pname, now_unix()));
     Ok(report)
 }
 
@@ -1260,7 +1269,7 @@ enum Tick {
 /// shows a system notification. Runs on a background thread; blocks while a scan runs.
 fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify: &dyn Fn(&str, &str)) -> Tick {
     // 1. a scheduled scan that is due
-    let mut profiles = load_profiles(&profiles_path());
+    let profiles = load_profiles(&profiles_path());
     if let Some(p) = next_due(&profiles, now) {
         let name = p.name.clone();
         let present: Vec<String> = p.folders.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
@@ -1270,8 +1279,7 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
         if busy {
             return Tick::Busy;
         }
-        mark_scanned(&mut profiles, &name, now);
-        let _ = save_profiles(&profiles_path(), &profiles);
+        let _ = update_profiles(&profiles_path(), |p| mark_scanned(p, &name, now));
         let Ok(roots) = canonical_roots(&present) else { return Tick::Scanned(name) };
         let ctl = Arc::new(ScanControl::new());
         {
@@ -1292,7 +1300,7 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
     }
 
     // 2. the weekly summary
-    let mut settings = load_settings(&settings_path());
+    let settings = load_settings(&settings_path());
     if !summary_due(settings.weekly_summary_enabled, settings.last_summary_week, now) {
         return Tick::Idle;
     }
@@ -1318,9 +1326,10 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
             },
         }
     };
-    // This week is used up whether or not there was something to say.
-    settings.last_summary_week = Some(week_of(now));
-    let _ = save_settings(&settings_path(), &settings);
+    // This week is used up whether or not there was something to say. Only this one field is
+    // written, on the file as it is now: the user may have changed a switch while the facts above
+    // were being gathered, and that must not be undone.
+    let _ = update_settings(&settings_path(), |s| s.last_summary_week = Some(week_of(now)));
     match summary_text(&facts) {
         Some((title, body)) => {
             notify(&title, &body);
@@ -2066,6 +2075,39 @@ mod tests {
         assert!(call(&app, "secret_check", json!({ "path": root.join("proj") })).unwrap_err().to_string().contains("scan is running"));
         *app.state::<ScanState>().0.lock().unwrap() = None;
         std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
+    #[test]
+    fn the_summary_task_cannot_turn_the_secret_check_back_on() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        let h = handle(&app);
+        confirm("yes");
+        call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap();
+        call(&app, "settings_set_summary", json!({ "enabled": true })).unwrap();
+        // the user switches the secret check OFF; the summary task then runs and records its week
+        call(&app, "settings_set_secret_scan", json!({ "enabled": false })).unwrap();
+        scheduler_tick(&h, 1_800_000_000, &|_, _| {});
+        let s = load_settings(&settings_path());
+        assert!(!s.secret_scan_enabled, "the summary task must never change the secret-check switch");
+        assert!(s.last_summary_week.is_some() && s.weekly_summary_enabled);
+        std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
+    #[test]
+    fn the_file_manager_is_only_given_plain_absolute_paths() {
+        assert!(is_plain_path("/Users/me/Code/app"));
+        assert!(is_plain_path(r"C:\Users\Me\Code") == cfg!(windows), "a drive path is absolute only on Windows");
+        for bad in ["", "relative/path", "./x", "../x", "/a/b\"c", "/a/b\nc", "/a\0b", "/x\" /select,\"/etc/passwd"] {
+            assert!(!is_plain_path(bad), "{bad:?} must be refused");
+        }
+        assert!(!is_plain_path(&format!("/{}", "a".repeat(40_000))));
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        for bad in ["", "relative", "/tmp/x\" /select,\"/etc"] {
+            let e = call(&app, "reveal_in_finder", json!({ "path": bad })).unwrap_err();
+            assert!(e.to_string().contains("not a path NEXUS can show"), "{bad:?}: {e}");
+        }
     }
 
     #[test]

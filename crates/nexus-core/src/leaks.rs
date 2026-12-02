@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_LINE_BYTES: usize = 4096;
+/// Longer lines are generated or minified. 32 KiB covers compact JSON and service-account files.
+const MAX_LINE_BYTES: usize = 32 * 1024;
 const MAX_PER_FILE: usize = 50;
 pub const MAX_FINDINGS: usize = 500;
 
@@ -40,6 +41,8 @@ pub struct LeakReport {
     pub files_skipped: usize,
     /// More findings existed than the limit; the list is cut.
     pub truncated: bool,
+    /// Lines too long to check (generated or minified). Counted so "nothing found" never hides them.
+    pub long_lines_skipped: usize,
 }
 
 struct Detector {
@@ -113,35 +116,95 @@ fn entropy(s: &str) -> f64 {
     -counts.values().map(|c| (c / n) * (c / n).log2()).sum::<f64>()
 }
 
-/// True for values that are obviously not a real secret: variable references, function calls,
-/// templates, placeholders and repeated characters.
+/// True when the whole value is a *reference* to a secret kept elsewhere, not the secret itself:
+/// `$DB_PASS`, `${DB_PASS}`, `%DB_PASS%`, `{{ vault_token }}`, `<your-token>`, `[REDACTED]`,
+/// `@Value("...")`, `#{var}`, a YAML tag (`!secret x`, `!Ref X`), a YAML anchor (`*name`, `&name`)
+/// or a function call (`getenv("X")`, `os.environ.get('X')`).
+///
+/// Each shape is checked as a WHOLE, never by its first or last character: real passwords often
+/// start with `! # @ * & % $` or contain brackets, and must still be reported.
+fn is_reference(v: &str) -> bool {
+    let b = v.as_bytes();
+    let ident = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    // $NAME (upper-case, the environment-variable convention) and ${...}
+    if let Some(rest) = v.strip_prefix('$') {
+        if rest.starts_with('{') && rest.ends_with('}') {
+            return true;
+        }
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+            return true;
+        }
+    }
+    // %NAME%
+    if v.len() > 2 && b[0] == b'%' && b[b.len() - 1] == b'%' && ident(&v[1..v.len() - 1]) {
+        return true;
+    }
+    // {{ template }} and #{ruby}
+    if (v.contains("{{") && v.contains("}}")) || v.starts_with("#{") {
+        return true;
+    }
+    // <tag> and [BRACKETED WORDS]
+    if v.len() > 2 && b[0] == b'<' && b[b.len() - 1] == b'>' && !v[1..v.len() - 1].contains(['<', '>']) {
+        return true;
+    }
+    if v.len() > 2 && b[0] == b'[' && b[b.len() - 1] == b']' && v[1..v.len() - 1].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ') {
+        return true;
+    }
+    // YAML tags `!secret`, `!Ref`: a bang and letters only
+    if v.len() > 1 && b[0] == b'!' && v[1..].chars().all(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    // YAML anchors / aliases `*default_password`, `&default_password`
+    if v.len() > 1 && (b[0] == b'*' || b[0] == b'&') && v[1..].chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+        return true;
+    }
+    // annotation `@Value(...)` and a call `name(...)` / `a.b.c(...)`
+    let call_head = v.find('(').map(|i| &v[..i]).filter(|h| !h.is_empty());
+    if let Some(h) = call_head {
+        let h = h.strip_prefix('@').unwrap_or(h);
+        if h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') && h.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+            return true;
+        }
+    }
+    false
+}
+
+/// True for values that are obviously not a real secret: references, placeholders and repeated
+/// characters.
 pub(crate) fn is_placeholder(value: &str, key: &str) -> bool {
     let v = value.trim_matches(|c| c == '"' || c == '\'' || c == '`');
     let l = v.to_lowercase();
     if v.is_empty() || l == key.trim_matches(|c| c == '"' || c == '\'') {
         return true;
     }
-    if v.starts_with(['$', '%', '{', '<', '[', '(', '@', '#', '*', '&', '!']) || v.ends_with([')', '}', ']', '>']) {
+    if is_reference(v) {
         return true;
     }
-    if v.contains(['(', ')']) || v.contains("{{") || v.contains("}}") || v.contains("${") || v.contains("::") {
+    // Code that reads a value from somewhere else: `process.env.X`, `config.db.password`,
+    // `os.environ[...`, `settings.X`, `secrets.X`, `env.X`, `getenv`. A PREFIX test, so a real
+    // password that merely contains one of these letters is not affected.
+    const CODE_PREFIXES: &[&str] = &["process.", "os.environ", "environ", "getenv", "config.", "settings.", "secrets.", "env.", "System.getenv", "ENV["];
+    if CODE_PREFIXES.iter().any(|p| l.starts_with(&p.to_lowercase())) {
         return true;
     }
-    const BAD_PARTS: &[&str] = &[
-        "example", "sample", "placeholder", "changeme", "change_me", "change-me", "your", "dummy", "redacted", "xxxx", "****",
-        "....", "process.", "getenv", "environ", "config.", "settings.", "secrets.", "env.", "vault", "todo", "fixme", "null",
-        "none", "undefined", "<", ">",
-    ];
-    if BAD_PARTS.iter().any(|p| l.contains(p)) {
-        return true;
-    }
-    // A name or a property chain (`form.password.value`, `user_input`, `cfg->secret`) is code that
-    // refers to a value, not the value itself. Real secrets are not made only of identifier
-    // words joined by dots, arrows or underscores.
+    // A name or a property chain (`form.password.value`, `user_input`): code that refers to a
+    // value. Real secrets are not made only of identifier words joined by dots, arrows or
+    // underscores.
     let is_chain = (v.contains('.') || v.contains("->"))
         && v.split(['.', '-', '>']).all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic() || c == '_'));
     if is_chain {
         return true;
+    }
+    // Placeholder WORDS count only when the value has no digit: `your_password_here` is a
+    // placeholder, `Tr0ub4dor-your-9x` is a password that happens to contain a word.
+    if !v.chars().any(|c| c.is_ascii_digit()) {
+        const WORDS: &[&str] = &[
+            "example", "sample", "placeholder", "changeme", "change_me", "change-me", "your", "dummy", "redacted", "xxxx", "****",
+            "....", "todo", "fixme", "null", "none", "undefined", "vault", "replace", "insert", "enter_", "secret_here", "password_here",
+        ];
+        if WORDS.iter().any(|w| l.contains(w)) {
+            return true;
+        }
     }
     if matches!(l.as_str(), "password" | "passwd" | "secret" | "token" | "true" | "false" | "test" | "nil" | "string" | "required") {
         return true;
@@ -168,28 +231,34 @@ fn skip_by_name(path: &Path) -> bool {
 }
 
 /// Scan one file's text. Returns findings (line, kind) and whether the file was skipped.
-fn scan_file(path: &Path) -> (Vec<(usize, &'static str)>, bool) {
+/// (findings, skipped_whole_file, long_lines_skipped)
+fn scan_file(path: &Path) -> (Vec<(usize, &'static str)>, bool, usize) {
     if skip_by_name(path) {
-        return (vec![], true);
+        return (vec![], true, 0);
     }
     // Never follow a link out of the project, and only plain files.
     match fs::symlink_metadata(path) {
         Ok(md) if md.is_file() && md.len() <= MAX_FILE_BYTES => {}
-        _ => return (vec![], true),
+        _ => return (vec![], true, 0),
     }
     let mut buf = Vec::new();
-    let Ok(f) = fs::File::open(path) else { return (vec![], true) };
+    let Ok(f) = fs::File::open(path) else { return (vec![], true, 0) };
     if f.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > MAX_FILE_BYTES {
-        return (vec![], true);
+        return (vec![], true, 0);
     }
     if buf.iter().take(8192).any(|b| *b == 0) {
-        return (vec![], true); // binary
+        return (vec![], true, 0); // binary
     }
     let c = compiled();
     let mut out: Vec<(usize, &'static str)> = Vec::new();
+    let mut long_lines = 0usize;
     for (i, raw) in buf.split(|b| *b == b'\n').enumerate() {
-        if raw.len() < 8 || raw.len() > MAX_LINE_BYTES {
-            continue; // too short to hold one, or a minified/generated line
+        if raw.len() < 8 {
+            continue; // too short to hold one
+        }
+        if raw.len() > MAX_LINE_BYTES {
+            long_lines += 1; // generated or minified: not checked, but counted so the report says so
+            continue;
         }
         let line = String::from_utf8_lossy(raw);
         let line = line.trim_end_matches('\r');
@@ -218,8 +287,12 @@ fn scan_file(path: &Path) -> (Vec<(usize, &'static str)>, bool) {
             break;
         }
     }
-    (out, false)
+    (out, false, long_lines)
 }
+
+/// One file's result: its findings, whether the whole file was skipped, and how many over-long
+/// lines inside it were not checked.
+type FileResult = (Vec<Finding>, bool, usize);
 
 /// Check the text files of ONE project, from the files the last scan listed.
 ///
@@ -235,17 +308,18 @@ pub fn scan_project_for_secrets(
         .iter()
         .filter(|f| crate::platform::path_starts_with(&f.path, project))
         .collect();
-    let results: Vec<Result<(Vec<Finding>, bool), Cancelled>> = mine
+    let results: Vec<Result<FileResult, Cancelled>> = mine
         .par_iter()
         .map(|f| {
             ctl.check()?;
-            let (hits, skipped) = scan_file(&f.path);
-            Ok((hits.into_iter().map(|(line, kind)| Finding { path: f.path.clone(), line, kind }).collect(), skipped))
+            let (hits, skipped, long) = scan_file(&f.path);
+            Ok((hits.into_iter().map(|(line, kind)| Finding { path: f.path.clone(), line, kind }).collect(), skipped, long))
         })
         .collect();
     let mut rep = LeakReport::default();
     for r in results {
-        let (hits, skipped) = r?;
+        let (hits, skipped, long) = r?;
+        rep.long_lines_skipped += long;
         if skipped {
             rep.files_skipped += 1;
         } else {

@@ -55,3 +55,18 @@ impl Settings {
         self.secret_scan_enabled.then_some(SecretScanConsent(()))
     }
 }
+
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Change settings safely: under a lock, re-read the file as it is NOW, apply `change`, save.
+///
+/// Never save a copy you loaded earlier. A slow task (the weekly summary) holding an old copy
+/// would otherwise write it back over a switch the user flipped meanwhile, which could turn the
+/// secret check back ON without their confirmation.
+pub fn update_settings(file: &Path, change: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
+    let _g = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = load_settings(file);
+    change(&mut s);
+    save_settings(file, &s)?;
+    Ok(s)
+}

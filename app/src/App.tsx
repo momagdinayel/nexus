@@ -369,7 +369,7 @@ export function App() {
             </section>
           )}
 
-          <nav className="tabs">
+          <nav className="tabs" aria-label="Sections">
             <TabBtn id="home" tab={tab} set={pick}>Home</TabBtn>
             {report && <>
               <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>True duplicates</TabBtn>
@@ -614,7 +614,7 @@ function PreviewModal(props: { onClose: () => void; children: React.ReactNode })
 
 function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; children: React.ReactNode }) {
   return (
-    <button className={props.tab === props.id ? "tab active" : "tab"} onClick={() => props.set(props.id)}>
+    <button className={props.tab === props.id ? "tab active" : "tab"} aria-current={props.tab === props.id ? "page" : undefined} onClick={() => props.set(props.id)}>
       {props.children}{props.n !== undefined && <> <span className="count">{props.n}</span></>}
     </button>
   );
