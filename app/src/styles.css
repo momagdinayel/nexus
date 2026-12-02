@@ -175,3 +175,15 @@ kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--
 .disk-critical { color: var(--danger); font-weight: 700; }
 .pins { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; padding: 0; list-style: none; }
 .pins li { display: flex; align-items: center; gap: 2px; }
+
+.tag.risk-at_risk { background: color-mix(in srgb, var(--danger) 20%, var(--tag)); color: var(--text); }
+.tag.risk-watch { background: color-mix(in srgb, var(--warn) 20%, var(--tag)); color: var(--text); }
+.tag.risk-ok { background: color-mix(in srgb, var(--ok) 20%, var(--tag)); color: var(--text); }
+.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.settings, .profiles { margin: 18px 0; }
+.settings h3, .profiles h3 { font-size: 14px; margin: 0 0 6px; }
+.setting { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.setting p { margin: 4px 0; max-width: 70ch; }
+.leaks { margin-top: 8px; width: 100%; }
+.leak-file { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }

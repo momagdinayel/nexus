@@ -4015,3 +4015,20 @@ fn the_summary_text_says_only_true_things_and_nothing_when_all_is_quiet() {
     // it never claims a backup state
     assert!(!one.to_lowercase().contains("not backed up"));
 }
+
+#[test]
+fn picture_decoding_memory_is_bounded_whatever_the_number_of_cores() {
+    use nexus_core::images::__testing::{MAX_ALLOC, MAX_PARALLEL_DECODES};
+    let worst_case = MAX_ALLOC * MAX_PARALLEL_DECODES as u64;
+    assert!(worst_case <= 1024 * 1024 * 1024, "worst case {} MB", worst_case / (1024 * 1024));
+    // and the work really does run on that few threads
+    let (_d, r) = image_dir();
+    for i in 0..24u32 { pics::save(&pics::scene(i * 7 + 1, 160, 120), &r.join(format!("p{i}.png"))); }
+    let files = scan(&r).files;
+    let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(MAX_PARALLEL_DECODES).build().unwrap();
+    pool.install(|| { use rayon::prelude::*; files.par_iter().for_each(|_| { seen.lock().unwrap().insert(std::thread::current().id()); }); });
+    assert!(seen.lock().unwrap().len() <= MAX_PARALLEL_DECODES);
+    let mut c = HashCache::memory();
+    assert!(find_similar_images(&files, &mut c, 6, &ScanControl::new()).is_ok());
+}

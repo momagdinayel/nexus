@@ -29,7 +29,10 @@ pub const DEFAULT_MAX_DISTANCE: u32 = 6;
 pub(crate) const MAX_ACCEPTED_DISTANCE: u32 = 24;
 const MAX_FILE_BYTES: u64 = 120 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 20_000;
-const MAX_ALLOC: u64 = 384 * 1024 * 1024;
+const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+/// Pictures decoded at the same time. Each may use up to MAX_ALLOC, so this bounds the memory
+/// (4 x 256 MB = 1 GB at worst) however many CPU cores there are.
+pub(crate) const MAX_PARALLEL_DECODES: usize = 4;
 const MAX_IMAGES: usize = 150_000;
 pub const MAX_GROUPS: usize = 300;
 /// Images whose aspect ratios differ by more than this are never grouped (a crop is not a copy).
@@ -248,16 +251,22 @@ pub fn find_similar_images(
     ctl.begin_phase(Phase::Images, todo.len() as u64, bytes);
 
     // 2. decode and hash the new ones, in parallel
-    let fresh: Vec<Result<(usize, Hashed), Cancelled>> = todo
-        .par_iter()
-        .map(|&i| {
-            ctl.check()?;
-            let r = hash_image(&candidates[i].path);
-            ctl.add_done(1);
-            ctl.add_bytes(candidates[i].size);
-            Ok((i, r))
-        })
-        .collect();
+    let work = || -> Vec<Result<(usize, Hashed), Cancelled>> {
+        todo.par_iter()
+            .map(|&i| {
+                ctl.check()?;
+                let r = hash_image(&candidates[i].path);
+                ctl.add_done(1);
+                ctl.add_bytes(candidates[i].size);
+                Ok((i, r))
+            })
+            .collect()
+    };
+    // A small dedicated pool, so memory use is bounded by MAX_PARALLEL_DECODES, not by core count.
+    let fresh = match rayon::ThreadPoolBuilder::new().num_threads(MAX_PARALLEL_DECODES).build() {
+        Ok(pool) => pool.install(work),
+        Err(_) => work(),
+    };
     let mut computed: Vec<(usize, Hashed)> = Vec::new();
     for r in fresh {
         match r {
@@ -353,6 +362,8 @@ pub mod __testing {
             .collect()
     }
     pub const MAX_ACCEPTED_DISTANCE: u32 = super::MAX_ACCEPTED_DISTANCE;
+    pub const MAX_PARALLEL_DECODES: usize = super::MAX_PARALLEL_DECODES;
+    pub const MAX_ALLOC: u64 = super::MAX_ALLOC;
     pub const MAX_FILE_BYTES: u64 = super::MAX_FILE_BYTES;
     pub fn size_allowed(len: u64) -> bool {
         super::size_allowed(len)

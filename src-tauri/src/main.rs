@@ -1971,6 +1971,103 @@ mod tests {
         assert_eq!(scheduler_tick(&h, next_week + 8 * 86_400, &notify), Tick::Idle);
     }
 
+    // ---- review round: ways the new features could hurt, or lie
+
+    #[test]
+    fn a_scheduled_result_never_replaces_results_the_user_is_working_with() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "mine/proj/package.json", b"{}");
+        write(&root, "w/other/package.json", b"{}");
+        let app = app();
+        let h = handle(&app);
+        // the user scans their own folder
+        call(&app, "scan", json!({ "paths": [root.join("mine")] })).unwrap();
+        // a scheduled profile finishes in the background
+        call(&app, "profiles_save", json!({ "name": "Bg", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
+        assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Scanned("Bg".into()));
+        // search and project actions STILL answer from the user's own scan, not the background one
+        let s = call(&app, "search", json!({ "query": "proj" })).unwrap();
+        assert_eq!(s["projects"].as_array().unwrap().len(), 1, "{s}");
+        assert!(s["projects"][0]["path"].as_str().unwrap().contains("mine"), "{s}");
+        let e = call(&app, "project_changes", json!({ "path": root.join("w/other") })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "the background scan must not widen what the UI may act on: {e}");
+    }
+
+    #[test]
+    fn no_new_command_can_be_used_to_name_an_arbitrary_path() {
+        // Every command below takes a path or a name; each must refuse anything the app did not
+        // itself produce. (reveal_known/compare/secret_check/project_* are covered above.)
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "scan/a.txt", b"x");
+        let app = app();
+        call(&app, "scan", json!({ "paths": [root.join("scan")] })).unwrap();
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, b"mine").unwrap();
+        for (cmd, body) in [
+            ("reveal_known", json!({ "path": &outside })),
+            ("pins_open", json!({ "path": &outside })),
+            ("archive_undo_file", json!({ "batchId": "nope", "original": &outside })),
+            ("profiles_scan", json!({ "name": "../../etc" })),
+            ("packs_add", json!({ "id": "../../etc" })),
+        ] {
+            assert!(call(&app, cmd, body).is_err(), "{cmd} accepted a path/name it did not produce");
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_hostile_profile_file_cannot_make_a_scan_read_outside_what_the_user_chose() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "w/a.txt", b"x");
+        let app = app();
+        // a hand-edited profiles.json that points at a folder and contains an unknown "command" field
+        std::fs::create_dir_all(data_root()).unwrap();
+        std::fs::write(profiles_path(), format!(r#"{{"profiles":[{{"name":"x","folders":["{}"],"run":"rm -rf ~"}}]}}"#, root.join("w").display())).unwrap();
+        assert_eq!(call(&app, "profiles_get", json!({})).unwrap().as_array().unwrap().len(), 0, "the whole file is untrusted");
+        assert!(call(&app, "profiles_scan", json!({ "name": "x" })).is_err());
+        // and the scheduler ignores it too
+        let h = handle(&app);
+        assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Idle);
+    }
+
+    #[test]
+    fn the_settings_and_profile_files_live_only_in_nexus_data_folder() {
+        let (_g, _d, _r) = data_env();
+        let data = data_root();
+        for p in [settings_path(), profiles_path(), pins_path()] {
+            assert!(p.starts_with(&data), "{} is outside NEXUS's data folder {}", p.display(), data.display());
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_heavy_check_frees_the_scan_slot() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        confirm("yes");
+        call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap();
+        // a failing call (unknown project) must not leave the slot taken
+        assert!(call(&app, "secret_check", json!({ "path": d.path() })).is_err());
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        // a successful one frees it too, and a scan can follow at once
+        call(&app, "secret_check", json!({ "path": root.join("proj") })).unwrap();
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        assert!(call(&app, "scan", json!({ "paths": [&root] })).is_ok());
+        assert!(call(&app, "images_find", json!({})).is_ok());
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        // while a scan runs, the heavy checks wait instead of competing
+        *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        assert!(call(&app, "images_find", json!({})).unwrap_err().to_string().contains("scan is running"));
+        assert!(call(&app, "secret_check", json!({ "path": root.join("proj") })).unwrap_err().to_string().contains("scan is running"));
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+    }
+
     #[test]
     fn scan_rejects_empty_and_missing_folders_with_readable_errors() {
         let app = app();

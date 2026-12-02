@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { LeaksBox } from "./Tools3";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
@@ -15,6 +16,9 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   const { os } = useInfo();
   const [changes, setChanges] = useState<Record<string, Changes>>({});
   const [note, setNote] = useState<Record<string, string>>({});
+  // The secret check is offered only while the user has switched it on (the backend checks again).
+  const [secretOn, setSecretOn] = useState(false);
+  useEffect(() => { invoke<{ secret_scan_enabled: boolean }>("settings_get").then((s) => setSecretOn(s.secret_scan_enabled)).catch(() => setSecretOn(false)); }, []);
   const now = Math.floor(Date.now() / 1000);
 
   // Arriving from quick search: scroll to that project and mark it.
@@ -64,6 +68,7 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
               <span className={p.has_git ? "" : "warn"}>{gitLabel(p)}</span>
               {p.remote && <span className="mono muted" title="Credentials, if the URL had any, are hidden">{p.remote}</span>}
             </div>
+            {secretOn && <div className="project-actions"><LeaksBox projectPath={p.path} /></div>}
             {rep && (
               <div className="skipped">
                 <strong>Same name in {rep.paths.length} places.</strong> These may be copies of one project (or unrelated folders that share a name):

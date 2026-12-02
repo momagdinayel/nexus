@@ -41,6 +41,8 @@ You pick folders. NEXUS scans only those, and opens on a **Home** screen and sho
 | **Sensitive names** | Files whose *names* suggest secrets (`credentials`, `.env`, `*.pem`, ...). Contents are never opened. This is a hint, not a security scan. |
 | **Git check** | Every Git project at once: files not committed, commits not pushed, and repositories in odd places (for example one in your home folder). Read-only. |
 | **Archive** | What the archive holds batch by batch, biggest first, with undo. Emptying it stays your job. |
+| **Only here?** | For each project: is there a copy somewhere else (a Git remote, a synced OneDrive/Dropbox/iCloud folder) and is the latest work in it? It reports what it *found*; it cannot see Time Machine, external drives or company backups, so it never says "not backed up". |
+| **Pictures** | The same picture saved twice, at another size or re-compressed. Candidates only. |
 | **Rules** | Your own "files like this in that folder go there" rules, with a live count of what is waiting. |
 | **History** | Everything NEXUS has moved, with one-click undo. |
 
@@ -126,7 +128,32 @@ The footer of the app shows the version and the exact commit it was built from, 
 - **Compare versions.** In **Similar names**, *Compare the first two* shows size, dates and, for text files, a line-by-line difference. It never says which file is newer or correct. Files whose names look sensitive (`.env`, keys, passwords) are refused, so their lines are never put on screen.
 - **Check for updates** (footer) compares your version with the newest release and opens the download page. That is all it does.
 
-### Menu bar / system tray
+### Newer tools (v0.3)
+
+- **Restore one file.** In **History**, *Restore this file* puts back a single file of a batch and leaves the rest in the archive. Only a file the batch's journal recorded can be named, it never overwrites, and what is in the archive must still be a plain file of the recorded size.
+- **Secret check (off by default, reads file text).** Look *inside* one project's text files for likely passwords, keys and tokens before you push. It is the only feature that reads file contents, so:
+  - It stays off until you switch it on in **Rules → Settings**, and turning it on asks you to confirm in a separate system window that the page itself cannot click. In the terminal you must type the word `yes`; a script cannot switch it on.
+  - You get the **file, the line number and the kind** ("AWS access key"). The matched text is never shown, stored or logged.
+  - It reads only files from your last scan inside the one project, never follows links, skips binary, huge, minified and generated files, and can be cancelled. Add `nexus-ignore` to a line to mark it as intended.
+  - It finds well-known formats (AWS, GitHub, Slack, Google, Stripe-style and Anthropic-style keys, private-key headers, JSON web tokens, passwords inside web addresses, `Authorization:` headers) and `password = ...` style lines, while skipping placeholders such as `${VAR}`, `changeme` or `process.env.X`. It is a hint, not a guarantee: it misses some secrets and can flag harmless text. It does not replace a dedicated tool such as gitleaks.
+- **Similar pictures.** Each picture is shrunk and given a 64-bit perceptual fingerprint; pictures whose fingerprints differ in only a few bits look alike. Resized and re-compressed copies are grouped; a crop or a different shape is not. Pictures are decoded with hard limits (size, dimensions, memory) so a file that claims to be enormous is refused, results are remembered so a second run is fast, and it can be cancelled. HEIC and RAW formats are not supported yet.
+- **Scan profiles and schedule.** Save the folders you scan as a named profile ("Work", "Downloads"), scan it in one click, and optionally re-scan it daily or weekly while NEXUS is running. A scheduled scan only reads. Its result is shown only when the window has nothing loaded, so it can never change what you are in the middle of reviewing.
+- **Weekly summary (off by default).** At most one short notification a week (work that exists only on this computer, files waiting for your rules, a nearly full disk). Nothing is shown when there is nothing to say.
+
+### More from the command line
+
+```bash
+nexus search report ~/Code        # find files and projects by name
+nexus recent ~/Code --days 3      # files changed lately (build output left out)
+nexus hygiene ~/Code              # uncommitted / unpushed work in every Git project
+nexus backup ~/Code               # which projects may exist only on this computer
+nexus images ~/Pictures           # look-alike pictures (--distance 0 for identical only)
+nexus leaks ~/Code/my-project     # secret check (off until you run: nexus settings secret-scan on)
+nexus undo-file ~/NEXUS_Archive BATCH_ID /original/path/of/the/file
+```
+
+`nexus leaks` exits with code 3 when it finds something, so it can stop a script or a pre-push hook. Add `--json` to any of them for machine-readable output.
+\n### Menu bar / system tray
 
 NEXUS keeps running in the menu bar (macOS) or system tray (Windows) after you close the window. The menu shows how many files your rules would move, and has **Review and organize…**, **Open NEXUS** and **Quit NEXUS**. On a Mac the count appears next to the icon.
 
@@ -181,6 +208,7 @@ Every command that could move files refuses to run without an explicit `--yes`, 
 |---|---|---|
 | Archive (moved files + undo journals) | `~/NEXUS_Archive` | `%USERPROFILE%\NEXUS_Archive` |
 | Hash cache (speeds up re-scans) | `~/Library/Application Support/nexus/cache.db` | `%LOCALAPPDATA%\nexus\cache.db` |
+| Settings, profiles | `~/Library/Application Support/nexus/settings.json`, `profiles.json` | `%LOCALAPPDATA%\nexus\settings.json`, `profiles.json` |
 | Pins | `~/Library/Application Support/nexus/pins.json` | `%LOCALAPPDATA%\nexus\pins.json` |
 | Last-scan records (for "what changed") | `~/Library/Application Support/nexus/snapshots/` | `%LOCALAPPDATA%\nexus\snapshots\` |
 | Your rules | `~/Library/Application Support/nexus/rules.json` | `%LOCALAPPDATA%\nexus\rules.json` |
@@ -249,7 +277,7 @@ None of the following is built or promised. They are directions being considered
 
 **Further out**
 - Optional rules that run on their own for a *specific* rule you trust (today everything needs your confirmation).
-- Searching *inside* files (today search is by name only).
+- Searching *inside* files for words (today search is by name only; the secret check looks only for secrets).
 - Translations, starting with Arabic and right-to-left layout.
 - Installing updates automatically (today the app only tells you a new version exists).
 
@@ -270,6 +298,9 @@ Ideas and bug reports are welcome as GitHub issues.
 - File dates and the menu-bar count rely on operating-system file events, which can be delayed on network drives.
 - The app has no accessibility audit beyond contrast checks and keyboard focus styling; screen-reader support is untested.
 - **Check for updates** cannot see releases while this repository is private (it says so). It works once the repository is public.
+- Pictures: HEIC and RAW photos cannot be opened yet and are counted as unreadable. Matching is by look, so two different photos of the same place can occasionally group; always look first.
+- The secret check cannot see secrets in binary files, very large or minified files, or in unusual formats.
+- Scheduled scans and the weekly summary run only while NEXUS is open or in the menu bar / tray.
 - Quick search, recent files and compare answer from your **last scan**; a file created or moved afterwards appears after the next scan.
 - "Unpushed commits" compares with the branch's configured upstream as last fetched; it does not contact the remote, so it can be out of date until you fetch.
 - The Git check refuses a repository whose own settings could make git run other programs (hooks, file-system monitors, filters, `include` files) and tells you so; check those in a terminal.

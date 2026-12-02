@@ -6,6 +6,8 @@ import { ProjectsTab } from "./ProjectsTab";
 import { HomeTab } from "./HomeTab";
 import { QuickSearch } from "./QuickSearch";
 import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
+import { BackupTab, ImagesTab, ProfilesBox, SettingsBox } from "./Tools3";
+import { countHidden } from "./v3";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
@@ -16,7 +18,7 @@ import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 
-type Tab = "home" | "hygiene" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "backup" | "images" | "hygiene" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -52,6 +54,7 @@ export function App() {
   const [cancelling, setCancelling] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [rulesKey, setRulesKey] = useState(0);
+  const [imagePaths, setImagePaths] = useState<string[]>([]);
   const [cmp, setCmp] = useState<[string, string] | null>(null);
   const [focusProject, setFocusProject] = useState<string | null>(null);
 
@@ -66,6 +69,15 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // A scan the app ran by itself (a scheduled profile) is shown only when nothing is on screen yet,
+  // so it can never change the results under someone who is ticking files.
+  useEffect(() => {
+    if (report) return;
+    invoke<{ profile: string; at: number; report: ScanReport } | null>("scheduled_result_take")
+      .then((r) => { if (r) { setReport(r.report); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
+      .catch(() => {});
+  }, [report]);
 
   // The menu-bar item asks us to open a tab (e.g. "Review and organize").
   useEffect(() => {
@@ -110,11 +122,11 @@ export function App() {
     setFolders((f) => Array.from(new Set([...f, ...list])));
   }
 
-  async function runScan(keepNotice = false) {
+  async function runScan(keepNotice = false, profile: string | null = null) {
     setBusy(true); setScanning(true); setCancelling(false); setProgress(null);
     setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map()); setPendingRule(""); setPlan(null);
     try {
-      setReport(await invoke<ScanReport>("scan", { paths: folders }));
+      setReport(await (profile ? invoke<ScanReport>("profiles_scan", { name: profile }) : invoke<ScanReport>("scan", { paths: folders })));
       setShownGroups(resetShown());
     } catch (e) {
       const msg = String(e);
@@ -179,6 +191,15 @@ export function App() {
     }
   }
 
+  async function undoOne(id: string, original: string) {
+    setError(null);
+    try {
+      const r = await invoke<{ restored: number; failed: { path: string; reason: string }[] }>("archive_undo_file", { batchId: id, original });
+      setNotice(r.restored === 1 ? "Restored 1 file." : `Not restored: ${r.failed[0]?.reason ?? "unknown reason"}. The file stays safe where it is.`);
+      await loadHistory();
+    } catch (e) { setError(explainError(e, "undo")); }
+  }
+
   const q = query.trim().toLowerCase();
   useEffect(() => { setShownGroups(resetShown()); }, [q, showNoise]);
   const match = (paths: string[]) => !q || paths.some((p) => p.toLowerCase().includes(q));
@@ -196,7 +217,7 @@ export function App() {
 
   // Safety: at least one copy of every duplicate AND similar-name group must stay. The backend validates
   // paths but knows nothing about groups, so this guard lives here. It covers ALL groups,
-  // including ones hidden by the filter, because selections survive filtering.
+  // including ones not shown on this tab, because selections survive filtering.
   const lastKeeper = useMemo(() => {
     const locked = new Map<string, string>(); // path -> why it cannot be ticked
     const lists = [
@@ -212,17 +233,17 @@ export function App() {
     return locked;
   }, [report, selected]);
 
-  // Selected files that are not visible right now (a group hidden by the filter or the
+  // Selected files that are not visible right now (a group not shown on this tab or the
   // system/cache toggle). They are still selected and would still be archived.
   const hiddenSelected = useMemo(() => {
     if (selected.size === 0) return 0;
     const shown = new Set<string>();
     visibleGroups.forEach((g) => g.paths.forEach((p) => shown.add(p)));
     (report?.similar ?? []).filter((g) => match(g.paths)).forEach((g) => g.paths.forEach((p) => shown.add(p)));
-    let n = 0;
-    selected.forEach((p) => { if (!shown.has(p)) n++; });
-    return n;
-  }, [selected, visibleGroups, report, q]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Pictures picked on the Pictures tab are on screen while that tab is open.
+    if (tab === "images") imagePaths.forEach((p) => shown.add(p));
+    return countHidden(selected, shown);
+  }, [selected, visibleGroups, report, q, tab, imagePaths]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A group the user has ticked by hand is theirs: rules never touch it. Ticks a rule made
   // itself are re-decidable, so switching rules works without pressing Clear first.
@@ -310,6 +331,7 @@ export function App() {
           </ul>
         )}
         {scanning && <ProgressBar p={progress} cancelling={cancelling} />}
+        <ProfilesBox currentFolders={folders} busy={busy} onScan={(n) => runScan(false, n)} />
         {error && <p className="error" role="alert">{error}</p>}
         {notice && <p className="ok" role="status">{notice}</p>}
       </section>
@@ -357,6 +379,8 @@ export function App() {
               <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
             </>}
             {report && <TabBtn id="hygiene" tab={tab} set={pick}>Git check</TabBtn>}
+            {report && <TabBtn id="backup" tab={tab} set={pick}>Only here?</TabBtn>}
+            {report && <TabBtn id="images" tab={tab} set={pick}>Pictures</TabBtn>}
             <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
             <TabBtn id="archive" tab={tab} set={pick}>Archive</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
@@ -483,8 +507,10 @@ export function App() {
             )}
 
             {tab === "hygiene" && report && <HygieneTab />}
+            {tab === "backup" && report && <BackupTab />}
+            {tab === "images" && report && <ImagesTab selected={selected} toggle={toggle} onArchive={previewArchive} onShown={setImagePaths} />}
             {tab === "archive" && <ArchiveTab onUndo={undo} />}
-            {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /></>}
+            {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /><SettingsBox /></>}
 
             {tab === "history" && (
               <>
@@ -498,7 +524,12 @@ export function App() {
                         {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {files.length} file(s){b.label ? ` · ${b.label}` : ""}</span>
                         {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
                       </div>
-                      {files.slice(0, 5).map((m) => <div className="mono path" key={m.from} title={m.from}>{short(m.from)}</div>)}
+                      {files.slice(0, 5).map((m) => (
+                        <div className="row-item" key={m.from}>
+                          <span className="mono path" title={m.from}>{short(m.from)}</span>
+                          {!b.undone && b.moves.some((x) => x.from === m.from) && <button className="linklike" onClick={() => undoOne(b.batch_id, m.from)}>Restore this file</button>}
+                        </div>
+                      ))}
                       {files.length > 5 && <div className="muted">…and {files.length - 5} more</div>}
                     </div>
                   );
@@ -521,7 +552,7 @@ export function App() {
           <div className="bar-text">
             <span role="status">
               {selected.size} file(s) selected
-              {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} hidden by the filter</span>}
+              {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} not shown on this tab</span>}
             </span>
             <span className="bar-note">Moves to {archiveLabel}. Nothing is deleted; undo anytime.</span>
           </div>
