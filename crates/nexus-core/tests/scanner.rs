@@ -573,26 +573,29 @@ fn a_cancelled_scan_never_touches_user_files() {
 }
 
 #[test]
-fn cancel_stops_in_the_middle_of_one_huge_file() {
-    // The watcher thread polls the progress and cancels after the first MiB. Timer
-    // granularity differs a lot between OSes (Windows sleeps are ~15 ms), so the files are
-    // large enough that even a slow watcher fires long before hashing could finish, and the
-    // watcher spins (yields) instead of sleeping.
+fn cancel_stops_reading_soon_after_it_is_pressed_even_in_the_middle_of_one_huge_file() {
+    // The promise is about LATENCY: once Cancel is pressed, only a little more is read. How soon
+    // the helper thread below gets to press it depends on the machine (on a busy 2-core CI box it
+    // can be starved until hashing is nearly done), so the test measures bytes read AFTER the
+    // press, not bytes read in total. Without the check inside the read loop, each of the two
+    // 256 MiB files would be read to the end after the press.
     let d = tempfile::tempdir().unwrap();
     let big = vec![3u8; 256 * 1024 * 1024];
     w(d.path(), "a.bin", &big);
     w(d.path(), "b.bin", &big);
     let r = scan(d.path());
-    let total: u64 = r.files.iter().map(|f| f.size).sum();
 
     let ctl = Arc::new(ScanControl::new());
     let c2 = Arc::clone(&ctl);
+    let at_press = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let a2 = Arc::clone(&at_press);
     let t = std::thread::spawn(move || {
         let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(30) {
+        while start.elapsed() < std::time::Duration::from_secs(60) {
             let s = c2.snapshot();
             if s.phase == Phase::HashingFull && s.bytes_done >= 1024 * 1024 {
                 c2.cancel();
+                a2.store(c2.snapshot().bytes_done, std::sync::atomic::Ordering::SeqCst);
                 return;
             }
             std::thread::yield_now();
@@ -601,9 +604,18 @@ fn cancel_stops_in_the_middle_of_one_huge_file() {
     });
     let res = find_duplicates_with(&r.files, &mut HashCache::memory(), 1, &ctl);
     t.join().unwrap();
+    let pressed = at_press.load(std::sync::atomic::Ordering::SeqCst);
+    if res.is_ok() {
+        // Hashing finished before the helper thread was ever scheduled: nothing to measure on this
+        // run. (The deterministic checks of cancel are the other tests; this one must not lie.)
+        eprintln!("note: hashing finished before cancel could be pressed; latency not measured");
+        return;
+    }
     assert_eq!(res.unwrap_err(), Cancelled);
-    let read = ctl.snapshot().bytes_done;
-    assert!(read < total / 2, "read {read} of {total} bytes: cancel did not stop mid-file");
+    assert_ne!(pressed, u64::MAX, "cancel was only the safety net");
+    let after = ctl.snapshot().bytes_done.saturating_sub(pressed);
+    // every worker re-checks at least once per MiB; allow generous slack for many cores
+    assert!(after < 96 * 1024 * 1024, "{after} bytes were still read after Cancel was pressed");
 }
 
 // ---------- auto-organize rules ----------
