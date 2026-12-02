@@ -25,8 +25,39 @@ struct ScanReport {
     /// Folders actually scanned; the archive command only accepts files inside these.
     roots: Vec<PathBuf>,
     similar: Vec<SimilarGroup>,
-    projects: Vec<Project>,
+    projects: Vec<ProjectCard>,
+    /// Same project folder name in more than one place (a hint to look, not a claim).
+    repeated_projects: Vec<RepeatedProject>,
     secret_name_warnings: Vec<SecretWarning>,
+}
+
+/// A project plus what the Project Hub shows about it. Branch and remote are read from `.git`
+/// files (no program is run); the last-modified time ignores build output and dependencies.
+#[derive(Serialize)]
+struct ProjectCard {
+    #[serde(flatten)]
+    project: Project,
+    branch: Option<String>,
+    detached: bool,
+    remote: Option<String>,
+    /// Unix seconds of the newest change to the project's own files.
+    last_modified: Option<i64>,
+}
+
+/// Project folders found by the LAST scan. The Hub commands act only on these, so the UI cannot
+/// make the app open or run git in an arbitrary folder.
+#[derive(Default)]
+struct KnownProjects(Mutex<Vec<PathBuf>>);
+
+fn known_project(state: &KnownProjects, path: &str) -> Result<PathBuf, String> {
+    let want = nexus_core::platform::comparable(&PathBuf::from(path));
+    let known = state.0.lock().unwrap();
+    known
+        .iter()
+        .find(|k| nexus_core::platform::comparable(k) == want)
+        .cloned()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| "That folder is not a project from the last scan. Scan again, then retry.".to_string())
 }
 
 fn cache_path() -> PathBuf {
@@ -39,6 +70,7 @@ fn cache_path() -> PathBuf {
 async fn scan(
     paths: Vec<String>,
     state: tauri::State<'_, ScanState>,
+    known: tauri::State<'_, KnownProjects>,
 ) -> Result<ScanReport, String> {
     if paths.is_empty() {
         return Err("Choose at least one folder to scan.".into());
@@ -83,6 +115,21 @@ async fn scan(
 
         ctl2.set_phase(Phase::Analyzing);
         let duplicate_folders = find_duplicate_folders(&w.files, &duplicates, &roots, 0.8, 3);
+        let found = find_projects(&w.files, &w.git_roots);
+        let repeated_projects = find_repeated_projects(&found);
+        let projects: Vec<ProjectCard> = found
+            .into_iter()
+            .map(|project| {
+                let g = read_git_info(&project.path);
+                ProjectCard {
+                    last_modified: project_last_modified(&project, &w.files),
+                    branch: g.as_ref().and_then(|g| g.branch.clone()),
+                    detached: g.as_ref().is_some_and(|g| g.detached),
+                    remote: g.and_then(|g| g.remote),
+                    project,
+                }
+            })
+            .collect();
         let _ = cache.flush();
         ctl2.set_phase(Phase::Done);
         Ok(ScanReport {
@@ -94,7 +141,8 @@ async fn scan(
             duplicate_folders,
             roots: roots.clone(),
             similar: find_similar(&w.files),
-            projects: find_projects(&w.files, &w.git_roots),
+            projects,
+            repeated_projects,
             secret_name_warnings: find_secret_names(&w.files),
         })
     })
@@ -102,7 +150,28 @@ async fn scan(
 
     // Always free the slot, even if the worker panicked.
     *state.0.lock().unwrap() = None;
-    result.map_err(|e| e.to_string())?
+    let report = result.map_err(|e| e.to_string())??;
+    *known.0.lock().unwrap() = report.projects.iter().map(|p| p.project.path.clone()).collect();
+    Ok(report)
+}
+
+/// Open a project from the last scan in an editor / terminal / file manager. The UI names one of
+/// four fixed openers; it never supplies a program or flags.
+#[tauri::command]
+fn project_open(path: String, opener: String, known: tauri::State<'_, KnownProjects>) -> Result<(), String> {
+    let opener = parse_opener(&opener).ok_or_else(|| "Unknown way of opening a project.".to_string())?;
+    let project = known_project(&known, &path)?;
+    run_open(&plan_open(opener, &project, std::env::consts::OS))
+}
+
+/// Count uncommitted changes of a project from the last scan. Runs a guarded, read-only
+/// `git status`, only when asked.
+#[tauri::command]
+async fn project_changes(path: String, known: tauri::State<'_, KnownProjects>) -> Result<Changes, String> {
+    let project = known_project(&known, &path)?;
+    tauri::async_runtime::spawn_blocking(move || check_changes(&project))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Latest counters of the running scan (cheap; the UI polls this).
@@ -160,6 +229,38 @@ async fn archive_execute(files: Vec<String>, roots: Vec<String>) -> Result<ExecR
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Everything the Home screen shows that does not need a scan: what the archive holds (from the
+/// undo journals) and what the auto-organize rules have waiting. Read-only and instant.
+#[derive(Serialize)]
+struct HomeSummary {
+    archive: ArchiveSummary,
+    /// The archive folder, so Home can offer to show it.
+    archive_dir: PathBuf,
+    pending_files: usize,
+    pending_bytes: u64,
+    /// Folders being watched by enabled rules.
+    watching: usize,
+    problems: Vec<String>,
+}
+
+#[tauri::command]
+async fn home_summary(state: tauri::State<'_, MonitorState>) -> Result<HomeSummary, String> {
+    let m = state.monitor.lock().unwrap().as_ref().map(|m| m.status()).unwrap_or_default();
+    let dir = archive_root();
+    let d2 = dir.clone();
+    let archive = tauri::async_runtime::spawn_blocking(move || archive_summary(&d2))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(HomeSummary {
+        archive,
+        archive_dir: dir,
+        pending_files: m.pending,
+        pending_bytes: m.pending_bytes,
+        watching: m.watching.len(),
+        problems: m.problems,
+    })
 }
 
 #[tauri::command]
@@ -568,12 +669,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
     tauri::Builder::<R>::new()
         .manage(ScanState::default())
+        .manage(KnownProjects::default())
         .manage(MonitorState::default())
         .manage(ThemeState::default())
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
@@ -635,11 +737,12 @@ mod tests {
     fn app() -> tauri::App<MockRuntime> {
         let b = mock_builder()
             .manage(ScanState::default())
+            .manage(KnownProjects::default())
             .manage(MonitorState::default())
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
-                scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                project_open, project_changes, home_summary, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
@@ -697,6 +800,66 @@ mod tests {
             assert!(g.get(k).is_some(), "missing `{k}` in duplicate group: {g}");
         }
         assert_eq!(r["duplicates"]["groups"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hub_commands_only_act_on_projects_from_the_last_scan() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "proj/package.json", b"{}");
+        write(d.path(), "proj/src/a.js", b"x");
+        let other = tempfile::tempdir().unwrap();
+        let app = app();
+        // Before any scan nothing is known.
+        let e = call(&app, "project_changes", json!({ "path": d.path().join("proj") })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "{e}");
+        let r = call(&app, "scan", json!({ "paths": [d.path()] })).expect("scan ok");
+        let p = &r["projects"][0];
+        for k in ["name", "path", "stack", "has_git", "branch", "detached", "remote", "last_modified"] {
+            assert!(p.get(k).is_some(), "missing `{k}` in project card: {p}");
+        }
+        assert!(r["repeated_projects"].is_array());
+        let path = p["path"].clone();
+        // A folder the scan did not find is refused for both commands, even a real folder.
+        let e = call(&app, "project_open", json!({ "path": other.path(), "opener": "file_manager" })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "{e}");
+        let e = call(&app, "project_changes", json!({ "path": other.path() })).unwrap_err();
+        assert!(e.to_string().contains("not a project from the last scan"), "{e}");
+        // An unknown opener (a program name, flags) is refused for a known project.
+        for bad in ["rm", "code --reuse-window", "VSCODE", "", "open -a Calculator"] {
+            let e = call(&app, "project_open", json!({ "path": path, "opener": bad })).unwrap_err();
+            assert!(e.to_string().contains("Unknown way of opening"), "{bad}: {e}");
+        }
+        // A known project that is not a git repo gets a readable answer, not a crash.
+        let e = call(&app, "project_changes", json!({ "path": path })).unwrap_err();
+        assert!(e.to_string().contains("not a git repository"), "{e}");
+    }
+
+    #[test]
+    fn home_summary_reports_the_archive_and_waiting_rules_and_has_every_field_the_ui_reads() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let arch = nexus_core::canonicalize(d.path()).unwrap().join("arch");
+        std::env::set_var("NEXUS_ARCHIVE_DIR_FOR_TESTS", &arch);
+        let app = app();
+        // Nothing archived yet, no monitor running: zeros, not an error.
+        let r = call(&app, "home_summary", json!({})).expect("home ok");
+        for k in ["archive", "archive_dir", "pending_files", "pending_bytes", "watching", "problems"] {
+            assert!(r.get(k).is_some(), "missing `{k}`: {r}");
+        }
+        for k in ["batches", "files_in_archive", "bytes_in_archive", "last_batch_at", "last_label"] {
+            assert!(r["archive"].get(k).is_some(), "missing archive.`{k}`: {r}");
+        }
+        assert_eq!(r["archive"]["batches"], 0);
+        // After a real archive move it shows up.
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "a.txt", b"hello");
+        let f = root.join("a.txt");
+        call(&app, "archive_execute", json!({ "files": [f], "roots": [root] })).expect("archive ok");
+        let r = call(&app, "home_summary", json!({})).expect("home ok");
+        std::env::remove_var("NEXUS_ARCHIVE_DIR_FOR_TESTS");
+        assert_eq!(r["archive"]["batches"], 1);
+        assert_eq!(r["archive"]["files_in_archive"], 1);
+        assert_eq!(r["archive"]["bytes_in_archive"], 5);
     }
 
     #[test]

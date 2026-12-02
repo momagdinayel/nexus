@@ -1784,3 +1784,343 @@ fn a_file_that_disappears_between_the_walk_and_the_hash_is_reported_not_fatal() 
     assert_eq!(rep.groups.len(), 1);
     assert_eq!(rep.groups[0].paths.len(), 3, "the three files that still exist");
 }
+
+// ---------- Project Hub (written before the code) ----------
+
+fn git_ok() -> bool {
+    std::process::Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn proj(path: &Path, name: &str, has_git: bool) -> Project {
+    Project { name: name.into(), path: path.to_path_buf(), stack: vec!["Java/Maven".into()], has_git }
+}
+
+#[test]
+fn branch_and_remote_are_read_from_the_git_folder_without_running_git() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "p/.git/HEAD", b"ref: refs/heads/feature/login\n");
+    w(&root, "p/.git/config", b"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/me/p.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
+    let g = read_git_info(&root.join("p")).expect("a repo");
+    assert_eq!(g.branch.as_deref(), Some("feature/login"));
+    assert_eq!(g.remote.as_deref(), Some("https://github.com/me/p.git"));
+    assert!(!g.detached);
+}
+
+#[test]
+fn a_detached_head_and_a_missing_remote_are_reported_honestly() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "p/.git/HEAD", b"0123456789abcdef0123456789abcdef01234567\n");
+    w(&root, "p/.git/config", b"[core]\n\tbare = false\n");
+    let g = read_git_info(&root.join("p")).unwrap();
+    assert!(g.detached);
+    assert_eq!(g.branch, None);
+    assert_eq!(g.remote, None);
+    assert!(read_git_info(&root.join("no-repo-here")).is_none());
+}
+
+#[test]
+fn a_worktree_or_submodule_git_file_is_followed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "real/gitdir/HEAD", b"ref: refs/heads/main\n");
+    w(&root, "real/gitdir/config", b"");
+    w(&root, "wt/.git", format!("gitdir: {}\n", root.join("real/gitdir").display()).as_bytes());
+    let g = read_git_info(&root.join("wt")).unwrap();
+    assert_eq!(g.branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn remote_urls_never_show_embedded_credentials() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    for (url, shown) in [
+        ("https://ghp_SECRETTOKEN123@github.com/me/p.git", "https://github.com/me/p.git"),
+        ("https://user:p4ssw0rd@github.ibm.com/org/p.git", "https://github.ibm.com/org/p.git"),
+        ("git@github.com:me/p.git", "git@github.com:me/p.git"),
+        ("ssh://git@host.example/me/p.git", "ssh://git@host.example/me/p.git"),
+    ] {
+        w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
+        w(&root, "p/.git/config", format!("[remote \"origin\"]\n\turl = {url}\n").as_bytes());
+        let g = read_git_info(&root.join("p")).unwrap();
+        assert_eq!(g.remote.as_deref(), Some(shown), "{url}");
+        let json = serde_json::to_string(&g).unwrap();
+        assert!(!json.contains("SECRETTOKEN") && !json.contains("p4ssw0rd"), "credential leaked: {json}");
+    }
+}
+
+#[test]
+fn an_oversized_or_garbage_git_config_does_not_break_or_blow_up() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&root, "p/.git/config", &vec![b'x'; 5 * 1024 * 1024]);       // 5 MB of junk
+    let g = read_git_info(&root.join("p")).unwrap();
+    assert_eq!(g.branch.as_deref(), Some("main"));
+    w(&root, "q/.git/HEAD", &[0xff, 0xfe, 0x00, 0x01]);               // not text
+    assert!(read_git_info(&root.join("q")).is_some_and(|g| g.branch.is_none()));
+}
+
+#[test]
+fn last_modified_is_the_newest_file_in_the_project_and_ignores_build_output() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "p/src/a.java", b"1");
+    w(&root, "p/node_modules/x/y.js", b"2");
+    set_mtime(&root.join("p/src/a.java"), 10 * DAY);
+    set_mtime(&root.join("p/node_modules/x/y.js"), 1);                // very recent, but build junk
+    let files = walk(std::slice::from_ref(&root), &ScanOptions { excludes: vec![] }).files;
+    let p = proj(&root.join("p"), "p", false);
+    let m = project_last_modified(&p, &files).expect("has files");
+    let age_days = (now_unix() - m) / DAY;
+    assert!((9..=11).contains(&age_days), "should be ~10 days, got {age_days}: dependency folders must not count");
+}
+
+#[test]
+fn the_same_project_in_two_places_is_flagged_and_unrelated_ones_are_not() {
+    let a = proj(Path::new("/h/Downloads/aca-testing-framework"), "aca-testing-framework", true);
+    let b = proj(Path::new("/h/Documents/Codex/x/aca-testing-framework"), "aca-testing-framework", true);
+    let c = proj(Path::new("/h/Desktop/book-store-tests"), "book-store-tests", false);
+    let d = proj(Path::new("/h/Documents/Aca-Testing-Framework"), "Aca-Testing-Framework", false); // same name, different case
+    let groups = find_repeated_projects(&[a.clone(), b.clone(), c.clone(), d.clone()]);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].name.to_lowercase(), "aca-testing-framework");
+    assert_eq!(groups[0].paths.len(), 3);
+    assert!(find_repeated_projects(&[c]).is_empty());
+    assert!(find_repeated_projects(&[]).is_empty());
+}
+
+#[test]
+fn generic_folder_names_are_not_called_repeated_projects() {
+    // "app", "src" and "backend" appear in unrelated projects all the time
+    let mk = |p: &str| proj(Path::new(p), Path::new(p).file_name().unwrap().to_str().unwrap(), false);
+    assert!(find_repeated_projects(&[mk("/a/app"), mk("/b/app"), mk("/c/src"), mk("/d/src")]).is_empty());
+}
+
+#[test]
+fn only_known_editors_can_be_requested_and_unknown_names_are_refused() {
+    assert!(parse_opener("vscode").is_some());
+    assert!(parse_opener("terminal").is_some());
+    assert!(parse_opener("file_manager").is_some());
+    for bad in ["", "rm -rf /", "code; ls", "VSCODE ", "../../bin/sh", "vscode --reuse-window", "idea\0"] {
+        assert!(parse_opener(bad).is_none(), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn opening_a_project_builds_a_fixed_argument_list_with_the_path_as_one_argument() {
+    // A folder name full of shell characters must stay ONE argument and never reach a shell.
+    let nasty = Path::new("/Users/me/proj; rm -rf ~ && $(whoami) `id` 'quote' \"dq\"");
+    for opener in [Opener::VsCode, Opener::IntelliJ, Opener::Terminal, Opener::FileManager] {
+        for os in ["macos", "windows", "linux"] {
+            let cmd = plan_open(opener, nasty, os);
+            assert!(!cmd.program.is_empty());
+            assert!(cmd.args.iter().any(|a| a == nasty.to_str().unwrap() || a.ends_with(nasty.to_str().unwrap())),
+                    "{opener:?}/{os}: the path must appear whole in one argument: {:?}", cmd.args);
+            for forbidden in ["sh", "bash", "zsh", "cmd", "powershell", "pwsh"] {
+                assert!(cmd.program != forbidden && !cmd.program.ends_with(&format!("/{forbidden}")),
+                        "{opener:?}/{os}: must not go through a shell ({})", cmd.program);
+            }
+            assert!(!cmd.args.iter().any(|a| a == "-c" || a == "/c" || a == "-Command"), "no inline-command flags: {:?}", cmd.args);
+        }
+    }
+}
+
+#[test]
+fn a_path_that_looks_like_a_flag_cannot_be_smuggled_in() {
+    // "-n" or "--eval" as a project folder name would otherwise be read as an option.
+    let cmd = plan_open(Opener::VsCode, Path::new("/tmp/-n"), "linux");
+    assert!(cmd.args.iter().all(|a| !a.starts_with('-') || a == "--"), "{:?}", cmd.args);
+    let rel = plan_open(Opener::VsCode, Path::new("--folder-uri=evil"), "linux");
+    assert!(rel.args.iter().filter(|a| a.contains("evil")).all(|a| !a.starts_with('-')), "{:?}", rel.args);
+}
+
+#[test]
+fn a_repo_whose_config_can_run_programs_is_not_asked_for_its_status() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    for risky in ["fsmonitor = /tmp/evil.sh", "sshCommand = /tmp/evil", "hooksPath = /tmp/hooks", "editor = /tmp/evil",
+                  "pager = /tmp/evil"] {
+        w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
+        w(&root, "p/.git/config", format!("[core]\n\t{risky}\n").as_bytes());
+        assert!(!repo_config_is_safe(&root.join("p")), "{risky} can run a program");
+    }
+    w(&root, "p/.git/config", b"[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n");
+    assert!(!repo_config_is_safe(&root.join("p")), "filters run programs too");
+    w(&root, "p/.git/config", b"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://x/y.git\n[user]\n\tname = Me\n");
+    assert!(repo_config_is_safe(&root.join("p")));
+}
+
+#[test]
+fn git_status_counts_changes_and_never_modifies_the_repo() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    let repo = root.join("r");
+    fs::create_dir_all(&repo).unwrap();
+    let run = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "{args:?}");
+    run(&["init", "-q", "-b", "main"]);
+    run(&["config", "user.email", "t@t"]); run(&["config", "user.name", "t"]);
+    w(&repo, "a.txt", b"1"); w(&repo, "b.txt", b"2");
+    run(&["add", "."]); run(&["commit", "-q", "-m", "init"]);
+    assert_eq!(check_changes(&repo).unwrap().changed, 0, "clean");
+    w(&repo, "a.txt", b"changed"); w(&repo, "new.txt", b"untracked");
+    let c = check_changes(&repo).unwrap();
+    assert_eq!(c.changed, 2, "{c:?}");
+    // the check must not touch the index, refs or working tree
+    let before = std::process::Command::new("git").args(["status", "--porcelain"]).current_dir(&repo).output().unwrap().stdout;
+    let _ = check_changes(&repo);
+    let after = std::process::Command::new("git").args(["status", "--porcelain"]).current_dir(&repo).output().unwrap().stdout;
+    assert_eq!(before, after);
+    assert_eq!(fs::read(repo.join("a.txt")).unwrap(), b"changed");
+}
+
+#[test]
+fn a_folder_that_is_not_a_repo_or_has_a_risky_config_gives_a_clear_refusal_not_a_run() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    fs::create_dir_all(root.join("plain")).unwrap();
+    assert!(check_changes(&root.join("plain")).is_err());
+    w(&root, "bad/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&root, "bad/.git/config", b"[core]\n\tfsmonitor = /tmp/should-never-run.sh\n");
+    let e = check_changes(&root.join("bad")).unwrap_err();
+    assert!(e.starts_with("Not checked") && e.contains("run other programs"), "{e}");
+    assert!(!Path::new("/tmp/should-never-run.sh").exists());
+}
+
+// ------------------------------------------------------------------ Home dashboard
+
+fn journal_with(archive: &Path, id: &str, created: i64, sizes: &[u64], undone: bool, label: Option<&str>) {
+    let dir = archive.join(".nexus-journal");
+    fs::create_dir_all(&dir).unwrap();
+    let moves: Vec<serde_json::Value> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| serde_json::json!({"from": format!("/x/{i}"), "to": format!("/a/{i}"), "size": s}))
+        .collect();
+    let j = serde_json::json!({
+        "batch_id": id, "created_at": created,
+        "moves": if undone { vec![] } else { moves.clone() },
+        "undone": undone, "moved": moves, "label": label,
+    });
+    fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&j).unwrap()).unwrap();
+}
+
+#[test]
+fn archive_summary_counts_only_what_is_still_in_the_archive() {
+    let d = tempfile::tempdir().unwrap();
+    journal_with(d.path(), "b1", 100, &[10, 20], false, Some("Rules: PDFs"));
+    journal_with(d.path(), "b2", 200, &[1000], true, None); // undone: nothing left in the archive
+    journal_with(d.path(), "b3", 300, &[5], false, None);
+    let s = archive_summary(d.path());
+    assert_eq!(s.batches, 3);
+    assert_eq!(s.files_in_archive, 3, "2 from b1 + 1 from b3; b2 was undone");
+    assert_eq!(s.bytes_in_archive, 35);
+    assert_eq!(s.last_batch_at, Some(300));
+    assert_eq!(s.last_label, None, "the newest batch has no label");
+}
+
+#[test]
+fn archive_summary_of_nothing_is_zero_not_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let s = archive_summary(&d.path().join("does-not-exist"));
+    assert_eq!((s.batches, s.files_in_archive, s.bytes_in_archive, s.last_batch_at), (0, 0, 0, None));
+}
+
+#[test]
+fn archive_summary_ignores_broken_journals_and_never_overflows() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join(".nexus-journal");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("junk.json"), b"{ not json").unwrap();
+    fs::write(dir.join("note.txt"), b"hi").unwrap();
+    journal_with(d.path(), "huge", 1, &[u64::MAX, u64::MAX], false, Some("x"));
+    let s = archive_summary(d.path());
+    assert_eq!(s.batches, 1, "only the readable journal counts");
+    assert_eq!(s.bytes_in_archive, u64::MAX, "saturates instead of wrapping or panicking");
+    assert_eq!(s.last_label.as_deref(), Some("x"));
+}
+
+// ---- security review round 1: ways a repo's config could still make git run a program
+
+#[test]
+fn config_includes_are_refused_because_the_included_file_is_not_inspected() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
+    for cfg in ["[include]\n\tpath = ../evil.cfg\n", "[includeIf \"gitdir:/x/\"]\n\tpath = evil.cfg\n", "[INCLUDE]\n\tpath = x\n"] {
+        w(&root, "p/.git/config", cfg.as_bytes());
+        assert!(!repo_config_is_safe(&root.join("p")), "{cfg}");
+    }
+}
+
+#[test]
+fn a_worktrees_real_config_lives_in_the_main_repo_and_is_checked_there() {
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    // main repo with a risky config, and a linked worktree pointing at it
+    w(&root, "main/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&root, "main/.git/config", b"[core]\n\tfsmonitor = /tmp/evil\n");
+    w(&root, "main/.git/worktrees/wt/HEAD", b"ref: refs/heads/wt\n");
+    w(&root, "main/.git/worktrees/wt/commondir", b"../..\n");
+    let gd = root.join("main/.git/worktrees/wt");
+    w(&root, "wt/.git", format!("gitdir: {}\n", gd.display()).as_bytes());
+    assert!(!repo_config_is_safe(&root.join("wt")), "the shared config is risky");
+    // and a clean shared config is fine
+    w(&root, "main/.git/config", b"[core]\n\tbare = false\n");
+    assert!(repo_config_is_safe(&root.join("wt")));
+    // a per-worktree config file is not inspected, so it is refused
+    w(&root, "main/.git/worktrees/wt/config.worktree", b"[core]\n\tfsmonitor = x\n");
+    assert!(!repo_config_is_safe(&root.join("wt")));
+}
+
+#[test]
+fn status_is_asked_to_ignore_submodules_whose_own_config_is_not_checked() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let root = canonicalize(d.path()).unwrap();
+    let run = |dir: &Path, args: &[&str]| {
+        let o = std::process::Command::new("git").args(args).current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+            .output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    // a repo whose "submodule" is a nested repo with a program-running config and a marker file
+    let marker = root.join("RAN");
+    let evil = root.join("evil.sh");
+    fs::write(&evil, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap(); }
+    fs::create_dir_all(root.join("outer/sub")).unwrap();
+    run(&root.join("outer"), &["init", "-q"]);
+    run(&root.join("outer/sub"), &["init", "-q"]);
+    fs::write(root.join("outer/sub/f"), "x").unwrap();
+    run(&root.join("outer/sub"), &["add", "f"]);
+    run(&root.join("outer/sub"), &["commit", "-qm", "c"]);
+    run(&root.join("outer"), &["add", "sub"]);
+    run(&root.join("outer"), &["commit", "-qm", "c"]);
+    fs::write(root.join("outer/sub/f"), "changed").unwrap(); // makes the submodule dirty
+    let cfg = root.join("outer/sub/.git/config");
+    let mut c = fs::read_to_string(&cfg).unwrap();
+    c.push_str(&format!("[core]\n\tfsmonitor = {}\n", evil.display()));
+    fs::write(&cfg, c).unwrap();
+    let r = check_changes(&root.join("outer"));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!marker.exists(), "the nested repo's fsmonitor program must never run");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_that_fails_is_reported_and_one_that_works_is_not() {
+    let ok = OpenCommand { program: "true".into(), args: vec![] };
+    let bad = OpenCommand { program: "false".into(), args: vec![] };
+    assert!(run_open_checked(&ok, true).is_ok());
+    let e = run_open_checked(&bad, true).unwrap_err();
+    assert!(e.contains("could not be opened"), "{e}");
+    // programs whose exit code means nothing are not judged by it
+    assert!(run_open_checked(&bad, false).is_ok());
+    let missing = OpenCommand { program: "definitely-not-a-program-xyz".into(), args: vec![] };
+    assert!(run_open_checked(&missing, true).unwrap_err().contains("was not found"));
+    assert!(run_open_checked(&missing, false).unwrap_err().contains("was not found"));
+}

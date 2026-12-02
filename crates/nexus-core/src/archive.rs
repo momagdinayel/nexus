@@ -335,6 +335,34 @@ pub fn list_batches(archive_root: &Path) -> Vec<Journal> {
     out
 }
 
+/// What the archive holds, from the undo journals alone (no folder walk, so it is instant and
+/// cannot be slowed by a huge archive). Numbers are what NEXUS moved and has not undone; files
+/// you added or removed by hand inside the archive folder are not known to it.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct ArchiveSummary {
+    pub batches: usize,
+    pub files_in_archive: usize,
+    pub bytes_in_archive: u64,
+    /// When the newest batch was made (Unix seconds).
+    pub last_batch_at: Option<i64>,
+    /// What made the newest batch (e.g. "Rules: PDFs"), if it recorded one.
+    pub last_label: Option<String>,
+}
+
+pub fn archive_summary(archive_root: &Path) -> ArchiveSummary {
+    let batches = list_batches(archive_root); // newest first; unreadable journals are skipped
+    let mut s = ArchiveSummary { batches: batches.len(), ..Default::default() };
+    for (i, b) in batches.iter().enumerate() {
+        if i == 0 {
+            s.last_batch_at = Some(b.created_at);
+            s.last_label = b.label.clone();
+        }
+        s.files_in_archive = s.files_in_archive.saturating_add(b.moves.len());
+        s.bytes_in_archive = b.moves.iter().fold(s.bytes_in_archive, |a, m| a.saturating_add(m.size));
+    }
+    s
+}
+
 /// Put every file of a batch back where it came from. Never overwrites: if the
 /// original location is occupied now, that file is reported and left in the archive.
 pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, String> {

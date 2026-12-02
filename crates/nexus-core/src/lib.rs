@@ -9,6 +9,7 @@ pub mod cache;
 pub mod control;
 pub mod dupes;
 pub mod folders;
+pub mod hub;
 pub mod monitor;
 pub mod noise;
 pub mod platform;
@@ -26,7 +27,7 @@ pub use secrets::{find_secret_names, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
 pub use walk::{file_identity, unlistable_reason, walk, walk_with, FileEntry, ScanOptions, Skipped, WalkResult};
 pub use archive::{
-    execute_archive, execute_archive_labeled, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
+    archive_summary, execute_archive, execute_archive_labeled, ArchiveSummary, list_batches, plan_archive, undo_batch, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,
 };
 pub use folders::{find_duplicate_folders, FolderPair};
@@ -46,3 +47,8 @@ pub use monitor::{check_now, Monitor, MonitorStatus};
 pub mod __testing {
     pub use crate::archive::{copy_verify_remove, copy_verify_remove_with, MoveIo};
 }
+pub use hub::{
+    check_changes, find_repeated_projects, parse_opener, plan_open, project_last_modified,
+    read_git_info, repo_config_is_safe, run_open, run_open_checked, strip_credentials, Changes, GitInfo, OpenCommand,
+    Opener, RepeatedProject,
+};
