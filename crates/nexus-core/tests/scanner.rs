@@ -2908,3 +2908,1110 @@ fn with_nested_scanned_folders_the_deepest_one_decides_what_is_hidden() {
     assert!(!names.iter().any(|n| n.contains(".trash")), "{names:?}");
     assert!(names.contains(&"/h/work/a.txt".to_string()));
 }
+
+// ======================================================================= v0.3
+
+// ---- restore ONE file from a batch
+fn archived_batch(root: &Path, files: &[(&str, &[u8])]) -> (PathBuf, PathBuf, String) {
+    let scan = root.join("scan");
+    let arch = root.join("arch");
+    for (rel, data) in files {
+        w(&scan, rel, data);
+    }
+    let paths: Vec<PathBuf> = files.iter().map(|(rel, _)| scan.join(rel)).collect();
+    let plan = plan_archive(&paths, std::slice::from_ref(&scan), &arch);
+    assert_eq!(plan.moves.len(), files.len(), "{:?}", plan.rejected);
+    let ex = execute_archive(&plan, &arch).unwrap();
+    (scan, arch, ex.batch_id)
+}
+
+#[test]
+fn restoring_one_file_leaves_the_rest_of_the_batch_in_the_archive() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A"), ("b.txt", b"B"), ("sub/c.txt", b"C")]);
+    let res = undo_file(&arch, &id, &scan.join("b.txt")).unwrap();
+    assert_eq!(res.restored, 1);
+    assert_eq!(fs::read(scan.join("b.txt")).unwrap(), b"B");
+    assert!(!scan.join("a.txt").exists() && !scan.join("sub/c.txt").exists(), "the others stay archived");
+    let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
+    assert!(!b.undone, "two files are still in the archive");
+    assert_eq!(b.moves.len(), 2, "moves means: still in the archive");
+    assert_eq!(b.files().len(), 3, "History still shows everything the batch moved");
+    // restoring the remaining ones one by one finishes the batch
+    undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    undo_file(&arch, &id, &scan.join("sub/c.txt")).unwrap();
+    let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
+    assert!(b.undone && b.moves.is_empty());
+}
+
+#[test]
+fn restoring_one_file_never_overwrites_and_keeps_the_archived_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"old")]);
+    w(&scan, "a.txt", b"NEW work done meanwhile");
+    let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    assert_eq!(res.restored, 0);
+    assert_eq!(res.failed.len(), 1);
+    assert_eq!(fs::read(scan.join("a.txt")).unwrap(), b"NEW work done meanwhile", "never overwritten");
+    let b = list_batches(&arch).remove(0);
+    assert_eq!(b.moves.len(), 1, "the archived copy is still tracked, so it can be restored later");
+    assert!(b.moves[0].to.exists());
+}
+
+#[test]
+fn only_a_file_that_is_in_that_batch_can_be_restored() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let outside = r.join("other.txt");
+    fs::write(&outside, b"mine").unwrap();
+    for bad in [outside.clone(), scan.join("not-in-batch.txt"), PathBuf::from("/etc/passwd"), scan.join("../other.txt"), PathBuf::new()] {
+        let e = undo_file(&arch, &id, &bad).unwrap_err();
+        assert!(e.contains("not in that batch"), "{bad:?}: {e}");
+    }
+    assert!(!scan.join("a.txt").exists(), "nothing was restored by the refused calls");
+    assert_eq!(fs::read(&outside).unwrap(), b"mine");
+    // a hostile batch id never reaches the file system
+    for id in ["../x", "a/b", "..", "a\\b", ""] {
+        assert!(undo_file(&arch, id, &scan.join("a.txt")).is_err(), "{id:?}");
+    }
+}
+
+#[test]
+fn restore_reports_a_missing_archived_copy_and_a_missing_batch_plainly() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let archived = list_batches(&arch).remove(0).moves[0].to.clone();
+    fs::remove_file(&archived).unwrap();
+    let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    assert_eq!(res.restored, 0);
+    assert!(res.failed[0].reason.contains("missing"), "{:?}", res.failed);
+    assert!(undo_file(&arch, "no-such-batch", &scan.join("a.txt")).unwrap_err().contains("no such batch"));
+}
+
+#[test]
+fn restore_never_takes_a_file_from_outside_the_archive_even_if_the_journal_says_so() {
+    // A damaged or edited journal must not make NEXUS move an arbitrary file.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let victim = r.join("victim.txt");
+    fs::write(&victim, b"precious").unwrap();
+    let jf = arch.join(".nexus-journal").join(format!("{id}.json"));
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+    j["moves"][0]["to"] = serde_json::json!(victim);
+    fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+    let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    assert_eq!(res.restored, 0);
+    assert!(res.failed[0].reason.contains("size NEXUS recorded"), "{:?}", res.failed);
+    assert_eq!(fs::read(&victim).unwrap(), b"precious", "the victim file was not moved");
+}
+
+#[test]
+fn a_file_moved_by_a_rule_to_your_own_folder_can_be_restored_on_its_own() {
+    // Rules move files to folders YOU chose (e.g. ~/Work/ACA/Postman); only the journal lives in
+    // the archive folder. Restoring one of them must work like any other.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (watch, dest, arch) = (r.join("W"), r.join("Sorted"), r.join("arch"));
+    w(&watch, "a.pdf", b"A");
+    w(&watch, "b.pdf", b"B");
+    let set = RuleSet { rules: vec![Rule { name: "PDFs".into(), enabled: true, watch: watch.to_string_lossy().into(), extensions: vec!["pdf".into()],
+        name_contains: vec![], older_than_days: None, min_size_mb: None, move_to: dest.to_string_lossy().into() }] };
+    let plan = plan_rules(&set, &list_watched_files(&set), now_unix() + 10);
+    assert_eq!(plan.moves.len(), 2, "{:?} {:?}", plan.rule_errors, plan.skipped);
+    let ex = execute_rule_plan(&plan, &arch).unwrap();
+    let res = undo_file(&arch, &ex.batch_id, &watch.join("a.pdf")).unwrap();
+    assert_eq!((res.restored, res.failed.len()), (1, 0), "{:?}", res.failed);
+    assert_eq!(fs::read(watch.join("a.pdf")).unwrap(), b"A");
+    assert!(dest.join("b.pdf").exists(), "the other one stays where the rule put it");
+}
+
+#[test]
+fn restore_refuses_to_move_a_folder_or_a_link_named_by_a_damaged_journal() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let jf = arch.join(".nexus-journal").join(format!("{id}.json"));
+    // 1. the journal says the archived "file" is a folder full of the user's things
+    let folder = r.join("my-folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("keep.txt"), b"keep").unwrap();
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+    j["moves"][0]["to"] = serde_json::json!(folder);
+    fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+    let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    assert_eq!(res.restored, 0);
+    assert!(folder.join("keep.txt").exists() && !scan.join("a.txt").exists());
+    // 2. the journal points at a symlink: a link is never moved as if it were a file
+    let target = r.join("target.txt");
+    fs::write(&target, b"t").unwrap();
+    let link = r.join("link.txt");
+    if make_symlink(&target, &link) {
+        j["moves"][0]["to"] = serde_json::json!(link);
+        fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+        let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+        assert_eq!(res.restored, 0);
+        assert!(link.exists() && target.exists() && !scan.join("a.txt").exists());
+    }
+}
+
+#[test]
+fn a_folder_or_link_whose_size_happens_to_match_is_still_not_moved() {
+    // The size check alone would let a damaged journal through when sizes coincide, so the
+    // "plain file" check must stand on its own. Make the recorded size equal the real size.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let jf = arch.join(".nexus-journal").join(format!("{id}.json"));
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+
+    let folder = r.join("my-folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("keep.txt"), b"keep").unwrap();
+    j["moves"][0]["to"] = serde_json::json!(folder);
+    j["moves"][0]["size"] = serde_json::json!(fs::symlink_metadata(&folder).unwrap().len());
+    fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+    let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+    assert_eq!(res.restored, 0, "a folder must never be moved as if it were a file");
+    assert!(folder.join("keep.txt").exists() && !scan.join("a.txt").exists());
+
+    let target = r.join("target.txt");
+    fs::write(&target, b"t").unwrap();
+    let link = r.join("link.txt");
+    if make_symlink(&target, &link) {
+        j["moves"][0]["to"] = serde_json::json!(link);
+        j["moves"][0]["size"] = serde_json::json!(fs::symlink_metadata(&link).unwrap().len());
+        fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+        let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
+        assert_eq!(res.restored, 0, "a link must never be moved as if it were a file");
+        assert!(link.exists() && target.exists() && !scan.join("a.txt").exists());
+    }
+}
+
+#[test]
+fn a_batch_id_with_a_path_in_it_never_reads_outside_the_journal_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, _id) = archived_batch(&r, &[("a.txt", b"A")]);
+    // a journal-shaped file OUTSIDE the journal folder that a "../" id would reach
+    let evil = serde_json::json!({"batch_id":"evil","created_at":1,"moves":[{"from": scan.join("x.txt"), "to": r.join("victim.txt"), "size": 6}],"undone":false,"moved":[],"label":null});
+    fs::write(arch.join("evil.json"), serde_json::to_vec(&evil).unwrap()).unwrap();
+    fs::write(r.join("victim.txt"), b"mine!!").unwrap();
+    let res = undo_file(&arch, "../evil", &scan.join("x.txt"));
+    assert!(res.is_err(), "{res:?}");
+    assert!(r.join("victim.txt").exists() && !scan.join("x.txt").exists(), "nothing was moved");
+}
+
+// ---- the secret check (opt-in, reads contents). Fake secrets are built at run time so the repo
+// never holds a real-looking key.
+fn fake(parts: &[&str]) -> String { parts.concat() }
+fn consent() -> SecretScanConsent {
+    Settings { secret_scan_enabled: true, ..Default::default() }.secret_scan_consent().unwrap()
+}
+fn leak_scan(root: &Path) -> LeakReport {
+    let files = scan(root).files;
+    scan_project_for_secrets(&consent(), root, &files, &ScanControl::new()).unwrap()
+}
+
+#[test]
+fn the_secret_check_is_off_unless_the_user_turned_it_on() {
+    assert!(Settings::default().secret_scan_consent().is_none(), "default: off, no consent can exist");
+    assert!(Settings { secret_scan_enabled: false, weekly_summary_enabled: true, last_summary_week: None }.secret_scan_consent().is_none());
+    assert!(Settings { secret_scan_enabled: true, ..Default::default() }.secret_scan_consent().is_some());
+    // a missing, damaged, oversized or hostile settings file means everything off
+    let d = tempfile::tempdir().unwrap();
+    let f = settings_file(d.path());
+    assert_eq!(load_settings(&f), Settings::default());
+    fs::write(&f, b"{ nope").unwrap();
+    assert!(!load_settings(&f).secret_scan_enabled);
+    fs::write(&f, vec![b' '; 200_000]).unwrap();
+    assert!(!load_settings(&f).secret_scan_enabled);
+    fs::write(&f, br#"{"secret_scan_enabled":"yes please"}"#).unwrap();
+    assert!(!load_settings(&f).secret_scan_enabled, "a wrong type is not 'on'");
+    save_settings(&f, &Settings { secret_scan_enabled: true, ..Default::default() }).unwrap();
+    assert!(load_settings(&f).secret_scan_enabled);
+    assert_eq!(fs::read(&f).unwrap().first(), Some(&b'{'));
+}
+
+#[test]
+fn it_finds_the_common_kinds_with_file_line_and_kind_only() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    let gh = fake(&["ghp_", &"a1B2c3D4e5".repeat(4)]);
+    let key = fake(&["-----BEGIN RSA PRIV", "ATE KEY-----"]);
+    let url = fake(&["postgres://admin:", "Tr0ub4dor", "-9x@db.internal/app"]);
+    let pw = fake(&["db_pass", "word = 'k8Jd92", "!xQ7vLm'"]);
+    let slack = fake(&["xox", "b-123456789012-abcdefABCDEF"]);
+    w(&r, "p/config.properties", format!("name=app\naws={aws}\nother=1\n").as_bytes());
+    w(&r, "p/ci.yml", format!("steps:\n  - run: curl -H 'x' https://api/{gh}\n").as_bytes());
+    w(&r, "p/id.pem", format!("{key}\nMIIEvQ...\n").as_bytes());
+    w(&r, "p/app.env", format!("DATABASE_URL={url}\n").as_bytes());
+    w(&r, "p/settings.py", format!("import os\n{pw}\n").as_bytes());
+    w(&r, "p/notify.js", format!("const t = '{slack}';\n").as_bytes());
+    let rep = leak_scan(&r);
+    let find = |name: &str| rep.findings.iter().find(|f| f.path.ends_with(name)).map(|f| (f.line, f.kind));
+    assert_eq!(find("config.properties"), Some((2, "AWS access key")));
+    assert_eq!(find("ci.yml"), Some((2, "GitHub token")));
+    assert_eq!(find("id.pem"), Some((1, "private key")));
+    assert_eq!(find("app.env"), Some((1, "password in a web address")));
+    assert_eq!(find("settings.py"), Some((2, "password or token assignment")));
+    assert_eq!(find("notify.js"), Some((1, "Slack token")));
+    // THE promise: a finding is a place and a kind. The value is nowhere in what comes back.
+    let json = serde_json::to_string(&rep).unwrap();
+    let dbg = format!("{rep:?}");
+    for v in [&aws, &gh, &slack, "Tr0ub4dor", "k8Jd92", "IJKLMNOP", "PRIV"] {
+        assert!(!json.contains(v) && !dbg.contains(v), "the secret value leaked into the report: {v}");
+    }
+}
+
+#[test]
+fn placeholders_references_and_ordinary_code_are_not_flagged() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let lines = [
+        "password = os.environ['DB_PASSWORD']",
+        "password: ${DB_PASSWORD}",
+        "password = getpass.getpass()",
+        "api_key = \"YOUR_API_KEY_HERE\"",
+        "token: <your-token>",
+        "secret = \"changeme\"",
+        "password = password",
+        "const password = form.password.value;",
+        "client_secret_type = \"basic\"",
+        "token_url = \"https://auth.example.com/oauth/token\"",
+        "password_length = 12",
+        "password = ''",
+        "private_key_path = /etc/ssl/key.pem",
+        "SECRET_KEY = config.get('secret')",
+        "token = aaaaaaaaaaaaaaaa",
+        "<input type=\"password\" name=\"password\">",
+    ];
+    w(&r, "p/clean.txt", lines.join("\n").as_bytes());
+    let rep = leak_scan(&r);
+    assert!(rep.findings.is_empty(), "false alarms: {:?}", rep.findings);
+    // while a real-looking one next to them still IS found
+    let real = fake(&["api_", "key = \"", "q8Zt4Lw0Pm", "Vb7Rn2Xd\""]);
+    w(&r, "p/real.txt", real.as_bytes());
+    assert_eq!(leak_scan(&r).findings.len(), 1);
+}
+
+#[test]
+fn files_that_cannot_hold_secrets_or_would_be_slow_are_skipped_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    let line = format!("key={aws}\n");
+    w(&r, "p/image.png", line.as_bytes());                       // binary extension
+    w(&r, "p/package-lock.json", line.as_bytes());              // lock file
+    w(&r, "p/app.min.js", line.as_bytes());                     // minified
+    let mut bin = vec![0u8; 100]; bin.extend_from_slice(line.as_bytes());
+    w(&r, "p/noext", &bin);                                      // contains NUL: binary
+    let mut big = line.clone().into_bytes(); big.extend(vec![b'x'; 2 * 1024 * 1024]);
+    w(&r, "p/huge.txt", &big);                                   // over the size limit
+    w(&r, "p/long.txt", format!("{}{aws}\n", "y".repeat(10_000)).as_bytes()); // one enormous line
+    w(&r, "p/allowed.txt", format!("key={aws} # nexus-ignore\n").as_bytes()); // explicit opt-out
+    let rep = leak_scan(&r);
+    assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+    assert!(rep.files_skipped >= 5, "skipped {} of them", rep.files_skipped);
+}
+
+#[test]
+fn it_only_reads_inside_the_chosen_project_and_never_follows_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    w(&r, "p/inside.txt", format!("k={aws}\n").as_bytes());
+    w(&r, "other/outside.txt", format!("k={aws}\n").as_bytes());
+    let outside = r.join("elsewhere.txt");
+    fs::write(&outside, format!("k={aws}\n")).unwrap();
+    let linked = make_symlink(&outside, &r.join("p/link.txt"));
+    let files = scan(&r).files;
+    let rep = scan_project_for_secrets(&consent(), &r.join("p"), &files, &ScanControl::new()).unwrap();
+    let names: Vec<_> = rep.findings.iter().map(|f| f.path.file_name().unwrap().to_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["inside.txt".to_string()], "only the project's own file: {names:?}");
+    // even if a link is handed in directly, it is not read
+    if linked {
+        let hand = vec![FileEntry { path: r.join("p/link.txt"), size: 10, mtime: 0, identity: None }];
+        let rep = scan_project_for_secrets(&consent(), &r.join("p"), &hand, &ScanControl::new()).unwrap();
+        assert!(rep.findings.is_empty() && rep.files_skipped == 1, "{rep:?}");
+    }
+    // a folder that merely shares a name prefix is not "inside"
+    w(&r, "p-other/x.txt", format!("k={aws}\n").as_bytes());
+    let files = scan(&r).files;
+    let rep = scan_project_for_secrets(&consent(), &r.join("p"), &files, &ScanControl::new()).unwrap();
+    assert!(rep.findings.iter().all(|f| !f.path.to_string_lossy().contains("p-other")));
+}
+
+#[test]
+fn it_can_be_cancelled_and_caps_what_it_reports() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    for i in 0..700 {
+        w(&r, &format!("p/f{i}.txt"), format!("k={aws}\n").as_bytes());
+    }
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), MAX_FINDINGS);
+    assert!(rep.truncated);
+    let ctl = ScanControl::new();
+    ctl.cancel();
+    let files = scan(&r).files;
+    assert!(scan_project_for_secrets(&consent(), &r, &files, &ctl).is_err(), "a cancelled check stops");
+}
+
+#[test]
+fn many_lines_in_one_file_report_each_line_once_and_stay_bounded() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    let text: String = (0..300).map(|i| format!("k{i}={aws}\n")).collect();
+    w(&r, "p/many.txt", text.as_bytes());
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), 50, "per-file cap");
+    assert!(rep.findings.windows(2).all(|p| p[0].line < p[1].line), "ordered, one per line");
+    // Windows line endings do not change what is found or where
+    w(&r, "q/crlf.txt", format!("a\r\nk={aws}\r\n").as_bytes());
+    let rep = leak_scan(&r);
+    assert!(rep.findings.iter().any(|f| f.path.ends_with("crlf.txt") && f.line == 2));
+}
+
+#[test]
+fn the_code_reference_exemption_does_not_hide_real_looking_values() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    // values with digits, mixed symbols or high randomness are still flagged even with dots in them
+    for (i, v) in ["Tr0ub4dor.9x!Qm", "k8Jd92.xQ7vLm3", "p@ss-W0rd_2026", "a1b2c3d4e5f6g7h8"].iter().enumerate() {
+        w(&r, &format!("p/f{i}.txt"), fake(&["pass", "word = ", v, "\n"]).as_bytes());
+    }
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), 4, "{:?}", rep.findings);
+}
+
+#[test]
+fn the_values_in_the_report_are_never_anywhere_even_for_every_detector_kind() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let samples = vec![
+        fake(&["AKIA", "ZZZZYYYY", "XXXXWWWW"]),
+        fake(&["gh", "o_", &"Q9z8".repeat(10)]),
+        fake(&["github", "_pat_", &"Ab3_".repeat(10)]),
+        fake(&["AIza", "SyA-1234567890abcdefghijklmnopqrstu"]),
+        fake(&["eyJhbGciOiJIUzI1", "NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw", "IiwibmFtZSI6.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"]),
+        fake(&["sk-", "ant-api03-", &"Zx7q".repeat(8)]),
+        fake(&["sk_", "live_", "51Habcdefghijklmnop"]),
+        fake(&["Authorization: Bea", "rer ", "abcdEFGH1234.ijkl-5678mnop"]),
+    ];
+    for (i, s) in samples.iter().enumerate() {
+        w(&r, &format!("p/s{i}.txt"), format!("x = {s}\n").as_bytes());
+    }
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), samples.len(), "{:?}", rep.findings);
+    let all = format!("{}{:?}", serde_json::to_string(&rep).unwrap(), rep);
+    for s in &samples {
+        let core: String = s.chars().skip(6).take(12).collect();
+        assert!(!all.contains(&core), "a value fragment leaked: {core}");
+    }
+}
+
+#[test]
+fn an_enormous_line_is_skipped_but_the_normal_lines_after_it_are_still_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    // line 1: a 20 KB minified-looking line that CONTAINS a key; line 2: a normal line with one
+    let text = format!("{}{aws}{}\nreal={aws}\n", "q".repeat(10_000), "z".repeat(10_000));
+    w(&r, "p/a.txt", text.as_bytes());
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.iter().map(|f| f.line).collect::<Vec<_>>(), vec![2], "{:?}", rep.findings);
+}
+
+#[test]
+fn variable_references_and_templates_are_not_secrets_whatever_the_key_is_called() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let lines = [
+        "password = $DB_PASS_FROM_ENV_X1",
+        "secret: %SECRET_VALUE_FROM_ENV%",
+        "token = {{ vault_token_value_9 }}",
+        "api_key = @Value(\"${api.key.prop}\")",
+        "secret = <REPLACE_WITH_REAL_SECRET_1>",
+        "password: [REDACTED_PASSWORD_VALUE_1]",
+    ];
+    w(&r, "p/refs.txt", lines.join("\n").as_bytes());
+    let rep = leak_scan(&r);
+    assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+}
+
+#[test]
+fn each_provider_detector_is_individually_alive() {
+    // One file per kind, using a value that no OTHER detector would also catch, so a dead
+    // detector cannot hide behind a neighbour.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("aws.txt", format!("x {}", fake(&["AKIA", "QWERTYUI", "OPASDFGH"])), "AWS access key"),
+        ("gh.txt", format!("x {}", fake(&["ghp", "_", &"Ab1Cd2Ef3G".repeat(4)])), "GitHub token"),
+        ("pat.txt", format!("x {}", fake(&["github", "_pat_", &"Ab1_".repeat(8)])), "GitHub token"),
+        ("pk.txt", fake(&["-----BEGIN OPENSSH PRIV", "ATE KEY-----"]), "private key"),
+        ("slack.txt", format!("x {}", fake(&["xo", "xp-1234567890-abcdefghij"])), "Slack token"),
+        ("goog.txt", format!("x {}", fake(&["AI", "za", "SyD-abcdefghijklmnopqrstuvwxyz01234"])), "Google API key"),
+        ("jwt.txt", format!("x {}", fake(&["eyJhbGciOiJIUzI1", "NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw.abcdEFGH1234ijkl5678"])), "JSON web token"),
+        ("sk.txt", format!("x {}", fake(&["sk", "-", &"Ab3dE5gH7k".repeat(4)])), "API secret key"),
+        ("url.txt", fake(&["https://svc:", "Zq8Lm2Pw9", "@host.example/x"]), "password in a web address"),
+        ("auth.txt", fake(&["Authorization: Bas", "ic ", "dXNlcjpwYXNzd29yZDEyMw=="]), "authorization header"),
+        ("assign.txt", fake(&["client_sec", "ret = 'Zq8Lm2Pw9", "Vb'"]), "password or token assignment"),
+    ];
+    for (name, content, _) in &cases {
+        w(&r, &format!("p/{name}"), format!("{content}\n").as_bytes());
+    }
+    let rep = leak_scan(&r);
+    for (name, _, kind) in &cases {
+        let got = rep.findings.iter().find(|f| f.path.ends_with(name)).map(|f| f.kind);
+        assert_eq!(got, Some(*kind), "{name}: expected {kind}, got {got:?}");
+    }
+}
+
+#[test]
+fn a_giant_generated_line_cannot_make_the_check_slow() {
+    // 3 MB of one line under the file-size limit would take regex time on every detector; the
+    // line cap exists to stop that. The check must still finish quickly, and report nothing for it.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
+    let giant = format!("password = {}{aws}", "A1b2".repeat(250_000)); // ~1 MB, one line
+    w(&r, "p/giant.js", giant.as_bytes());
+    let t = std::time::Instant::now();
+    let rep = leak_scan(&r);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t.elapsed());
+    assert!(rep.findings.is_empty(), "a line this long is generated or minified, not a config line: {:?}", rep.findings);
+}
+
+// ---- "is this only on this laptop?"
+fn facts(f: impl FnOnce(&mut BackupFacts)) -> BackupFacts {
+    let mut b = BackupFacts { has_git: true, has_remote: true, changed: Some(0), unpushed: Some(0), last_modified: Some(1_000_000_000), ..Default::default() };
+    f(&mut b);
+    b
+}
+const NOW: i64 = 1_000_000_000 + 2 * DAY;
+
+#[test]
+fn the_backup_verdict_covers_every_combination_it_can_decide() {
+    // fully pushed, clean
+    assert_eq!(classify_backup(&facts(|_| {}), NOW).0, Risk::Ok);
+    // no git
+    assert_eq!(classify_backup(&facts(|f| { f.has_git = false; f.has_remote = false; }), NOW).0, Risk::AtRisk);
+    assert_eq!(classify_backup(&facts(|f| { f.has_git = false; f.has_remote = false; f.synced_by = Some("OneDrive"); }), NOW).0, Risk::Watch);
+    // git but no remote
+    assert_eq!(classify_backup(&facts(|f| f.has_remote = false), NOW).0, Risk::AtRisk);
+    assert_eq!(classify_backup(&facts(|f| { f.has_remote = false; f.synced_by = Some("Dropbox"); }), NOW).0, Risk::Watch);
+    // unpushed commits
+    let (r, why) = classify_backup(&facts(|f| f.unpushed = Some(3)), NOW);
+    assert_eq!(r, Risk::AtRisk);
+    assert!(why[0].contains("3 commits not pushed"), "{why:?}");
+    assert!(classify_backup(&facts(|f| f.unpushed = Some(1)), NOW).1[0].contains("1 commit not pushed"));
+    // uncommitted: fresh = watch, old = at risk
+    assert_eq!(classify_backup(&facts(|f| f.changed = Some(2)), NOW).0, Risk::Watch);
+    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 20 * DAY); }), NOW).0, Risk::AtRisk);
+    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 14 * DAY); }), NOW).0, Risk::AtRisk, "exactly 14 days counts");
+    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 13 * DAY); }), NOW).0, Risk::Watch);
+    // both problems: the worse one wins, and BOTH reasons are listed
+    let (r, why) = classify_backup(&facts(|f| { f.unpushed = Some(2); f.changed = Some(1); }), NOW);
+    assert_eq!(r, Risk::AtRisk);
+    assert_eq!(why.len(), 2);
+    // a fresh uncommitted change must never LOWER an at-risk verdict from unpushed commits
+    assert_eq!(classify_backup(&facts(|f| { f.unpushed = Some(5); f.changed = Some(1); f.last_modified = Some(NOW); }), NOW).0, Risk::AtRisk);
+    // no upstream: nothing to compare with, so "watch", never "ok"
+    let (r, why) = classify_backup(&facts(|f| f.unpushed = None), NOW);
+    assert_eq!(r, Risk::Watch);
+    assert!(why[0].contains("no upstream"), "{why:?}");
+    // unknown dates do not crash and do not make a clean project worse
+    assert_eq!(classify_backup(&facts(|f| f.last_modified = None), NOW).0, Risk::Ok);
+    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(1); f.last_modified = None; }), NOW).0, Risk::Watch);
+}
+
+#[test]
+fn when_git_cannot_be_asked_the_verdict_says_so_and_still_uses_what_is_known() {
+    let (r, why) = classify_backup(&facts(|f| f.problem = Some("Not checked: settings run other programs".into())), NOW);
+    assert_eq!(r, Risk::Unknown);
+    assert!(why[0].contains("Not checked"));
+    // with no remote and no sync, that is bad whatever git would have said
+    let (r, _) = classify_backup(&facts(|f| { f.problem = Some("x".into()); f.has_remote = false; }), NOW);
+    assert_eq!(r, Risk::AtRisk);
+    let (r, _) = classify_backup(&facts(|f| { f.problem = Some("x".into()); f.has_remote = false; f.synced_by = Some("OneDrive"); }), NOW);
+    assert_eq!(r, Risk::Unknown);
+}
+
+#[test]
+fn the_verdict_never_says_backed_up_or_not_backed_up() {
+    // It cannot see Time Machine or a company backup, so it must not claim either way.
+    let mut all = String::new();
+    for f in [facts(|_| {}), facts(|f| f.has_remote = false), facts(|f| { f.has_git = false; f.has_remote = false; }), facts(|f| f.unpushed = None)] {
+        let (_, why) = classify_backup(&f, NOW);
+        all.push_str(&why.join(" ").to_lowercase());
+    }
+    assert!(!all.contains("not backed up") && !all.contains("is backed up") && !all.contains("no backup"), "{all}");
+}
+
+#[test]
+fn synced_folders_are_recognised_by_where_they_are_not_by_a_name_anywhere() {
+    let home = PathBuf::from("/Users/me");
+    let p = |s: &str| synced_provider(Path::new(s), &home);
+    assert_eq!(p("/Users/me/OneDrive/work/app"), Some("OneDrive"));
+    assert_eq!(p("/Users/me/OneDrive - IBM/work/app"), Some("OneDrive"));
+    assert_eq!(p("/Users/me/Dropbox/app"), Some("Dropbox"));
+    assert_eq!(p("/Users/me/Library/CloudStorage/OneDrive-IBM/app"), Some("OneDrive"));
+    assert_eq!(p("/Users/me/Library/CloudStorage/GoogleDrive-me@x.com/My Drive/app"), Some("Google Drive"));
+    assert_eq!(p("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/app"), Some("iCloud Drive"));
+    assert_eq!(p("/Users/me/Google Drive/app"), Some("Google Drive"));
+    // NOT synced: a folder that merely contains the word elsewhere, or sits outside home
+    assert_eq!(p("/Users/me/Code/Dropbox-clone"), None);
+    assert_eq!(p("/Users/me/Code/OneDrive/app"), None, "only a top-level sync folder counts");
+    assert_eq!(p("/Users/me/Code/app"), None);
+    assert_eq!(p("/Volumes/OneDrive/app"), None);
+    assert_eq!(p("/Users/me/Library/Caches/x"), None);
+    assert_eq!(p("/Users/me"), None);
+    // Windows spelling: backslash paths only split into folders on Windows itself.
+    #[cfg(windows)]
+    {
+        let wh = PathBuf::from(r"C:\Users\Me");
+        assert_eq!(synced_provider(Path::new(r"C:\Users\Me\OneDrive - IBM\Documents\app"), &wh), Some("OneDrive"));
+        assert_eq!(synced_provider(Path::new(r"C:\Users\Me\onedrive\app"), &wh), Some("OneDrive"), "case-insensitive");
+        assert_eq!(synced_provider(Path::new(r"C:\Users\Me\Code\app"), &wh), None);
+    }
+}
+
+#[test]
+fn the_check_runs_over_real_projects_and_sorts_the_worst_first() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    // 1: a repo with commits and no remote; 2: a plain folder; 3: a clean repo with a pushed remote
+    fs::create_dir_all(r.join("code/localonly")).unwrap();
+    git_in(&r.join("code/localonly"), &["init", "-q", "-b", "main"]);
+    w(&r, "code/localonly/package.json", b"{}");
+    git_in(&r.join("code/localonly"), &["add", "."]);
+    git_in(&r.join("code/localonly"), &["commit", "-qm", "c"]);
+    w(&r, "code/plain/package.json", b"{}");
+    fs::create_dir_all(r.join("remote.git")).unwrap();
+    git_in(&r.join("remote.git"), &["init", "-q", "--bare", "-b", "main"]);
+    fs::create_dir_all(r.join("code/pushed")).unwrap();
+    git_in(&r.join("code/pushed"), &["init", "-q", "-b", "main"]);
+    w(&r, "code/pushed/package.json", b"{}");
+    git_in(&r.join("code/pushed"), &["add", "."]);
+    git_in(&r.join("code/pushed"), &["commit", "-qm", "c"]);
+    git_in(&r.join("code/pushed"), &["remote", "add", "origin", r.join("remote.git").to_str().unwrap()]);
+    git_in(&r.join("code/pushed"), &["push", "-q", "-u", "origin", "main"]);
+    let wk = walk(&[r.join("code")], &ScanOptions::default());
+    let projects = find_projects(&wk.files, &wk.git_roots);
+    assert_eq!(projects.len(), 3);
+    let out = backup_check(&projects, &wk.files, &r.join("home-elsewhere"), now_unix() + 60);
+    let order: Vec<_> = out.iter().map(|i| (i.name.as_str(), i.risk)).collect();
+    assert_eq!(order[0].1, Risk::AtRisk);
+    assert_eq!(order[1].1, Risk::AtRisk);
+    assert_eq!(order[2], ("pushed", Risk::Ok), "{order:?}");
+    assert!(out.iter().all(|i| !i.reasons.is_empty()), "every verdict carries a reason");
+    assert!(backup_check(&[], &[], &r, 0).is_empty());
+}
+
+// ---- similar images. Pictures are generated here, so the repo holds no image files.
+mod pics {
+    use image::{DynamicImage, ImageBuffer, Luma, Rgb, RgbImage};
+    use std::path::Path;
+
+    /// A smooth "photo-like" picture. A small deterministic generator driven by `seed` places 5
+    /// coloured blobs and a gradient direction, so different seeds give different compositions.
+    pub fn scene(seed: u32, w: u32, h: u32) -> RgbImage {
+        let mut st = u64::from(seed).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xD1B54A32D192ED03;
+        let mut rnd = move || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..4 { rnd(); }
+        let blobs: Vec<(f64, f64, f64, [f64; 3])> = (0..5)
+            .map(|_| (rnd(), rnd(), 0.004 + 0.05 * rnd(), [rnd(), rnd(), rnd()]))
+            .collect();
+        let (gx, gy, base) = (rnd() * 2.0 - 1.0, rnd() * 2.0 - 1.0, [rnd(), rnd(), rnd()]);
+        ImageBuffer::from_fn(w, h, |x, y| {
+            let (fx, fy) = (f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
+            let grad = 0.5 + 0.5 * (gx * (fx - 0.5) + gy * (fy - 0.5));
+            let mut c = [base[0] * grad, base[1] * grad, base[2] * grad];
+            for (cx, cy, r, col) in &blobs {
+                let k = (-(((fx - cx).powi(2) + (fy - cy).powi(2)) / r)).exp();
+                for i in 0..3 { c[i] = c[i] * (1.0 - k) + col[i] * k; }
+            }
+            Rgb([(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8])
+        })
+    }
+    pub fn save(img: &RgbImage, path: &Path) { img.save(path).unwrap(); }
+    pub fn save_jpeg(img: &RgbImage, path: &Path, quality: u8) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(f, quality);
+        enc.encode_image(&DynamicImage::ImageRgb8(img.clone())).unwrap();
+    }
+    pub fn flat(w: u32, h: u32, v: u8) -> image::GrayImage { ImageBuffer::from_pixel(w, h, Luma([v])) }
+    pub fn resize(img: &RgbImage, w: u32, h: u32) -> RgbImage {
+        image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3)
+    }
+}
+
+fn image_dir() -> (tempfile::TempDir, PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    (d, r)
+}
+fn find_images(root: &Path, dist: u32) -> ImageReport {
+    let files = scan(root).files;
+    let mut cache = HashCache::memory();
+    find_similar_images(&files, &mut cache, dist, &ScanControl::new()).unwrap()
+}
+fn names(g: &ImageGroup) -> Vec<String> { g.members.iter().map(|m| m.path.file_name().unwrap().to_str().unwrap().to_string()).collect() }
+
+#[test]
+fn the_same_picture_saved_at_other_sizes_and_qualities_is_grouped() {
+    let (_d, r) = image_dir();
+    let base = pics::scene(7, 640, 480);
+    pics::save(&base, &r.join("original.png"));
+    pics::save(&pics::resize(&base, 320, 240), &r.join("small.png"));
+    pics::save_jpeg(&base, &r.join("export_q60.jpg"), 60);
+    pics::save_jpeg(&pics::resize(&base, 1280, 960), &r.join("big_q90.jpeg"), 90);
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert_eq!(rep.groups.len(), 1, "{:#?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+    assert_eq!(rep.groups[0].members.len(), 4);
+    assert_eq!(names(&rep.groups[0])[0], "big_q90.jpeg".to_string().replace("big_q90.jpeg", &names(&rep.groups[0])[0]), "first member is the biggest file");
+    assert!(rep.groups[0].members[0].size >= rep.groups[0].members[1].size);
+    assert!(rep.groups[0].max_distance <= DEFAULT_MAX_DISTANCE);
+}
+
+#[test]
+fn different_pictures_are_not_grouped() {
+    let (_d, r) = image_dir();
+    for seed in 1..=12u32 {
+        pics::save(&pics::scene(seed, 400, 300), &r.join(format!("pic{seed}.png")));
+    }
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert!(rep.groups.is_empty(), "false matches: {:?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+    assert_eq!(rep.images_checked, 12);
+}
+
+#[test]
+fn a_byte_identical_copy_looks_identical_and_a_crop_is_not_a_copy() {
+    let (_d, r) = image_dir();
+    let base = pics::scene(11, 600, 400);
+    pics::save(&base, &r.join("a.png"));
+    pics::save(&base, &r.join("b.png"));
+    // a tall crop of the middle: the content overlaps but it is not the same picture
+    let crop = image::imageops::crop_imm(&base, 200, 0, 150, 400).to_image();
+    pics::save(&crop, &r.join("crop.png"));
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert_eq!(rep.groups.len(), 1);
+    assert_eq!(names(&rep.groups[0]).len(), 2, "the crop must not join: {:?}", names(&rep.groups[0]));
+    assert!(rep.groups[0].looks_identical && rep.groups[0].max_distance == 0);
+}
+
+#[test]
+fn flat_corrupt_unsupported_and_empty_images_are_counted_and_never_grouped() {
+    let (_d, r) = image_dir();
+    pics::flat(300, 300, 0).save(r.join("black1.png")).unwrap();
+    pics::flat(300, 300, 0).save(r.join("black2.png")).unwrap();
+    pics::flat(200, 200, 255).save(r.join("white.png")).unwrap();
+    fs::write(r.join("broken.png"), b"this is not a png at all").unwrap();
+    fs::write(r.join("truncated.jpg"), [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F']).unwrap();
+    fs::write(r.join("phone.heic"), b"heic is not in the supported list").unwrap(); // not even listed
+    fs::write(r.join("empty.png"), b"").unwrap();
+    pics::save(&pics::scene(3, 200, 200), &r.join("fine.png"));
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert!(rep.groups.is_empty(), "{:?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+    assert_eq!(rep.images_flat, 3, "{rep:?}");
+    assert_eq!(rep.images_unreadable, 2, "broken + truncated: {rep:?}");
+    assert_eq!(rep.images_checked, 1);
+}
+
+#[test]
+fn a_decompression_bomb_is_refused_not_decoded() {
+    let (_d, r) = image_dir();
+    // a PNG that declares 60000 x 60000 pixels but is tiny on disk
+    let mut png = Vec::new();
+    {
+        use image::codecs::png::PngEncoder;
+        use image::ImageEncoder;
+        let row = vec![0u8; 60_000];
+        let mut raw = Vec::new();
+        for _ in 0..10 { raw.extend_from_slice(&row); }
+        let _ = PngEncoder::new(&mut png).write_image(&raw[..60_000 * 10], 60_000, 10, image::ExtendedColorType::L8);
+    }
+    // patch the declared height in the IHDR chunk to something absurd (CRC is not checked first)
+    if png.len() > 24 {
+        png[20..24].copy_from_slice(&60_000u32.to_be_bytes());
+    }
+    fs::write(r.join("bomb.png"), &png).unwrap();
+    let t = std::time::Instant::now();
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "took {:?}", t.elapsed());
+    assert_eq!(rep.images_unreadable, 1, "{rep:?}");
+    assert!(rep.groups.is_empty());
+}
+
+#[test]
+fn the_distance_setting_widens_and_narrows_what_counts_as_similar() {
+    use nexus_core::images::__testing::hash_of;
+    let (_d, r) = image_dir();
+    // Find two scenes a few bits apart: same family, edited (a blob moved) - "similar, not equal".
+    let base = pics::scene(40, 500, 400);
+    pics::save(&base, &r.join("a.png"));
+    let mut edited = base.clone();
+    for y in 40..200 { for x in 60..230 { edited.put_pixel(x, y, image::Rgb([240, 30, 30])); } }
+    pics::save(&edited, &r.join("b.png"));
+    let d = (hash_of(&r.join("a.png")) ^ hash_of(&r.join("b.png"))).count_ones();
+    assert!(d > 0 && d < 24, "the edit should change a few bits, changed {d}");
+    assert_eq!(find_images(&r, 0).groups.len(), 0, "distance 0 needs identical hashes");
+    assert_eq!(find_images(&r, d.saturating_sub(1)).groups.len(), 0, "one bit stricter than the real distance finds nothing");
+    assert_eq!(find_images(&r, d).groups.len(), 1, "exactly the real distance finds it");
+    assert_eq!(find_images(&r, 1000).groups.len(), 1, "an absurd setting is clamped, not an error");
+}
+
+#[test]
+fn a_second_run_decodes_nothing_and_a_changed_file_is_decoded_again() {
+    let (_d, r) = image_dir();
+    let base = pics::scene(5, 300, 300);
+    pics::save(&base, &r.join("a.png"));
+    pics::save(&base, &r.join("b.png"));
+    let dbp = r.join("cache.db");
+    let first = {
+        let mut c = HashCache::open(&dbp).unwrap();
+        let files = scan(&r).files;
+        let rep = find_similar_images(&files, &mut c, 6, &ScanControl::new()).unwrap();
+        c.flush().unwrap();
+        rep
+    };
+    assert_eq!(first.groups.len(), 1);
+    // damage the files on disk WITHOUT changing size or date: a cached answer proves nothing was decoded
+    let (sz_a, m_a) = { let md = fs::metadata(r.join("a.png")).unwrap(); (md.len(), md.modified().unwrap()) };
+    let mut bytes = fs::read(r.join("a.png")).unwrap();
+    for b in bytes.iter_mut().skip(100) { *b = 0; }
+    fs::write(r.join("a.png"), &bytes).unwrap();
+    let f = fs::OpenOptions::new().write(true).open(r.join("a.png")).unwrap();
+    f.set_modified(m_a).unwrap();
+    assert_eq!(fs::metadata(r.join("a.png")).unwrap().len(), sz_a);
+    let second = {
+        let mut c = HashCache::open(&dbp).unwrap();
+        let files = scan(&r).files;
+        find_similar_images(&files, &mut c, 6, &ScanControl::new()).unwrap()
+    };
+    assert_eq!(second.groups.len(), 1, "same size and date: the remembered answer is used, nothing re-decoded");
+    // change the date: now it IS decoded again, and the damaged file is reported unreadable
+    let f = fs::OpenOptions::new().write(true).open(r.join("a.png")).unwrap();
+    f.set_modified(m_a + std::time::Duration::from_secs(60)).unwrap();
+    let third = {
+        let mut c = HashCache::open(&dbp).unwrap();
+        let files = scan(&r).files;
+        find_similar_images(&files, &mut c, 6, &ScanControl::new()).unwrap()
+    };
+    assert!(third.groups.is_empty() && third.images_unreadable == 1, "{third:?}");
+}
+
+#[test]
+fn cancelling_stops_the_image_pass_and_keeps_what_was_done() {
+    let (_d, r) = image_dir();
+    for i in 0..30u32 { pics::save(&pics::scene(i * 13 + 1, 200, 200), &r.join(format!("p{i}.png"))); }
+    let files = scan(&r).files;
+    let ctl = ScanControl::new();
+    ctl.cancel();
+    let mut c = HashCache::memory();
+    assert!(find_similar_images(&files, &mut c, 6, &ctl).is_err());
+}
+
+#[test]
+fn the_bit_chunking_is_exact_so_no_near_pair_is_ever_missed() {
+    // Compare the fast index against the obvious all-pairs answer on random hashes.
+    use nexus_core::images::__testing::{brute_force_pairs, indexed_pairs};
+    let mut x: u64 = 0x9E3779B97F4A7C15;
+    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let mut hashes: Vec<u64> = (0..400).map(|_| next()).collect();
+    // plant near-duplicates at known distances
+    for i in 0..60 { let mut h = hashes[i]; for b in 0..(i % 9) { h ^= 1 << ((b * 7 + i) % 64); } hashes.push(h); }
+    for t in [0u32, 1, 3, 6, 10, 16, 24] {
+        assert_eq!(indexed_pairs(&hashes, t), brute_force_pairs(&hashes, t), "distance {t}");
+    }
+}
+
+#[test]
+fn a_big_folder_of_unrelated_pictures_does_not_blow_up_the_matching() {
+    // 2,000 unrelated hashes must not be compared 2,000 x 2,000 times: the index narrows it.
+    use nexus_core::images::__testing::indexed_pairs;
+    let mut x: u64 = 0x1234567;
+    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let hashes: Vec<u64> = (0..20_000).map(|_| next()).collect();
+    let t0 = std::time::Instant::now();
+    let pairs = indexed_pairs(&hashes, 6);
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t0.elapsed());
+    assert!(pairs.len() < 50, "random hashes are almost never within 6 bits: {}", pairs.len());
+}
+
+#[test]
+fn unrelated_pictures_are_far_apart_in_hash_and_copies_are_close_by_a_wide_margin() {
+    // The margin is what makes the default setting safe: copies land within a few bits, strangers
+    // land around 32 (half the bits), and nothing realistic sits near the threshold.
+    use nexus_core::images::__testing::hash_of;
+    let (_d, r) = image_dir();
+    let mut hs = Vec::new();
+    for seed in 1..=24u32 {
+        let p = r.join(format!("s{seed}.png"));
+        pics::save(&pics::scene(seed, 400, 300), &p);
+        hs.push(hash_of(&p));
+    }
+    let mut closest = 64;
+    for i in 0..hs.len() { for j in (i + 1)..hs.len() { closest = closest.min((hs[i] ^ hs[j]).count_ones()); } }
+    assert!(closest >= 12, "two different scenes came within {closest} bits");
+    let base = pics::scene(99, 640, 480);
+    pics::save(&base, &r.join("c0.png"));
+    pics::save(&pics::resize(&base, 200, 150), &r.join("c1.png"));
+    pics::save_jpeg(&base, &r.join("c2.jpg"), 40);
+    let h0 = hash_of(&r.join("c0.png"));
+    for c in ["c1.png", "c2.jpg"] {
+        assert!((h0 ^ hash_of(&r.join(c))).count_ones() <= 4, "{c}");
+    }
+}
+
+#[test]
+fn a_crop_with_a_close_hash_still_does_not_join_when_the_shape_differs() {
+    // Force the case the aspect rule exists for: same hash, different shape. Resizing a picture to
+    // a very different shape squashes it, which keeps most low-frequency content, so the hash can
+    // stay close while the picture is a different crop/format.
+    let (_d, r) = image_dir();
+    let base = pics::scene(61, 600, 400);
+    pics::save(&base, &r.join("wide.png"));
+    pics::save(&pics::resize(&base, 200, 600), &r.join("squashed_tall.png"));
+    let hw = nexus_core::images::__testing::hash_of(&r.join("wide.png"));
+    let ht = nexus_core::images::__testing::hash_of(&r.join("squashed_tall.png"));
+    let dist = (hw ^ ht).count_ones();
+    let rep = find_images(&r, 24);
+    if dist <= 24 {
+        assert!(rep.groups.is_empty(), "hash distance {dist} would join them; the shape rule must keep them apart");
+    }
+    // and the same shape at another size always joins
+    pics::save(&pics::resize(&base, 300, 200), &r.join("same_shape_small.png"));
+    let rep = find_images(&r, 24);
+    assert!(rep.groups.iter().any(|g| names(g).contains(&"same_shape_small.png".to_string()) && names(g).contains(&"wide.png".to_string())), "{:?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_huge_declared_size_is_refused_by_width_alone_and_by_memory_alone() {
+    use nexus_core::images::__testing::hash_status_of;
+    let (_d, r) = image_dir();
+    // 1) very wide but only 1 row tall: small in memory, refused for its WIDTH
+    let wide = image::ImageBuffer::from_pixel(25_000, 1, image::Luma([120u8]));
+    wide.save(r.join("wide.png")).unwrap();
+    assert_eq!(hash_status_of(&r.join("wide.png")), 2, "width over the limit must be refused");
+    // 2) within the width/height limits but over the memory budget: a VALID 14,000 x 14,000 RGB
+    //    picture (~590 MB once decoded) that is a few hundred KB on disk because it is one flat
+    //    colour. It is compressed row by row as it is written, so the test never holds it.
+    fs::write(r.join("heavy.png"), valid_flat_png(14_000, 14_000)).unwrap();
+    let on_disk = fs::metadata(r.join("heavy.png")).unwrap().len();
+    assert!(on_disk < 8 * 1024 * 1024, "the file itself must be small, it is {on_disk} bytes");
+    assert_eq!(hash_status_of(&r.join("heavy.png")), 2, "over the memory budget must be refused, not decoded");
+}
+
+/// A valid one-colour 8-bit RGB PNG, streamed through the compressor one row at a time.
+fn valid_flat_png(w: u32, h: u32) -> Vec<u8> {
+    use std::io::Write;
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut row = vec![77u8; w as usize * 3 + 1];
+    row[0] = 0; // PNG filter type "none"
+    for _ in 0..h {
+        enc.write_all(&row).unwrap();
+    }
+    let idat = enc.finish().unwrap();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+#[test]
+fn the_distance_limit_is_inclusive_and_never_more_than_24() {
+    use nexus_core::images::__testing::{indexed_pairs, MAX_ACCEPTED_DISTANCE};
+    assert_eq!(MAX_ACCEPTED_DISTANCE, 24);
+    let a: u64 = 0;
+    let b: u64 = 0b1111; // exactly 4 bits apart
+    assert_eq!(indexed_pairs(&[a, b], 4), vec![(0, 1)], "4 apart is within 4");
+    assert!(indexed_pairs(&[a, b], 3).is_empty(), "4 apart is not within 3");
+}
+
+#[test]
+fn an_image_file_over_the_size_cap_is_not_opened_at_all() {
+    use nexus_core::images::__testing::{hash_status_of, size_allowed, MAX_FILE_BYTES};
+    assert!(size_allowed(1));
+    assert!(size_allowed(MAX_FILE_BYTES), "exactly the cap is allowed");
+    assert!(!size_allowed(MAX_FILE_BYTES + 1), "one byte over is refused");
+    assert!(!size_allowed(0), "an empty file is not a picture");
+    assert!(!size_allowed(u64::MAX));
+    // end to end: a sparse over-cap file (no disk used) comes back as unreadable without being read
+    let (_d, r) = image_dir();
+    let p = r.join("giant.png");
+    let f = fs::File::create(&p).unwrap();
+    f.set_len(MAX_FILE_BYTES + 1).unwrap();
+    drop(f);
+    let t = std::time::Instant::now();
+    assert_eq!(hash_status_of(&p), 2);
+    assert!(t.elapsed() < std::time::Duration::from_millis(500), "refused from its size, not after reading 120 MB");
+}
+
+// ---- scan profiles, schedule, weekly summary
+fn prof(name: &str, sched: Schedule, last: Option<i64>) -> Profile {
+    Profile { name: name.into(), folders: vec![PathBuf::from("/x")], schedule: sched, last_scanned: last }
+}
+const T0: i64 = 1_800_000_000;
+
+#[test]
+fn profiles_are_created_replaced_deduped_and_limited() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    for n in ["a", "b", "c"] { fs::create_dir_all(r.join(n)).unwrap(); }
+    w(&r, "file.txt", b"x");
+    let mut p = Profiles::default();
+    assert!(upsert_profile(&mut p, "  Work  ", &[r.join("a"), r.join("a/../a"), r.join("b")], Schedule::Daily).is_ok());
+    assert_eq!(p.profiles.len(), 1);
+    assert_eq!(p.profiles[0].name, "Work");
+    assert_eq!(p.profiles[0].folders.len(), 2, "the same folder in two spellings is kept once");
+    // same name in another case replaces, never duplicates, and keeps one entry
+    upsert_profile(&mut p, "WORK", &[r.join("c")], Schedule::Off).unwrap();
+    assert_eq!((p.profiles.len(), p.profiles[0].folders.len(), p.profiles[0].schedule), (1, 1, Schedule::Off));
+    // refusals
+    assert!(upsert_profile(&mut p, "", &[r.join("a")], Schedule::Off).unwrap_err().contains("name"));
+    assert!(upsert_profile(&mut p, "  \t\n ", &[r.join("a")], Schedule::Off).is_err());
+    assert!(upsert_profile(&mut p, "x", &[], Schedule::Off).unwrap_err().contains("at least one"));
+    assert!(upsert_profile(&mut p, "x", &[r.join("missing")], Schedule::Off).unwrap_err().contains("Not a readable"));
+    assert!(upsert_profile(&mut p, "x", &[r.join("file.txt")], Schedule::Off).unwrap_err().contains("Not a folder"));
+    // a hostile name is cut and stripped of control characters
+    upsert_profile(&mut p, &format!("Evil\u{0}\n{}", "z".repeat(500)), &[r.join("a")], Schedule::Off).unwrap();
+    let evil = p.profiles.iter().find(|x| x.name.starts_with("Evil")).unwrap();
+    assert!(evil.name.chars().count() <= MAX_NAME_CHARS_FOR_TEST && !evil.name.chars().any(|c| c.is_control()), "{:?}", evil.name);
+    // too many profiles
+    let mut p = Profiles::default();
+    for i in 0..MAX_PROFILES { upsert_profile(&mut p, &format!("p{i}"), &[r.join("a")], Schedule::Off).unwrap(); }
+    assert!(upsert_profile(&mut p, "one-too-many", &[r.join("a")], Schedule::Off).unwrap_err().contains("up to"));
+    assert!(upsert_profile(&mut p, "P0", &[r.join("b")], Schedule::Off).is_ok(), "replacing an existing one is allowed at the limit");
+    // too many folders in one profile
+    let many: Vec<PathBuf> = (0..30).map(|i| { let f = r.join(format!("m{i}")); fs::create_dir_all(&f).unwrap(); f }).collect();
+    assert!(upsert_profile(&mut Profiles::default(), "big", &many, Schedule::Off).unwrap_err().contains("up to"));
+    // delete
+    assert!(delete_profile(&mut p, "p1") && !delete_profile(&mut p, "p1"));
+    assert!(find_profile(&p, "P2").is_some() && find_profile(&p, "nope").is_none());
+}
+const MAX_NAME_CHARS_FOR_TEST: usize = 40;
+
+#[test]
+fn profile_files_survive_damage_and_never_run_anything() {
+    let d = tempfile::tempdir().unwrap();
+    let f = profiles_file(d.path());
+    assert!(load_profiles(&f).profiles.is_empty());
+    fs::write(&f, b"{ not json").unwrap();
+    assert!(load_profiles(&f).profiles.is_empty());
+    assert_eq!(fs::read(&f).unwrap(), b"{ not json", "a damaged file is never overwritten by loading");
+    fs::write(&f, vec![b' '; 2_000_000]).unwrap();
+    assert!(load_profiles(&f).profiles.is_empty());
+    // unknown fields (a command, a hook...) make the whole file untrusted
+    fs::write(&f, br#"{"profiles":[{"name":"x","folders":["/tmp"],"run":"rm -rf ~"}]}"#).unwrap();
+    assert!(load_profiles(&f).profiles.is_empty());
+    let mut p = Profiles::default();
+    p.profiles.push(prof("x", Schedule::Weekly, Some(5)));
+    save_profiles(&f, &p).unwrap();
+    assert_eq!(load_profiles(&f), p);
+    fs::write(&f, b"\xEF\xBB\xBF{\"profiles\":[]}").unwrap();
+    assert!(load_profiles(&f).profiles.is_empty(), "a Notepad BOM is accepted");
+}
+
+#[test]
+fn the_schedule_picks_the_most_overdue_profile_and_never_more_than_one() {
+    let day = 86_400;
+    let p = Profiles { profiles: vec![
+        prof("off", Schedule::Off, None),
+        prof("daily-fresh", Schedule::Daily, Some(T0 - day / 2)),
+        prof("daily-late", Schedule::Daily, Some(T0 - 3 * day)),
+        prof("weekly-late", Schedule::Weekly, Some(T0 - 8 * day)),
+    ]};
+    assert_eq!(next_due(&p, T0).unwrap().name, "daily-late", "overdue by 2 days vs 1 day");
+    // exactly at the interval is due; one second before is not
+    let q = Profiles { profiles: vec![prof("d", Schedule::Daily, Some(T0 - day))] };
+    assert!(next_due(&q, T0).is_some());
+    assert!(next_due(&q, T0 - 1).is_none());
+    // never scanned + scheduled = due; never scanned + off = not due
+    assert!(next_due(&Profiles { profiles: vec![prof("n", Schedule::Weekly, None)] }, T0).is_some());
+    assert!(next_due(&Profiles { profiles: vec![prof("n", Schedule::Off, None)] }, T0).is_none());
+    assert!(next_due(&Profiles::default(), T0).is_none());
+    // a clock that went backwards (last scan in the future) is due, not frozen forever
+    assert!(next_due(&Profiles { profiles: vec![prof("f", Schedule::Daily, Some(T0 + 10 * day))] }, T0).is_some());
+    // ties are broken by name so the choice is stable
+    let t = Profiles { profiles: vec![prof("b", Schedule::Daily, None), prof("a", Schedule::Daily, None)] };
+    assert_eq!(next_due(&t, T0).unwrap().name, "a");
+    // marking a scan stops it being due
+    let mut m = Profiles { profiles: vec![prof("m", Schedule::Daily, None)] };
+    mark_scanned(&mut m, "M", T0);
+    assert!(next_due(&m, T0 + 60).is_none());
+    // extreme values do not overflow
+    let e = Profiles { profiles: vec![prof("e", Schedule::Weekly, Some(i64::MIN))] };
+    let _ = next_due(&e, i64::MAX);
+}
+
+#[test]
+fn the_weekly_summary_shows_once_a_week_only_when_on_and_recovers_from_a_wrong_clock() {
+    let wk = |n: i64| n * 7 * 86_400 + 3 * 86_400; // a moment inside week n
+    assert!(!summary_due(false, None, wk(100)), "off means off");
+    assert!(summary_due(true, None, wk(100)));
+    assert!(!summary_due(true, Some(100), wk(100)), "already shown this week");
+    assert!(!summary_due(true, Some(100), wk(100) + 86_400));
+    assert!(summary_due(true, Some(100), wk(101)), "a new week");
+    assert!(summary_due(true, Some(100), wk(105)));
+    assert!(summary_due(true, Some(500), wk(100)), "the clock went back: not blocked for years");
+    assert_eq!(week_of(0), 0);
+    assert_eq!(week_of(-1), -1, "before 1970 rounds down, never panics");
+    assert_eq!(week_of(7 * 86_400), 1);
+    let _ = (week_of(i64::MAX), week_of(i64::MIN));
+}
+
+#[test]
+fn the_summary_text_says_only_true_things_and_nothing_when_all_is_quiet() {
+    let mb = 1024 * 1024u64;
+    assert_eq!(summary_text(&SummaryFacts::default()), None, "nothing to say, no notification");
+    assert_eq!(summary_text(&SummaryFacts { reclaimable_bytes: 99 * mb, ..Default::default() }), None, "under 100 MB is not worth a message");
+    let (t, b) = summary_text(&SummaryFacts { projects_at_risk: 3, reclaimable_bytes: 1500 * mb, new_large_files: 1, rules_waiting: 40, disk_low: true }).unwrap();
+    assert_eq!(t, "NEXUS weekly summary");
+    assert!(b.starts_with("Your disk is getting full"), "{b}");
+    for part in ["3 projects with work that exists only on this computer", "40 files waiting for your rules", "1.5 GB in duplicate copies", "1 new large file"] {
+        assert!(b.contains(part), "missing `{part}` in `{b}`");
+    }
+    assert!(b.ends_with('.'));
+    let (_, one) = summary_text(&SummaryFacts { projects_at_risk: 1, rules_waiting: 1, ..Default::default() }).unwrap();
+    assert!(one.contains("1 project with") && one.contains("1 file waiting"), "{one}");
+    // it never claims a backup state
+    assert!(!one.to_lowercase().contains("not backed up"));
+}

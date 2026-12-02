@@ -16,6 +16,7 @@ pub enum Phase {
     HashingFull,
     Analyzing,
     Done,
+    Images,
 }
 
 impl Phase {
@@ -26,6 +27,7 @@ impl Phase {
             3 => Phase::HashingFull,
             4 => Phase::Analyzing,
             5 => Phase::Done,
+            6 => Phase::Images,
             _ => Phase::Idle,
         }
     }
