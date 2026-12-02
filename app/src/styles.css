@@ -125,3 +125,4 @@ header .spacer { flex: 1; }
 .skipped { margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 10px; color: var(--text); background: var(--panel); }
 .skipped strong { color: var(--warn); }
 .skipped summary { cursor: pointer; color: var(--accent); margin-top: 4px; }
+.more { margin: 10px 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; }

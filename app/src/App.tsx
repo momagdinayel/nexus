@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RulesTab } from "./RulesTab";
 import { useTheme } from "./useTheme";
+import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
 import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
@@ -32,6 +33,8 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("dupes");
   const [query, setQuery] = useState("");
+  // How many duplicate groups are drawn. Thousands at once made the window freeze for seconds.
+  const [shownGroups, setShownGroups] = useState(resetShown());
   const [showNoise, setShowNoise] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [mtimes, setMtimes] = useState<Map<string, number>>(new Map()); // path -> modified time, for the dupes tab
@@ -92,6 +95,7 @@ export function App() {
     setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map()); setPendingRule(""); setPlan(null);
     try {
       setReport(await invoke<ScanReport>("scan", { paths: folders }));
+      setShownGroups(resetShown());
     } catch (e) {
       const msg = String(e);
       if (msg.includes("cancelled")) {
@@ -156,6 +160,7 @@ export function App() {
   }
 
   const q = query.trim().toLowerCase();
+  useEffect(() => { setShownGroups(resetShown()); }, [q, showNoise]);
   const match = (paths: string[]) => !q || paths.some((p) => p.toLowerCase().includes(q));
 
   const visibleGroups = useMemo(
@@ -381,7 +386,7 @@ export function App() {
                         : `Only system/cache duplicates were found (${hiddenNoise} hidden). Turn on “Show system/cache files” to see them.`}
                   </p>
                 )}
-                {visibleGroups.map((g) => (
+                {visibleSlice(visibleGroups, shownGroups).map((g) => (
                   <div className="card" key={g.hash}>
                     <div className="card-h">
                       {human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span>
@@ -394,6 +399,15 @@ export function App() {
                     ))}
                   </div>
                 ))}
+                {moreLabel(shownGroups, visibleGroups.length) && (
+                  <div className="more row between">
+                    <span className="muted">{moreLabel(shownGroups, visibleGroups.length)}. Ticks, rules and the filter still apply to all {visibleGroups.length.toLocaleString()}.</span>
+                    <span className="row">
+                      <button onClick={() => setShownGroups((n) => nextShown(n, visibleGroups.length))}>Show {Math.min(100, visibleGroups.length - shownGroups).toLocaleString()} more</button>
+                      <button onClick={() => setShownGroups(visibleGroups.length)}>Show all</button>
+                    </span>
+                  </div>
+                )}
               </>
             )}
 
