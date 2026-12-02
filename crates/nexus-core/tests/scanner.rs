@@ -1004,16 +1004,23 @@ fn a_burst_of_writes_is_debounced_into_few_checks() {
     let before = m.status().checks;
 
     // A download-like burst: one file written 200 times in quick succession.
+    let burst_started = std::time::Instant::now();
     for i in 0..200 {
         fs::write(watch.join("big.pdf"), vec![1u8; 1024 + i]).unwrap();
     }
+    let burst_ms = burst_started.elapsed().as_millis() as u64;
     wait_until("the burst to be noticed", || m.status().pending == 1);
     std::thread::sleep(std::time::Duration::from_millis(800)); // let any stragglers settle
     let extra = m.status().checks - before;
-    // Without debouncing every write (200) would trigger a check. A loaded CI machine can split
-    // the burst into a few more groups than an idle one, so the bound is "far fewer than 200",
-    // not an exact handful.
-    assert!((1..=20).contains(&extra), "200 writes caused {extra} re-checks (should be far fewer than 200)");
+    // Without debouncing every write (200) would trigger a check. A re-check is only correct
+    // after a quiet gap of 300 ms, so a machine that stalls the writer can legitimately split the
+    // burst into roughly one group per 300 ms the burst lasted. The bound therefore scales with
+    // how long the burst really took (plus a little slack), not with a fixed guess.
+    let allowed = 5 + burst_ms / 300;
+    assert!(
+        (1..=allowed).contains(&extra) && extra < 100,
+        "200 writes over {burst_ms} ms caused {extra} re-checks (allowed up to {allowed})"
+    );
     m.stop();
 }
 
