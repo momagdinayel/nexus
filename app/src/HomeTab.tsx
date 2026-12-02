@@ -3,10 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
-import { archiveLine, recentProjects, rulesLine, type HomeSummary } from "./home";
+import { archiveLine, recentProjects, rulesLine, sanitizeHome, type HomeSummary } from "./home";
 import { changeLines, diskLine, type Hit, type PinView } from "./v2";
 import { humanBytes } from "./home";
 import type { ScanReport } from "./types";
+import { asList } from "./v3";
 
 type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive";
 const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "");
@@ -28,11 +29,11 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
   // Reloaded whenever this tab opens or something that changes the numbers happened.
   useEffect(() => {
     let live = true;
-    invoke<HomeSummary>("home_summary")
-      .then((h) => { if (live) { setHome(h); setFailed(false); } })
+    invoke("home_summary")
+      .then((raw) => { if (!live) return; const h = sanitizeHome(raw); setHome(h); setFailed(h === null); })
       .catch(() => { if (live) setFailed(true); });
-    invoke<PinView[]>("pins_get").then((p) => live && setPins(p)).catch(() => {});
-    if (report) invoke<Hit[]>("recent", { days: 7 }).then((r) => live && setRecent(r.slice(0, 8))).catch(() => live && setRecent([]));
+    invoke("pins_get").then((p) => live && setPins(asList<PinView>(p))).catch(() => {});
+    if (report) invoke("recent", { days: 7 }).then((r) => live && setRecent(asList<Hit>(r).slice(0, 8))).catch(() => live && setRecent([]));
     else setRecent([]);
     return () => { live = false; };
   }, [refreshKey, report]);
@@ -45,14 +46,14 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
 
   async function pinPick() {
     setPinErr(null);
-    try { setPins(await invoke<PinView[]>("pins_add_pick")); } catch (e) { setPinErr(msg(e)); }
+    try { setPins(asList<PinView>(await invoke("pins_add_pick"))); } catch (e) { setPinErr(msg(e)); }
   }
   async function pinOpen(p: PinView) {
     setPinErr(null);
     try { await invoke("pins_open", { path: p.path }); } catch (e) { setPinErr(msg(e)); }
   }
   async function pinRemove(p: PinView) {
-    try { setPins(await invoke<PinView[]>("pins_remove", { path: p.path })); } catch (e) { setPinErr(msg(e)); }
+    try { setPins(asList<PinView>(await invoke("pins_remove", { path: p.path }))); } catch (e) { setPinErr(msg(e)); }
   }
   async function tidy() {
     try { await invoke("downloads_tidyup_add"); onRulesChanged(); onGo("rules"); } catch (e) { setPinErr(msg(e)); }

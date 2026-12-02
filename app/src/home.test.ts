@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archiveLine, humanBytes, plural, recentProjects, rulesLine, type HomeSummary } from "./home";
+import { sanitizeHome, archiveLine, humanBytes, plural, recentProjects, rulesLine, type HomeSummary } from "./home";
 import type { ProjectCard } from "./hub";
 
 const H = (o: Partial<HomeSummary> = {}): HomeSummary => ({
@@ -48,5 +48,23 @@ describe("helpers", () => {
     expect(recentProjects(l, 0)).toEqual([]);
     expect(recentProjects(l, -3)).toEqual([]);
     expect(recentProjects([], 5)).toEqual([]);
+  });
+});
+
+describe("sanitizeHome", () => {
+  it("passes a good summary through unchanged", () => {
+    const good = H({ archive: { batches: 2, files_in_archive: 3, bytes_in_archive: 4, last_batch_at: 5, last_label: "x" }, pending_files: 6, problems: ["p"] });
+    expect(sanitizeHome(good)).toEqual(good);
+  });
+  it("turns anything odd into a safe summary, or null when it is not an object", () => {
+    for (const bad of [null, undefined, 0, "x", [], true]) expect(sanitizeHome(bad)).toBeNull();
+    const s = sanitizeHome({ archive: "no", pending_files: "7", watching: NaN, problems: "oops", archive_dir: 5 })!;
+    expect(s.archive).toEqual({ batches: 0, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: null, last_label: null });
+    expect([s.pending_files, s.watching, s.archive_dir]).toEqual([0, 0, ""]);
+    expect(s.problems).toEqual([]);
+    expect(sanitizeHome({ problems: ["a", 1, null, "b"] })!.problems).toEqual(["a", "b"]);
+    // the screen's own helpers must never throw on a sanitized summary
+    expect(() => { rulesLine(s); archiveLine(s, 1); }).not.toThrow();
+    expect(() => { rulesLine(sanitizeHome({})!); archiveLine(sanitizeHome({})!, 1); }).not.toThrow();
   });
 });

@@ -649,7 +649,29 @@ fn start_progress(ctl: Arc<ScanControl>, enabled: bool) -> impl FnOnce() {
     }
 }
 
+/// `nexus scan | head` closes our output early. Rust ignores SIGPIPE, so a closed pipe makes the
+/// next `println!` panic with a backtrace hint. Every other command-line tool exits quietly then,
+/// so restore that. (Windows has no SIGPIPE; there a closed pipe is a write error, handled below.)
+fn quiet_on_closed_pipe() {
+    #[cfg(unix)]
+    unsafe {
+        // SAFETY: setting a signal's disposition to the default is always valid, and nothing else
+        // in this program installs a SIGPIPE handler.
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    // On every system: if a panic message is about a broken pipe, leave without the noise.
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.to_string();
+        if text.contains("Broken pipe") || text.contains("os error 32") || text.contains("os error 232") {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
+}
+
 fn main() {
+    quiet_on_closed_pipe();
     let cli = Cli::parse();
 
     // The newer read-only tools and the settings.

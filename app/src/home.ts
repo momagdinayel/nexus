@@ -9,6 +9,26 @@ export interface HomeSummary {
   problems: string[];
 }
 
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+/** The Home summary exactly as the screen needs it, whatever came back: every number is a number,
+ *  every list is a list. `null` means "not an object at all", so the screen shows "could not read". */
+export function sanitizeHome(v: unknown): HomeSummary | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const a = (o.archive && typeof o.archive === "object" ? o.archive : {}) as Record<string, unknown>;
+  return {
+    archive: {
+      batches: num(a.batches), files_in_archive: num(a.files_in_archive), bytes_in_archive: num(a.bytes_in_archive),
+      last_batch_at: typeof a.last_batch_at === "number" ? a.last_batch_at : null,
+      last_label: typeof a.last_label === "string" ? a.last_label : null,
+    },
+    archive_dir: typeof o.archive_dir === "string" ? o.archive_dir : "",
+    pending_files: num(o.pending_files), pending_bytes: num(o.pending_bytes), watching: num(o.watching),
+    problems: Array.isArray(o.problems) ? o.problems.filter((p): p is string => typeof p === "string") : [],
+  };
+}
+
 export const plural = (n: number, one: string, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 export function humanBytes(n: number): string {

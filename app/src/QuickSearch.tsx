@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useShort } from "./InfoContext";
+import { withLists } from "./v3";
 import { cleanQuery, moveIndex, searchable, searchRows, type SearchResult } from "./v2";
 import { humanBytes } from "./home";
 
@@ -37,7 +38,7 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
     const mine = ++seq.current;
     const t = setTimeout(() => {
       invoke<SearchResult>("search", { query: cleanQuery(q) })
-        .then((r) => { if (mine === seq.current) { setRes(r); setErr(null); setIdx(0); } })
+        .then((r) => { if (mine === seq.current) { setRes(withLists<SearchResult>(r, ["files", "projects"])); setErr(null); setIdx(0); } })
         .catch((e) => { if (mine === seq.current) { setRes(null); setErr(String(e).replace(/^Error:\s*/, "")); } });
     }, 120);
     return () => clearTimeout(t);

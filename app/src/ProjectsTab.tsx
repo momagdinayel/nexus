@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { LeaksBox } from "./Tools3";
+import { countFrom } from "./v3";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
@@ -18,7 +19,7 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   const [note, setNote] = useState<Record<string, string>>({});
   // The secret check is offered only while the user has switched it on (the backend checks again).
   const [secretOn, setSecretOn] = useState(false);
-  useEffect(() => { invoke<{ secret_scan_enabled: boolean }>("settings_get").then((s) => setSecretOn(s.secret_scan_enabled)).catch(() => setSecretOn(false)); }, []);
+  useEffect(() => { invoke("settings_get").then((s) => setSecretOn(!!s && (s as { secret_scan_enabled?: unknown }).secret_scan_enabled === true)).catch(() => setSecretOn(false)); }, []);
   const now = Math.floor(Date.now() / 1000);
 
   // Arriving from quick search: scroll to that project and mark it.
@@ -41,8 +42,8 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   async function check(p: ProjectCard) {
     setChanges((c) => ({ ...c, [p.path]: { state: "checking" } }));
     try {
-      const r = await invoke<{ changed: number }>("project_changes", { path: p.path });
-      setChanges((c) => ({ ...c, [p.path]: { state: "done", changed: r.changed } }));
+      const n = countFrom(await invoke("project_changes", { path: p.path }), "changed");
+      setChanges((c) => ({ ...c, [p.path]: n === null ? { state: "error", message: "NEXUS could not read the answer. Nothing was changed." } : { state: "done", changed: n } }));
     } catch (e) {
       setChanges((c) => ({ ...c, [p.path]: { state: "error", message: msg(e) } }));
     }

@@ -328,3 +328,39 @@ fn recent_clamps_the_number_of_days_instead_of_trusting_it() {
     let t = out(&run(&e, &["recent", &scan_dir(&e), "--days", "4000000000"]));
     assert!(t.contains("new.txt") && !t.contains("ancient.txt"), "the day count is capped at a year: {t}");
 }
+
+#[test]
+fn a_reader_that_stops_early_never_makes_the_program_panic() {
+    // `nexus scan ~/Code | head -5` is ordinary shell use. The reader closes the pipe after a few
+    // bytes; the program must leave quietly, not print a Rust panic with a backtrace hint.
+    let e = env();
+    for i in 0..4000 {
+        w(&e.root, &format!("scan/file{i}.txt"), b"x");
+    }
+    let dir = scan_dir(&e);
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["scan", &dir], vec!["--json", "scan", &dir], vec!["dupes", &dir], vec!["search", "file", &dir],
+        vec!["--json", "search", "file", &dir], vec!["recent", &dir], vec!["backup", &dir], vec!["hygiene", &dir],
+        vec!["images", &dir], vec!["projects", &dir], vec!["secrets", &dir], vec!["similar", &dir], vec!["folders", &dir],
+    ];
+    for args in cases {
+        let mut child = nexus()
+            .args(["--data-dir", e.data.to_str().unwrap(), "--cache", e.data.join("cache.db").to_str().unwrap()])
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // read one byte, then hang up, like `| head -c1`
+        {
+            use std::io::Read;
+            let mut out = child.stdout.take().unwrap();
+            let mut one = [0u8; 1];
+            let _ = out.read(&mut one);
+        } // the read end is closed here
+        let o = child.wait_with_output().unwrap();
+        let errtext = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!errtext.contains("panicked") && !errtext.contains("RUST_BACKTRACE"), "{args:?} panicked on a closed pipe:\n{errtext}");
+    }
+}

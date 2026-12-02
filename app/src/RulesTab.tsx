@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useShort } from "./InfoContext";
 import type { MonitorStatus, Rule, RulePlan, RulesState } from "./types";
+import { asRulesState } from "./v3";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -15,6 +16,12 @@ const blank = (): Rule => ({
   name: "", enabled: true, watch: "~/Downloads", extensions: [], name_contains: [],
   older_than_days: null, min_size_mb: null, move_to: "",
 });
+
+/** A watcher status with every list present, whatever the backend sent. */
+const sane = (m: unknown): MonitorStatus | null =>
+  m && typeof m === "object"
+    ? { pending: 0, pending_bytes: 0, checks: 0, ...(m as object), watching: Array.isArray((m as MonitorStatus).watching) ? (m as MonitorStatus).watching : [], problems: Array.isArray((m as MonitorStatus).problems) ? (m as MonitorStatus).problems : [] } as MonitorStatus
+    : null;
 
 const words = (s: string) => s.split(/[,\s]+/).map((x) => x.trim().replace(/^\./, "")).filter(Boolean);
 
@@ -34,13 +41,16 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
   const [mon, setMon] = useState<MonitorStatus | null>(null);
   const [login, setLogin] = useState<boolean | null>(null);
 
-  async function load() { setState(await invoke<RulesState>("rules_get")); }
+  async function load() {
+    try { setState(asRulesState<Rule>(await invoke("rules_get"))); }
+    catch (e) { setErr(`Could not read your rules: ${String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "")}`); }
+  }
   useEffect(() => {
     load();
-    invoke<MonitorStatus>("monitor_status").then(setMon).catch(() => {});
-    invoke<boolean>("autostart_get").then(setLogin).catch(() => setLogin(null));
+    invoke("monitor_status").then((m) => setMon(sane(m))).catch(() => {});
+    invoke("autostart_get").then((v) => setLogin(typeof v === "boolean" ? v : null)).catch(() => setLogin(null));
     // Live updates pushed by the background monitor.
-    const un = listen<MonitorStatus>("nexus:monitor", (e) => setMon(e.payload));
+    const un = listen<MonitorStatus>("nexus:monitor", (e) => setMon(sane(e.payload)));
     return () => { un.then((f) => f()); };
   }, []);
 
@@ -100,7 +110,7 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
           : `${mon.pending} file(s) waiting to be organized. Press Preview to review them.`}
         <label className="toggle login">
           <input type="checkbox" checked={!!login} disabled={login === null}
-            onChange={async (e) => { try { setLogin(await invoke<boolean>("autostart_set", { enabled: e.target.checked })); } catch (x) { setErr(String(x)); } }} />
+            onChange={async (e) => { try { { const v = await invoke("autostart_set", { enabled: e.target.checked }); setLogin(typeof v === "boolean" ? v : null); }; } catch (x) { setErr(String(x)); } }} />
           Start NEXUS at login (stays in the menu bar)
         </label>
       </div>
@@ -113,7 +123,7 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
       <div className="row">
         <button onClick={() => open(null, blank())}>New rule…</button>
         {state.rules.length === 0 && !state.error && (
-          <button onClick={async () => { setState(await invoke<RulesState>("rules_add_examples")); }}>Add example rules</button>
+          <button onClick={async () => { setState(asRulesState<Rule>(await invoke("rules_add_examples"))); }}>Add example rules</button>
         )}
         <button className="primary" onClick={preview} disabled={busy || !state.rules.some((r) => r.enabled)}>
           {busy ? "Working…" : "Preview what would move"}

@@ -4257,3 +4257,120 @@ fn photos_in_formats_nexus_cannot_open_are_counted_not_silently_ignored() {
     assert_eq!(rep.images_unreadable, 0, "unsupported is not the same as damaged");
     assert!(rep.groups.is_empty());
 }
+
+// ============================== Round A: hostile input must never panic ==============================
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
+    fn bytes(&mut self, n: usize) -> Vec<u8> { (0..n).map(|_| self.next() as u8).collect() }
+    fn some_bytes(&mut self, max: usize) -> Vec<u8> { let n = self.below(max); self.bytes(n) }
+}
+
+#[test]
+fn fuzz_text_the_secret_scanner_never_panics_on_random_bytes_and_mutated_real_lines() {
+    let mut rng = Rng(0xC0FFEE);
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let seeds = ["password = 'hunter2hunter2'", "AKIAABCDEFGHIJKLMNOP", "-----BEGIN RSA PRIVATE KEY-----", "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "postgres://u:pw1234@h/db", "Authorization: Bearer abcdefgh12345678", "api_key=\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}", "secret=$(cat /x)"];
+    for i in 0..400 {
+        let mut b: Vec<u8> = match i % 4 {
+            0 => rng.some_bytes(5000),
+            1 => seeds[rng.below(seeds.len())].as_bytes().to_vec(),
+            2 => { let mut v = seeds[rng.below(seeds.len())].as_bytes().to_vec(); for _ in 0..rng.below(6) { if !v.is_empty() { let p = rng.below(v.len()); v[p] = rng.next() as u8; } } v }
+            _ => { let mut v = Vec::new(); for _ in 0..rng.below(40) { v.extend_from_slice(seeds[rng.below(seeds.len())].as_bytes()); v.push([b'\n', b'\r', 0, b' '][rng.below(4)]); } v }
+        };
+        if i % 7 == 0 { b.insert(0, 0xEF); b.insert(1, 0xBB); b.insert(2, 0xBF); }
+        w(&r, &format!("p/f{i}.txt"), &b);
+    }
+    let rep = leak_scan(&r); // must simply return
+    assert!(rep.files_checked + rep.files_skipped >= 400);
+}
+
+#[test]
+fn fuzz_images_the_decoder_never_panics_on_truncated_flipped_and_random_files() {
+    let (_d, r) = image_dir();
+    let good = { let p = r.join("seed.png"); pics::save(&pics::scene(9, 80, 60), &p); fs::read(&p).unwrap() };
+    let jpg = { let p = r.join("seed.jpg"); pics::save_jpeg(&pics::scene(9, 80, 60), &p, 70); fs::read(&p).unwrap() };
+    let mut rng = Rng(0xBADF00D);
+    for i in 0..300 {
+        let src = if i % 2 == 0 { &good } else { &jpg };
+        let mut b = src.clone();
+        match i % 5 {
+            0 => b.truncate(rng.below(b.len())),
+            1 => { for _ in 0..1 + rng.below(8) { let p = rng.below(b.len()); b[p] ^= 1 << rng.below(8); } }
+            2 => { let p = rng.below(b.len()); b.truncate(p); b.extend(rng.bytes(64)); }
+            3 => b = rng.some_bytes(3000),
+            _ => { let n = rng.below(40).min(b.len()); for x in b.iter_mut().take(n) { *x = rng.next() as u8; } }
+        }
+        let ext = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif"][i % 7];
+        fs::write(r.join(format!("z{i}.{ext}")), &b).unwrap();
+    }
+    let rep = find_images(&r, DEFAULT_MAX_DISTANCE); // must return, not panic or hang
+    assert!(rep.images_checked + rep.images_unreadable + rep.images_flat >= 300, "{rep:?}");
+}
+
+#[test]
+fn fuzz_journals_settings_profiles_pins_and_snapshots_never_panic_on_damaged_files() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let mut rng = Rng(0xDEADBEEF);
+    let good_j = journal_text();
+    for i in 0..200 {
+        let mut b = good_j.clone().into_bytes();
+        match i % 4 { 0 => b.truncate(rng.below(b.len())), 1 => { let p = rng.below(b.len()); b[p] = rng.next() as u8; } 2 => b = rng.some_bytes(500), _ => b.extend(rng.bytes(20)) }
+        let jf = r.join("arch/.nexus-journal/x.json");
+        fs::create_dir_all(jf.parent().unwrap()).unwrap();
+        fs::write(&jf, &b).unwrap();
+        let _ = list_batches(&r.join("arch"));
+        let _ = archive_summary(&r.join("arch"));
+        let _ = archive_overview(&r.join("arch"));
+        let _ = undo_batch(&r.join("arch"), "x");
+        let _ = undo_file(&r.join("arch"), "x", Path::new("/a"));
+        fs::write(settings_file(&r), &b).unwrap(); let _ = load_settings(&settings_file(&r));
+        fs::write(profiles_file(&r), &b).unwrap(); let _ = load_profiles(&profiles_file(&r));
+        fs::write(pins_file(&r), &b).unwrap(); let _ = load_pins(&pins_file(&r));
+        let sf = snapshot_file(&r, &[PathBuf::from("/x")]); fs::create_dir_all(sf.parent().unwrap()).unwrap(); fs::write(&sf, &b).unwrap(); let _ = load_snapshot(&sf);
+        let _ = parse_rules(std::str::from_utf8(&b).unwrap_or("{"));
+    }
+}
+fn journal_text() -> String {
+    r#"{"batch_id":"x","created_at":1,"moves":[{"from":"/a/b.txt","to":"/arch/b.txt","size":5}],"undone":false,"moved":[{"from":"/a/b.txt","to":"/arch/b.txt","size":5}],"label":"Rules: x"}"#.to_string()
+}
+
+#[test]
+fn fuzz_version_strings_and_update_replies_never_panic() {
+    let mut rng = Rng(0x1234ABCD);
+    for _ in 0..2000 {
+        let n = rng.below(80);
+        let s: String = (0..n).map(|_| char::from_u32(rng.next() as u32 % 0x3000).unwrap_or('x')).collect();
+        let _ = parse_version(&s);
+        let _ = is_newer("0.3.0", &s);
+        let _ = is_newer(&s, "0.3.0");
+        let _ = interpret("0.3.0", &s);
+        let _ = interpret("0.3.0", &format!("{{\"tag_name\":{s:?}}}"));
+    }
+    for s in ["", "v", "vv1", "1.2.3-", "-", "1..", "...", "9999999999999999999999.1", "1.2.3.4.5.6", "ｖ１．２", "\u{0}", "1.2.3-\u{202e}beta"] {
+        let _ = parse_version(s); let _ = is_newer(s, s);
+    }
+}
+
+#[test]
+fn fuzz_search_and_compare_with_hostile_names_and_queries_never_panic() {
+    let mut rng = Rng(0xFEEDFACE);
+    let weird = ["a b", "\u{202e}evil.txt", "ünï/cødé.txt", "", " ", ".", "..", "x".repeat(300).as_str().to_owned().leak() as &str, "\u{0}", "name\twith\ttabs", "😀😀.png", "C:\\x\\y.txt"];
+    let files: Vec<FileEntry> = (0..300).map(|i| fe(&format!("/h/{}/{}", weird[rng.below(weird.len())], weird[rng.below(weird.len())]), i, (rng.next() % 2_000_000_000) as i64)).collect();
+    for _ in 0..500 {
+        let q: String = (0..rng.below(30)).map(|_| char::from_u32(rng.next() as u32 % 0x2500).unwrap_or('q')).collect();
+        let _ = search_files(&files, &q, rng.below(300));
+        let _ = recent_files_in(&files, &[PathBuf::from("/h")], (rng.next() % 3_000_000_000) as i64, rng.next() as u32, rng.below(100));
+    }
+    let _ = take_snapshot(&files, &[PathBuf::from("/h"), PathBuf::from("/")], 0, 1);
+    let _ = biggest_folders(&files, &[PathBuf::from("/h")], rng.below(100));
+    let _ = find_projects(&files, &[]);
+    let _ = find_similar(&files);
+    let _ = find_secret_names(&files);
+    let _ = find_repeated_projects(&find_projects(&files, &[]));
+}

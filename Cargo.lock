@@ -2568,6 +2568,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "libc",
  "nexus-core",
  "serde_json",
  "tempfile",

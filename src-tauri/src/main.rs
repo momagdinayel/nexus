@@ -2143,6 +2143,114 @@ mod tests {
         assert!(got.lock().unwrap().is_empty(), "nothing was scanned, so nothing to announce: {:?}", got.lock().unwrap());
     }
 
+    // ================= Round B: every command, fed garbage =================
+
+    /// Calls a command and only insists that it ANSWERS (ok or a readable error) without panicking.
+    fn answers(app: &tauri::App<MockRuntime>, cmd: &str, body: Value) -> Result<Value, String> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(app, cmd, body.clone())));
+        match r {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => {
+                let t = e.to_string();
+                assert!(!t.trim().is_empty() && t != "null", "{cmd}: an empty error is no help to a user");
+                Err(t)
+            }
+            Err(_) => panic!("{cmd} panicked on {body}"),
+        }
+    }
+
+    #[test]
+    fn every_command_survives_garbage_arguments_before_and_after_a_scan() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        write(&root, "proj/a.txt", b"hello");
+        let app = app();
+        let nasty = [
+            json!(""), json!(" "), json!("\u{0}"), json!("../../../../etc/passwd"), json!("C:\\nexus-test-no-such-folder\\x"), json!("\\\\?\\C:\\x"),
+            json!("\u{202e}evil"), json!("a".repeat(70_000)), json!("😀/😀"), json!("~"), json!("$HOME"), json!("`id`; rm -rf /"), json!("\n\r"),
+        ];
+        let string_cmds = [
+            ("project_open", "path"), ("project_changes", "path"), ("reveal_known", "path"), ("reveal_in_finder", "path"), ("pins_open", "path"),
+            ("pins_remove", "path"), ("pins_add_project", "path"), ("secret_check", "path"), ("search", "query"), ("profiles_delete", "name"),
+            ("profiles_scan", "name"), ("packs_add", "id"), ("archive_undo", "batchId"), ("archive_undo_file", "batchId"),
+        ];
+        for phase in 0..2 {
+            for (cmd, key) in string_cmds {
+                for v in &nasty {
+                    let mut body = json!({ key: v });
+                    if cmd == "project_open" { body["opener"] = v.clone(); }
+                    if cmd == "archive_undo_file" { body["original"] = v.clone(); }
+                    let _ = answers(&app, cmd, body);
+                }
+            }
+            for v in &nasty {
+                let _ = answers(&app, "compare", json!({ "a": v, "b": v }));
+                let _ = answers(&app, "profiles_save", json!({ "name": v, "folders": [v], "schedule": "off" }));
+                let _ = answers(&app, "scan", json!({ "paths": [v] }));
+                let _ = answers(&app, "archive_preview", json!({ "files": [v], "roots": [v] }));
+                let _ = answers(&app, "archive_execute", json!({ "files": [v], "roots": [v] }));
+                let _ = answers(&app, "file_times", json!({ "files": [v], "roots": [v] }));
+            }
+            for days in [json!(0), json!(u32::MAX), json!(-1), json!("x")] { let _ = answers(&app, "recent", json!({ "days": days })); }
+            for dist in [json!(0), json!(u32::MAX), json!(-3), json!("far")] { let _ = answers(&app, "images_find", json!({ "maxDistance": dist })); }
+            for c in ["hygiene", "backup_check_run", "home_summary", "settings_get", "pins_get", "packs_list", "profiles_get", "archive_overview_get",
+                      "archive_batches", "disk_now", "monitor_status", "scan_progress", "scan_cancel", "scheduled_result_take", "rules_get", "rules_preview"] {
+                let _ = answers(&app, c, json!({}));
+            }
+            if phase == 0 {
+                call(&app, "scan", json!({ "paths": [&root] })).expect("a real scan");
+            }
+        }
+        // after all of that the real thing still works and nothing was moved or written outside the temp folder
+        assert!(call(&app, "scan", json!({ "paths": [&root] })).is_ok());
+        assert_eq!(std::fs::read(root.join("proj/a.txt")).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn wrong_argument_shapes_are_errors_not_crashes() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        for (cmd, body) in [
+            ("scan", json!({})), ("scan", json!({ "paths": "not-a-list" })), ("scan", json!({ "paths": [1, 2] })), ("scan", json!(null)),
+            ("search", json!({ "query": 5 })), ("search", json!({})), ("profiles_save", json!({ "name": "x" })), ("profiles_save", json!({ "name": "x", "folders": [], "schedule": 7 })),
+            ("settings_set_summary", json!({ "enabled": "yes" })), ("settings_set_secret_scan", json!({})), ("archive_undo", json!({ "batchId": [] })),
+            ("archive_execute", json!({ "files": "x" })), ("nonexistent_command", json!({})),
+        ] {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&app, cmd, body.clone())));
+            assert!(matches!(r, Ok(Err(_))), "{cmd} {body}: should be a plain error, got {r:?}");
+        }
+    }
+
+    #[test]
+    fn the_pieces_behind_the_commands_survive_many_threads_at_once() {
+        // The mock app cannot be shared between threads, so exercise what the commands call.
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        for i in 0..40 { write(&root, &format!("p{i}/package.json"), b"{}"); write(&root, &format!("p{i}/f.txt"), b"x"); }
+        let data = Arc::new(run_scan(vec![root.clone()], &Arc::new(ScanControl::new())).unwrap().1);
+        let t0 = Instant::now();
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (data, root) = (Arc::clone(&data), root.clone());
+                s.spawn(move || {
+                    for k in 0..12 {
+                        let _ = search_files(&data.files, &format!("p{}", (n + k) % 40), 30);
+                        let _ = recent_files_in(&data.files, &data.roots, now_unix(), 30, 30);
+                        let _ = update_settings(&settings_path(), |s| s.weekly_summary_enabled = k % 2 == 0);
+                        let _ = update_profiles(&profiles_path(), |p| { let _ = upsert_profile(p, &format!("P{n}"), std::slice::from_ref(&root), Schedule::Off); });
+                        let _ = load_profiles(&profiles_path());
+                        let _ = backup_check(&data.projects, &data.files, &home_dir(), now_unix());
+                        let _ = archive_summary(&archive_root());
+                    }
+                });
+            }
+        });
+        assert!(t0.elapsed() < Duration::from_secs(60), "took {:?}: likely a deadlock", t0.elapsed());
+        assert!(load_profiles(&profiles_path()).profiles.len() >= 8, "a profile was lost under load");
+        let _ = load_settings(&settings_path());
+    }
+
     #[test]
     fn scan_rejects_empty_and_missing_folders_with_readable_errors() {
         let app = app();

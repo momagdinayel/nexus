@@ -7,7 +7,8 @@ import { HomeTab } from "./HomeTab";
 import { QuickSearch } from "./QuickSearch";
 import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
 import { BackupTab, ImagesTab, ProfilesBox, SettingsBox } from "./Tools3";
-import { countHidden } from "./v3";
+import { asList, asStrings, countHidden, sanitizeScan } from "./v3";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
@@ -79,7 +80,7 @@ export function App() {
     const take = () => {
       if (reportRef.current) return;
       invoke<{ profile: string; at: number; report: ScanReport } | null>("scheduled_result_take")
-        .then((r) => { if (r && !reportRef.current) { setReport(r.report); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
+        .then((r) => { if (r && r.report && !reportRef.current) { setReport(sanitizeScan<ScanReport>(r.report)); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
         .catch(() => {});
     };
     take();
@@ -104,7 +105,7 @@ export function App() {
       .then((rows) => {
         if (!live) return;
         const m = new Map<string, number>();
-        rows.forEach((r) => { if (r.mtime !== null) m.set(r.path, r.mtime); });
+        asList<{ path: string; mtime: number | null }>(rows).forEach((r) => { if (typeof r.mtime === "number" && typeof r.path === "string") m.set(r.path, r.mtime); });
         setMtimes(m);
       })
       .catch(() => { if (live) setMtimes(new Map()); });
@@ -126,7 +127,7 @@ export function App() {
   }
 
   async function addFolder() {
-    const list = await invoke<string[]>("pick_folders");
+    const list = asStrings(await invoke("pick_folders"));
     if (list.length === 0) return;
     setFolders((f) => Array.from(new Set([...f, ...list])));
   }
@@ -135,7 +136,7 @@ export function App() {
     setBusy(true); setScanning(true); setCancelling(false); setProgress(null);
     setError(null); if (!keepNotice) setNotice(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map()); setPendingRule(""); setPlan(null);
     try {
-      setReport(await (profile ? invoke<ScanReport>("profiles_scan", { name: profile }) : invoke<ScanReport>("scan", { paths: folders })));
+      setReport(sanitizeScan<ScanReport>(await (profile ? invoke("profiles_scan", { name: profile }) : invoke("scan", { paths: folders }))));
       setShownGroups(resetShown());
     } catch (e) {
       const msg = String(e);
@@ -186,8 +187,13 @@ export function App() {
     }
   }
 
+  // Never throws: a failure is shown as a message, and the old list stays.
   async function loadHistory() {
-    setBatches(await invoke<Journal[]>("archive_batches"));
+    try {
+      setBatches(asList<Journal>(await invoke("archive_batches")));
+    } catch (e) {
+      setError(explainError(e, "undo"));
+    }
   }
   async function undo(id: string) {
     setError(null);
@@ -397,6 +403,7 @@ export function App() {
           </nav>
 
           <main>
+            <ErrorBoundary label="this tab">
             {tab === "home" && <HomeTab report={report} hasFolders={folders.length > 0} onGo={pick} onRulesChanged={() => invoke("monitor_refresh").catch(() => {})} refreshKey={`${batches.length}:${report ? report.files_scanned : "-"}:${notice ?? ""}`} />}
 
             {report && tab === "dupes" && (
@@ -545,6 +552,7 @@ export function App() {
                 })}
               </>
             )}
+            </ErrorBoundary>
           </main>
         </>
       )}
@@ -553,8 +561,8 @@ export function App() {
         NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · local only; the only network use is the update button · <UpdateBox />
       </footer>
 
-      <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
-        onOpenProject={(p) => { setFocusProject(p); setQuery(""); setTab("projects"); }} />
+      <ErrorBoundary label="search"><QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
+        onOpenProject={(p) => { setFocusProject(p); setQuery(""); setTab("projects"); }} /></ErrorBoundary>
 
       {selected.size > 0 && !plan && (
         <div className="bar">

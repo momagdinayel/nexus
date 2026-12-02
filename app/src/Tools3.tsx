@@ -4,7 +4,7 @@ import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { humanBytes, plural } from "./home";
 import {
-  RISK_LABEL, backupHeadline, dims, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
+  asList, withLists, RISK_LABEL, backupHeadline, dims, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
   profileLine, profileProblem, SCHEDULE_LABEL,
   type BackupItem, type ImageReport, type LeakReport, type ProfileView, type Schedule, type Settings,
 } from "./v3";
@@ -19,7 +19,7 @@ export function BackupTab() {
   const [err, setErr] = useState<string | null>(null);
   async function run() {
     setBusy(true); setErr(null);
-    try { setItems(await invoke<BackupItem[]>("backup_check_run")); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+    try { setItems(asList<BackupItem>(await invoke("backup_check_run"))); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   }
   return (
     <>
@@ -53,7 +53,7 @@ export function ImagesTab({ onArchive, selected, toggle, onShown }: { onArchive:
   useEffect(() => { onShown(rep ? rep.groups.flatMap((g) => g.members.map((m) => m.path)) : []); return () => onShown([]); }, [rep]); // eslint-disable-line react-hooks/exhaustive-deps
   async function run() {
     setBusy(true); setErr(null);
-    try { setRep(await invoke<ImageReport>("images_find", { maxDistance: strict ? 0 : null })); }
+    try { setRep(withLists<ImageReport>(await invoke("images_find", { maxDistance: strict ? 0 : null }), ["groups"], ["images_checked", "images_unreadable", "images_unsupported", "images_flat"])); }
     catch (e) { setErr(String(e).includes("cancelled") ? "Cancelled. Pictures already checked were saved, so the next run is faster." : msg(e)); }
     finally { setBusy(false); }
   }
@@ -105,7 +105,7 @@ export function LeaksBox({ projectPath }: { projectPath: string }) {
   const [err, setErr] = useState<string | null>(null);
   async function run() {
     setBusy(true); setErr(null); setRep(null);
-    try { setRep(await invoke<LeakReport>("secret_check", { path: projectPath })); }
+    try { setRep(withLists<LeakReport>(await invoke("secret_check", { path: projectPath }), ["findings"], ["files_checked", "files_skipped"])); }
     catch (e) { setErr(String(e).includes("cancelled") ? "Cancelled." : msg(e)); }
     finally { setBusy(false); }
   }
@@ -141,17 +141,18 @@ export function SettingsBox() {
   const [s, setS] = useState<Settings | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  useEffect(() => { invoke<Settings>("settings_get").then(setS).catch(() => setErr("Could not read the settings.")); }, []);
+  useEffect(() => { invoke("settings_get").then((v) => { const t = v as Partial<Settings> | null; if (t && typeof t === "object") setS({ secret_scan_enabled: t.secret_scan_enabled === true, weekly_summary_enabled: t.weekly_summary_enabled === true, last_summary_week: typeof t.last_summary_week === "number" ? t.last_summary_week : null }); else setErr("Could not read the settings."); }).catch(() => setErr("Could not read the settings.")); }, []);
   async function secret(on: boolean) {
     setErr(null); setNote(null);
     try {
-      const r = await invoke<Settings>("settings_set_secret_scan", { enabled: on });
-      setS(r);
+      const r = (await invoke("settings_set_secret_scan", { enabled: on })) as Partial<Settings> | null;
+      // trust only a clear "true"; anything else leaves the box showing OFF
+      setS((cur) => (cur ? { ...cur, secret_scan_enabled: !!r && r.secret_scan_enabled === true } : cur));
     } catch (e) { setNote(msg(e)); }
   }
   async function summary(on: boolean) {
     setErr(null); setNote(null);
-    try { setS(await invoke<Settings>("settings_set_summary", { enabled: on })); } catch (e) { setErr(msg(e)); }
+    try { const r = (await invoke("settings_set_summary", { enabled: on })) as Partial<Settings> | null; setS((cur) => (cur ? { ...cur, weekly_summary_enabled: !!r && r.weekly_summary_enabled === true } : cur)); } catch (e) { setErr(msg(e)); }
   }
   if (!s) return err ? <p className="warn" role="alert">{err}</p> : null;
   return (
@@ -185,16 +186,16 @@ export function ProfilesBox({ currentFolders, onScan, busy }: { currentFolders: 
   const [schedule, setSchedule] = useState<Schedule>("off");
   const [err, setErr] = useState<string | null>(null);
   const now = Math.floor(Date.now() / 1000);
-  useEffect(() => { invoke<ProfileView[]>("profiles_get").then(setList).catch(() => {}); }, [busy]);
+  useEffect(() => { invoke("profiles_get").then((v) => setList(asList<ProfileView>(v))).catch(() => {}); }, [busy]);
   async function save() {
     const why = profileProblem(name, currentFolders);
     if (why) { setErr(why); return; }
     setErr(null);
-    try { setList(await invoke<ProfileView[]>("profiles_save", { name, folders: currentFolders, schedule })); setName(""); }
+    try { setList(asList<ProfileView>(await invoke("profiles_save", { name, folders: currentFolders, schedule }))); setName(""); }
     catch (e) { setErr(msg(e)); }
   }
   async function del(n: string) {
-    try { setList(await invoke<ProfileView[]>("profiles_delete", { name: n })); } catch (e) { setErr(msg(e)); }
+    try { setList(asList<ProfileView>(await invoke("profiles_delete", { name: n }))); } catch (e) { setErr(msg(e)); }
   }
   return (
     <section className="profiles" aria-label="Scan profiles">

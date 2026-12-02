@@ -108,3 +108,58 @@ export function countHidden(selected: Iterable<string>, shown: Set<string>): num
   for (const p of selected) if (!shown.has(p)) n++;
   return n;
 }
+
+/** Rules as the screen needs them: a list of rules and an optional message. Anything else is "no rules". */
+export function asRulesState<T>(v: unknown): { rules: T[]; error: string | null } {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return { rules: [], error: null };
+  const o = v as { rules?: unknown; error?: unknown };
+  return { rules: Array.isArray(o.rules) ? (o.rules as T[]) : [], error: typeof o.error === "string" ? o.error : null };
+}
+
+/** A reply that should be a list, or an empty list. A backend that answers `null` or something odd
+ *  must never be able to blank the whole window. */
+export function asList<T>(v: unknown): T[] {
+  // `null` and `undefined` entries are dropped too: a list of nothing-values crashes every `.map`.
+  return Array.isArray(v) ? (v.filter((x) => x !== null && x !== undefined) as T[]) : [];
+}
+
+/** A count from a reply that should be `{ <key>: number }`; `null` when it is not. */
+export function countFrom(v: unknown, key: string): number | null {
+  if (v === null || typeof v !== "object") return null;
+  const n = (v as Record<string, unknown>)[key];
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** Only the entries that are text; for lists of folder paths. */
+export function asStrings(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+}
+
+/**
+ * A scan result the screen can rely on. The backend is ours, but a screen that assumes it is right
+ * turns one bad reply into a blank window. Required lists are made lists; if the answer is not even
+ * an object, this throws a message a person can read.
+ */
+export function sanitizeScan<T extends object>(v: unknown): T {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) throw new Error("The scan returned an answer NEXUS could not read. Nothing was changed.");
+  const o = { ...(v as Record<string, unknown>) };
+  for (const k of ["skipped", "roots", "similar", "projects", "repeated_projects", "secret_name_warnings", "duplicate_folders", "biggest_folders"]) {
+    o[k] = asList(o[k]);
+  }
+  const d = (o.duplicates && typeof o.duplicates === "object" ? o.duplicates : {}) as Record<string, unknown>;
+  o.duplicates = { files_considered: 0, partial_hashed: 0, full_hashed: 0, unreadable: [], ...d, groups: asList(d.groups) };
+  const c = (o.changes && typeof o.changes === "object" ? o.changes : {}) as Record<string, unknown>;
+  o.changes = { since: null, gone_large: 0, files_delta: 0, bytes_delta: 0, wasted_delta: 0, ...c, new_large: asList(c.new_large), grown: asList(c.grown) };
+  o.disk = o.disk && typeof o.disk === "object" ? o.disk : { total: 0, free: 0, level: "unknown" };
+  for (const k of ["files_scanned", "walk_ms", "hash_ms"]) if (typeof o[k] !== "number") o[k] = 0;
+  return o as T;
+}
+
+/** A reply that should be an object with the given list fields; missing or wrong ones become []. */
+export function withLists<T extends object>(v: unknown, keys: (keyof T)[], numbers: (keyof T)[] = []): T | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = { ...(v as Record<string, unknown>) };
+  for (const k of keys) o[k as string] = asList(o[k as string]);
+  for (const k of numbers) if (typeof o[k as string] !== "number" || !Number.isFinite(o[k as string])) o[k as string] = 0;
+  return o as T;
+}

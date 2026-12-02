@@ -4,6 +4,7 @@ import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
 import { humanBytes, plural } from "./home";
+import { asList, withLists } from "./v3";
 import {
   hygieneText, needsAttention, sortHygiene,
   type BatchInfo, type Comparison, type HygieneReport, type PackInfo, type UpdateInfo,
@@ -19,7 +20,7 @@ export function HygieneTab() {
   const [err, setErr] = useState<string | null>(null);
   async function run() {
     setBusy(true); setErr(null);
-    try { setRep(await invoke<HygieneReport>("hygiene")); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+    try { setRep(withLists<HygieneReport>(await invoke("hygiene"), ["items", "unusual"])); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   }
   const items = rep ? sortHygiene(rep.items) : [];
   const attn = items.filter(needsAttention).length;
@@ -52,7 +53,7 @@ export function ArchiveTab({ onUndo }: { onUndo: (id: string) => void }) {
   const [rows, setRows] = useState<BatchInfo[] | null>(null);
   const [failed, setFailed] = useState(false);
   const now = Math.floor(Date.now() / 1000);
-  useEffect(() => { invoke<BatchInfo[]>("archive_overview_get").then(setRows).catch(() => setFailed(true)); }, []);
+  useEffect(() => { invoke("archive_overview_get").then((v) => setRows(asList<BatchInfo>(v))).catch(() => setFailed(true)); }, []);
   const total = (rows ?? []).reduce((s, r) => s + r.bytes, 0);
   const held = (rows ?? []).filter((r) => r.files > 0);
   return (
@@ -80,7 +81,7 @@ export function CompareBox({ a, b, onClose }: { a: string; b: string; onClose: (
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    invoke<Comparison>("compare", { a, b }).then((r) => live && setC(r)).catch((e) => live && setErr(msg(e)));
+    invoke("compare", { a, b }).then((r) => { if (!live) return; const o = r as Comparison | null; if (o && typeof o === "object" && o.a && o.b) setC({ ...o, diff: Array.isArray(o.diff) ? o.diff : null }); else setErr("NEXUS could not read the comparison."); }).catch((e) => live && setErr(msg(e)));
     return () => { live = false; };
   }, [a, b]);
   const fmt = (t: number | null) => (t == null ? "date unknown" : new Date(t * 1000).toLocaleString());
@@ -114,7 +115,7 @@ export function CompareBox({ a, b, onClose }: { a: string; b: string; onClose: (
 export function PacksBox({ onAdded }: { onAdded: () => void }) {
   const [packs, setPacks] = useState<PackInfo[]>([]);
   const [note, setNote] = useState<string | null>(null);
-  useEffect(() => { invoke<PackInfo[]>("packs_list").then(setPacks).catch(() => {}); }, []);
+  useEffect(() => { invoke("packs_list").then((v) => setPacks(asList<PackInfo>(v))).catch(() => {}); }, []);
   async function add(id: string | null) {
     setNote(null);
     try {
@@ -146,7 +147,7 @@ export function UpdateBox() {
   const [err, setErr] = useState<string | null>(null);
   async function check() {
     setBusy(true); setErr(null);
-    try { setU(await invoke<UpdateInfo>("update_check")); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+    try { const u = (await invoke("update_check")) as UpdateInfo | null; setU(u && typeof u === "object" && typeof u.message === "string" ? u : { current: "", latest: null, newer: false, page: "", message: "NEXUS could not read the answer." }); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   }
   return (
     <div className="update">
