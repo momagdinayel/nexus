@@ -33,36 +33,28 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("ovpn", "VPN config extension"),
 ];
 
-pub fn find_secret_names(files: &[FileEntry]) -> Vec<SecretWarning> {
-    let mut out = Vec::new();
-    for f in files {
-        let Some(name) = f.path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let lower = name.to_lowercase();
-        let ext = f
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        let reason = if lower == ".env" || lower.starts_with(".env.") {
-            Some("environment file")
-        } else {
-            NAME_HINTS
-                .iter()
-                .find(|(h, _)| lower.contains(h))
-                .map(|(_, r)| *r)
-                .or_else(|| EXTENSIONS.iter().find(|(e, _)| *e == ext).map(|(_, r)| *r))
-        };
-        if let Some(reason) = reason {
-            out.push(SecretWarning {
-                path: f.path.clone(),
-                reason,
-            });
-        }
+/// Why a file NAME looks sensitive, or None. The single place that decides it, so the scan list
+/// and every feature that would show a file's contents agree.
+pub fn secret_reason(path: &std::path::Path) -> Option<&'static str> {
+    let name = path.file_name().and_then(|n| n.to_str())?;
+    let lower = name.to_lowercase();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if lower == ".env" || lower.starts_with(".env.") {
+        Some("environment file")
+    } else {
+        NAME_HINTS
+            .iter()
+            .find(|(h, _)| lower.contains(h))
+            .map(|(_, r)| *r)
+            .or_else(|| EXTENSIONS.iter().find(|(e, _)| *e == ext).map(|(_, r)| *r))
     }
+}
+
+pub fn find_secret_names(files: &[FileEntry]) -> Vec<SecretWarning> {
+    let mut out: Vec<SecretWarning> = files
+        .iter()
+        .filter_map(|f| secret_reason(&f.path).map(|reason| SecretWarning { path: f.path.clone(), reason }))
+        .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }

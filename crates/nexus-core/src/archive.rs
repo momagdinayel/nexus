@@ -363,6 +363,34 @@ pub fn archive_summary(archive_root: &Path) -> ArchiveSummary {
     s
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BatchInfo {
+    pub batch_id: String,
+    pub created_at: i64,
+    pub label: Option<String>,
+    /// Files this batch still holds in the archive (not yet undone).
+    pub files: usize,
+    pub bytes: u64,
+    pub undone: bool,
+}
+
+/// One line per batch, biggest first: where the archive's space went and how old it is. Read-only.
+pub fn archive_overview(archive_root: &Path) -> Vec<BatchInfo> {
+    let mut v: Vec<BatchInfo> = list_batches(archive_root)
+        .into_iter()
+        .map(|b| BatchInfo {
+            files: b.moves.len(),
+            bytes: b.moves.iter().fold(0u64, |a, m| a.saturating_add(m.size)),
+            batch_id: b.batch_id,
+            created_at: b.created_at,
+            label: b.label,
+            undone: b.undone,
+        })
+        .collect();
+    v.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.created_at.cmp(&b.created_at)));
+    v
+}
+
 /// Put every file of a batch back where it came from. Never overwrites: if the
 /// original location is occupied now, that file is reported and left in the archive.
 pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, String> {

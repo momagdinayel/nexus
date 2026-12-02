@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 
 /// Folders that hold rebuildable output or someone else's code; changes there do not mean the
 /// project itself changed.
-const IGNORED_DIRS: &[&str] = &[
+pub(crate) const IGNORED_DIRS: &[&str] = &[
     "node_modules", ".git", "target", ".venv", "venv", "__pycache__", ".gradle", ".idea", "build",
     "dist", ".next", ".cache", "out",
 ];
@@ -355,31 +355,32 @@ pub struct Changes {
     pub changed: usize,
 }
 
-/// Count uncommitted changes with `git status`. Read-only; refuses repos whose config could run
-/// programs; ignores the user's and the system's global config.
-pub fn check_changes(project: &Path) -> Result<Changes, String> {
-    if git_dir(project).is_none() {
-        return Err("This folder is not a git repository, so there is nothing to check.".into());
-    }
-    if !repo_config_is_safe(project) {
-        return Err("Not checked: this repository's settings make git run other programs, so NEXUS will not ask it for its status. Check it yourself in a terminal.".into());
-    }
-    let out = Command::new("git")
-        // never take a lock or write the index just to look
-        // `-c core.fsmonitor=false` and `--ignore-submodules=all`: a nested repository
-        // (submodule or any folder with its own .git) has its own config that is not inspected,
-        // so git must neither read it nor start a file-system monitor.
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
-               "--untracked-files=normal", "--ignore-submodules=all"])
+pub(crate) const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run `git <args>` in `project` the guarded way: read-only, no user/system config, no prompts,
+/// no file-system monitor, a hard time limit (a hung network drive must not hang the app), and
+/// output size capped. Returns stdout. The caller has already checked `repo_config_is_safe`.
+pub(crate) fn run_git(project: &Path, args: &[&str], timeout: std::time::Duration) -> Result<Vec<u8>, String> {
+    run_program("git", project, args, timeout)
+}
+
+/// The program name is a parameter only so a test can run a stand-in that hangs.
+fn run_program(program: &str, project: &Path, args: &[&str], timeout: std::time::Duration) -> Result<Vec<u8>, String> {
+    // These two options are git's; a stand-in used by a test is started without them.
+    let git_opts: &[&str] = if program == "git" { &["--no-optional-locks", "-c", "core.fsmonitor=false"] } else { &[] };
+    let mut child = Command::new(program)
+        .args(git_opts)
+        .args(args)
         .current_dir(project)
-        // do not read the user's or the system's git config; no prompts; stable output
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 "git is not installed (or not on your PATH), so changes cannot be checked.".to_string()
@@ -387,13 +388,70 @@ pub fn check_changes(project: &Path) -> Result<Changes, String> {
                 e.to_string()
             }
         })?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
+    // Drain both pipes on threads so a chatty git can never block on a full pipe.
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let t_out = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut so).take(64 * 1024 * 1024).read_to_end(&mut v);
+        v
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut se).take(64 * 1024).read_to_end(&mut v);
+        v
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("git took too long to answer (is this folder on a slow or disconnected drive?).".into());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let out = t_out.join().unwrap_or_default();
+    let err = t_err.join().unwrap_or_default();
+    if !status.success() {
+        let why = String::from_utf8_lossy(&err);
         return Err(format!("git could not read this repository: {}", why.lines().next().unwrap_or("unknown error")));
     }
+    Ok(out)
+}
+
+/// Exposed for the time-limit test only; not part of the public API.
+#[doc(hidden)]
+pub fn run_program_for_test(program: &str, project: &Path, args: &[&str], timeout: std::time::Duration) -> Result<Vec<u8>, String> {
+    run_program(program, project, args, timeout)
+}
+
+fn guard(project: &Path) -> Result<(), String> {
+    if git_dir(project).is_none() {
+        return Err("This folder is not a git repository, so there is nothing to check.".into());
+    }
+    if !repo_config_is_safe(project) {
+        return Err("Not checked: this repository's settings make git run other programs, so NEXUS will not ask it for its status. Check it yourself in a terminal.".into());
+    }
+    Ok(())
+}
+
+/// Count uncommitted changes with `git status`. Read-only; refuses repos whose config could run
+/// programs; ignores the user's and the system's global config.
+pub fn check_changes(project: &Path) -> Result<Changes, String> {
+    guard(project)?;
+    // `--ignore-submodules=all`: a nested repository has its own config that is not inspected.
+    let out = run_git(
+        project,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"],
+        GIT_TIMEOUT,
+    )?;
     // -z: entries are NUL-separated; a rename has an extra NUL-separated "from" path.
     let mut changed = 0usize;
-    let mut parts = out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
+    let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
     while let Some(entry) = parts.next() {
         changed += 1;
         if entry.len() >= 2 && (entry[0] == b'R' || entry[0] == b'C') {
@@ -401,6 +459,87 @@ pub fn check_changes(project: &Path) -> Result<Changes, String> {
         }
     }
     Ok(Changes { changed })
+}
+
+/// Commits on the current branch that its upstream does not have yet. `Ok(None)` = no upstream
+/// is configured (nothing to compare with), which is different from "0 unpushed".
+pub fn unpushed_commits(project: &Path) -> Result<Option<usize>, String> {
+    guard(project)?;
+    // Ask git whether the current branch HAS an upstream before counting: that separates the
+    // normal "nothing to compare with" states (no upstream, a branch with no commits yet, a
+    // detached HEAD) from a real failure, without depending on git's wording of its errors.
+    match run_git(project, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], GIT_TIMEOUT) {
+        Ok(_) => {}
+        Err(e) if is_no_upstream_state(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let out = run_git(project, &["rev-list", "--count", "@{upstream}..HEAD"], GIT_TIMEOUT)?;
+    Ok(String::from_utf8_lossy(&out).trim().parse().ok())
+}
+
+/// git's messages for "there is no upstream to compare with". These are normal states of a
+/// repository (a new one, a detached HEAD, a local-only branch), not failures.
+fn is_no_upstream_state(e: &str) -> bool {
+    [
+        "no upstream",
+        "no such branch",
+        "does not point to a branch",
+        "unknown revision",
+        "ambiguous argument",
+        "bad revision",
+        "not a valid object name",
+        "Needed a single revision",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Hygiene {
+    pub path: PathBuf,
+    pub changed: Option<usize>,
+    /// `None` when there is no upstream to compare with.
+    pub unpushed: Option<usize>,
+    /// Why this project could not be checked (refused config, git missing, timeout...).
+    pub problem: Option<String>,
+}
+
+/// Uncommitted and unpushed work for every git project, checked in parallel with a small cap so
+/// fifty repositories do not start fifty git processes at once.
+pub fn hygiene_all(projects: &[&Path]) -> Vec<Hygiene> {
+    use rayon::prelude::*;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
+    let work = |p: &&Path| {
+        let changed = check_changes(p);
+        let unpushed = unpushed_commits(p);
+        let problem = changed.as_ref().err().cloned().or_else(|| unpushed.as_ref().err().cloned());
+        Hygiene {
+            path: p.to_path_buf(),
+            changed: changed.ok().map(|c| c.changed),
+            unpushed: unpushed.ok().flatten(),
+            problem,
+        }
+    };
+    match pool {
+        Ok(pool) => pool.install(|| projects.par_iter().map(work).collect()),
+        Err(_) => projects.iter().map(work).collect(),
+    }
+}
+
+/// Repositories that are probably a mistake: a `.git` directly in your home folder (every file in
+/// your account would show up as untracked), or directly in a folder that is usually just a
+/// collection of unrelated things (Downloads, Desktop, Documents).
+pub fn unusual_repos(projects: &[Project], home: &Path) -> Vec<(PathBuf, &'static str)> {
+    let mut out = Vec::new();
+    for p in projects.iter().filter(|p| p.has_git) {
+        let same = |dir: &Path| crate::platform::comparable(&p.path) == crate::platform::comparable(dir);
+        if same(home) {
+            out.push((p.path.clone(), "A repository in your home folder: git would track everything in your account."));
+        } else if ["Downloads", "Desktop", "Documents"].iter().any(|d| same(&home.join(d))) {
+            out.push((p.path.clone(), "A repository in a folder that usually holds unrelated files."));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

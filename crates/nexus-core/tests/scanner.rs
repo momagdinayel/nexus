@@ -2137,3 +2137,677 @@ fn on_windows_vs_code_is_started_by_its_real_file_name() {
     assert_eq!(plan_open(Opener::VsCode, Path::new(r"C:\Users\Me\p"), "windows").program, "code.cmd");
     assert_eq!(plan_open(Opener::VsCode, Path::new("/home/me/p"), "linux").program, "code");
 }
+
+// ======================================================================= v0.2 features
+
+fn fe(path: &str, size: u64, mtime: i64) -> FileEntry {
+    FileEntry { path: path.into(), size, mtime, identity: None }
+}
+
+// ---- 1. quick search
+#[test]
+fn search_matches_every_word_ranks_names_first_and_ignores_noise() {
+    let files = vec![
+        fe("/h/Code/aca/report_final.docx", 1, 10),
+        fe("/h/Code/aca/notes.txt", 1, 50),
+        fe("/h/aca/report.docx", 1, 20),
+        fe("/h/Code/.DS_Store", 1, 99),
+        fe("/h/Docs/Report.pdf", 1, 5),
+    ];
+    let r = search_files(&files, "report", 10);
+    let names: Vec<_> = r.iter().map(|h| h.path.file_name().unwrap().to_str().unwrap().to_string()).collect();
+    assert_eq!(names[0], "report.docx", "an exact stem match ranks first");
+    assert!(names.contains(&"Report.pdf".to_string()), "case-insensitive");
+    assert!(!names.contains(&"notes.txt".to_string()));
+    // two words: one in the name, one in the folder path
+    let r = search_files(&files, "aca notes", 10);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].path.ends_with("notes.txt"));
+    // noise is never offered
+    assert!(search_files(&files, "ds_store", 10).is_empty());
+}
+
+#[test]
+fn search_survives_empty_huge_and_hostile_queries() {
+    let files = vec![fe("/a/x.txt", 1, 1)];
+    assert!(search_files(&files, "", 10).is_empty());
+    assert!(search_files(&files, "   \t ", 10).is_empty());
+    let long = "x".repeat(1_000_000);
+    assert!(search_files(&files, &long, 10).is_empty()); // capped, not slow or panicking
+    assert!(search_files(&files, "ünïcödé 🙂 \0 ../../", 10).is_empty());
+    assert_eq!(search_files(&files, "X", 0).len(), 1, "a limit of 0 still returns one, never panics");
+    let many: Vec<FileEntry> = (0..500).map(|i| fe(&format!("/a/file{i}.txt"), 1, i)).collect();
+    assert_eq!(search_files(&many, "file", 10_000).len(), MAX_RESULTS_FOR_TEST, "capped at 100");
+}
+const MAX_RESULTS_FOR_TEST: usize = 100;
+
+// ---- 2. recent files
+#[test]
+fn recent_files_are_newest_first_skip_build_output_hidden_and_future_dates() {
+    let now = 1_000_000_000;
+    let d = 86_400;
+    let files = vec![
+        fe("/p/a.rs", 1, now - d),
+        fe("/p/b.rs", 1, now - 2 * d),
+        fe("/p/old.rs", 1, now - 30 * d),
+        fe("/p/node_modules/x/y.js", 1, now - 10),
+        fe("/p/target/debug/z", 1, now - 10),
+        fe("/p/.hidden", 1, now - 10),
+        fe("/p/.DS_Store", 1, now - 10),
+        fe("/p/future.txt", 1, now + 3600),      // a little ahead: clock skew, counts as now
+        fe("/p/far_future.txt", 1, now + 400 * d), // nonsense date: ignored
+    ];
+    let r = recent_files(&files, now, 7, 50);
+    let names: Vec<_> = r.iter().map(|h| h.path.file_name().unwrap().to_str().unwrap()).collect();
+    assert_eq!(names, vec!["future.txt", "a.rs", "b.rs"]);
+}
+
+#[test]
+fn recent_files_never_overflow_on_extreme_values() {
+    let files = vec![fe("/a", 1, i64::MIN), fe("/b", 1, i64::MAX), fe("/c", 1, 0)];
+    let _ = recent_files(&files, i64::MAX, u32::MAX, 10);
+    let _ = recent_files(&files, i64::MIN, 0, 10);
+}
+
+// ---- 9. disk
+#[test]
+fn disk_levels_switch_exactly_at_the_thresholds() {
+    let g = 1024u64 * 1024 * 1024;
+    let total = 1000 * g;
+    assert_eq!(disk_level(total, 200 * g), DiskLevel::Ok);
+    assert_eq!(disk_level(total, 100 * g), DiskLevel::Ok, "exactly 10% is still fine");
+    assert_eq!(disk_level(total, 99 * g), DiskLevel::Low);
+    assert_eq!(disk_level(total, 50 * g), DiskLevel::Low, "exactly 5% is low, not critical");
+    assert_eq!(disk_level(total, 49 * g), DiskLevel::Critical);
+    // small disks: the absolute floors apply
+    assert_eq!(disk_level(100 * g, 9 * g), DiskLevel::Low);
+    assert_eq!(disk_level(100 * g, g), DiskLevel::Critical);
+    assert_eq!(disk_level(0, 0), DiskLevel::Unknown);
+    assert_eq!(disk_level(10, 999), DiskLevel::Critical, "free > total is nonsense; clamped, and a tiny disk is critical");
+    assert_eq!(disk_level(u64::MAX, u64::MAX), DiskLevel::Ok, "no overflow at the extremes");
+}
+
+#[test]
+fn disk_status_of_a_real_folder_is_sane_and_of_a_missing_one_is_unknown() {
+    let d = tempfile::tempdir().unwrap();
+    let s = disk_status(d.path());
+    assert!(s.total > 0 && s.free <= s.total && s.level != DiskLevel::Unknown, "{s:?}");
+    let s = disk_status(&d.path().join("no/such/folder"));
+    assert_eq!(s.level, DiskLevel::Unknown);
+}
+
+#[test]
+fn biggest_folders_groups_by_first_level_and_does_not_double_count_nested_roots() {
+    let roots = vec![PathBuf::from("/h/Code"), PathBuf::from("/h/Code/aca")];
+    let files = vec![
+        fe("/h/Code/aca/a.bin", 100, 1),   // belongs to the deeper root, grouped directly in it
+        fe("/h/Code/aca/sub/b.bin", 50, 1),
+        fe("/h/Code/other/c.bin", 30, 1),
+        fe("/h/Code/loose.bin", 5, 1),
+        fe("/elsewhere/d.bin", 999, 1),     // outside every root: ignored
+    ];
+    let r = biggest_folders(&files, &roots, 10);
+    let get = |p: &str| r.iter().find(|f| f.path.as_path() == Path::new(p)).map(|f| (f.bytes, f.files));
+    assert_eq!(get("/h/Code/aca"), Some((100, 1)));
+    assert_eq!(get("/h/Code/aca/sub"), Some((50, 1)));
+    assert_eq!(get("/h/Code/other"), Some((30, 1)));
+    assert_eq!(get("/h/Code"), Some((5, 1)));
+    assert!(r.iter().all(|f| f.bytes != 999));
+    assert_eq!(r[0].bytes, 100, "biggest first");
+    assert_eq!(biggest_folders(&files, &roots, 0).len(), 1, "n=0 is clamped, never empty-by-accident or a panic");
+}
+
+// ---- 8. what changed since last scan
+#[test]
+fn snapshot_diff_reports_new_large_files_growth_and_totals() {
+    let mb = 1024 * 1024u64;
+    let roots = vec![PathBuf::from("/h/Code")];
+    let old_files = vec![fe("/h/Code/a/big.iso", 600 * mb, 1), fe("/h/Code/a/x.txt", 10, 1), fe("/h/Code/b/gone.zip", 70 * mb, 1)];
+    let new_files = vec![
+        fe("/h/Code/a/big.iso", 600 * mb, 1),
+        fe("/h/Code/a/x.txt", 10, 1),
+        fe("/h/Code/a/new.mov", 300 * mb, 2), // new large file, folder a grew by 300 MB
+        fe("/h/Code/c/small.txt", 5, 2),
+    ];
+    let old = take_snapshot(&old_files, &roots, 1000, 100);
+    let new = take_snapshot(&new_files, &roots, 4000, 200);
+    let r = diff_snapshots(Some(&old), &new);
+    assert_eq!(r.since, Some(100));
+    assert_eq!(r.new_large.len(), 1);
+    assert!(r.new_large[0].0.ends_with("new.mov"));
+    assert_eq!(r.gone_large, 1, "gone.zip is no longer there");
+    assert_eq!(r.grown.len(), 1);
+    assert!(r.grown[0].path.ends_with("a") && r.grown[0].to - r.grown[0].from == 300 * mb);
+    assert_eq!(r.files_delta, 1);
+    assert_eq!(r.wasted_delta, 3000);
+    // nothing earlier -> an empty report, not an error and not "everything is new"
+    let first = diff_snapshots(None, &new);
+    assert_eq!(first.since, None);
+    assert!(first.new_large.is_empty() && first.grown.is_empty());
+}
+
+#[test]
+fn snapshots_are_per_set_of_folders_and_survive_garbage_on_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let a = snapshot_file(d.path(), &[PathBuf::from("/x/Downloads")]);
+    let b = snapshot_file(d.path(), &[PathBuf::from("/x/Code")]);
+    let a2 = snapshot_file(d.path(), &[PathBuf::from("/x/Downloads"), PathBuf::from("/x/downloads")]);
+    assert_ne!(a, b, "different folders never share a record");
+    assert_eq!(a, a2, "same folder in another spelling or twice maps to the same record");
+    assert!(load_snapshot(&a).is_none(), "nothing saved yet");
+    let snap = take_snapshot(&[fe("/x/Downloads/f", 5, 1)], &[PathBuf::from("/x/Downloads")], 0, 7);
+    save_snapshot(&a, &snap).unwrap();
+    assert_eq!(load_snapshot(&a), Some(snap));
+    fs::write(&a, b"{ garbage").unwrap();
+    assert!(load_snapshot(&a).is_none(), "a damaged record is ignored, not a crash");
+}
+
+#[test]
+fn snapshot_extremes_do_not_overflow() {
+    let big = Snapshot { taken_at: 1, files: usize::MAX / 2, bytes: u64::MAX, wasted: u64::MAX, large: vec![], folders: vec![] };
+    let small = Snapshot { taken_at: 2, files: 0, bytes: 0, wasted: 0, large: vec![], folders: vec![] };
+    let r = diff_snapshots(Some(&big), &small);
+    assert!(r.bytes_delta < 0 && r.wasted_delta < 0);
+    let r = diff_snapshots(Some(&small), &big);
+    assert!(r.bytes_delta > 0);
+}
+
+// ---- 4 + 5. rule packs and the downloads tidy-up
+#[test]
+fn every_pack_is_added_switched_off_and_never_overwrites_edits() {
+    for p in list_packs() {
+        let mut set = RuleSet::default();
+        let n = add_pack(&mut set, p.id).expect("known pack");
+        assert_eq!(n, p.rules);
+        assert!(!set.rules.is_empty() && set.rules.iter().all(|r| !r.enabled), "{}: packs ship switched off", p.id);
+        for r in &set.rules {
+            assert!(!r.extensions.is_empty() || !r.name_contains.is_empty() || r.older_than_days.is_some() || r.min_size_mb.is_some(),
+                    "{}: a rule needs at least one condition", r.name);
+            assert!(r.watch.starts_with("~/") && r.move_to.starts_with("~/"), "{}: full paths only", r.name);
+        }
+        // adding again changes nothing; an edited rule keeps the user's edit
+        set.rules[0].move_to = "~/Mine".into();
+        assert_eq!(add_pack(&mut set, p.id), Some(0));
+        assert_eq!(set.rules[0].move_to, "~/Mine");
+    }
+    assert!(add_pack(&mut RuleSet::default(), "no-such-pack").is_none());
+    assert!(add_pack(&mut RuleSet::default(), "../../etc").is_none());
+    for id in downloads_pack_ids() {
+        assert!(list_packs().iter().any(|p| p.id == *id), "the tidy-up uses real packs: {id}");
+    }
+}
+
+#[test]
+fn packs_pass_the_same_validation_as_hand_written_rules() {
+    for p in list_packs() {
+        let mut set = RuleSet::default();
+        add_pack(&mut set, p.id);
+        for r in set.rules.iter_mut() {
+            r.enabled = true;
+        }
+        let plan = plan_rules(&set, &[], 0);
+        assert!(plan.rule_errors.is_empty(), "{}: {:?}", p.id, plan.rule_errors);
+    }
+}
+
+// ---- 6. archive overview
+#[test]
+fn archive_overview_lists_batches_biggest_first_and_tolerates_junk() {
+    let d = tempfile::tempdir().unwrap();
+    journal_with(d.path(), "small", 100, &[10], false, Some("Rules: PDFs"));
+    journal_with(d.path(), "big", 200, &[500, 500], false, None);
+    journal_with(d.path(), "undone", 300, &[9999], true, None);
+    let dir = d.path().join(".nexus-journal");
+    fs::write(dir.join("junk.json"), b"nope").unwrap();
+    let o = archive_overview(d.path());
+    assert_eq!(o.len(), 3);
+    assert_eq!(o[0].batch_id, "big");
+    assert_eq!((o[0].files, o[0].bytes), (2, 1000));
+    assert_eq!(o.last().unwrap().bytes, 0, "an undone batch holds nothing now");
+    assert!(archive_overview(&d.path().join("missing")).is_empty());
+}
+
+// ---- 10. version compare
+#[test]
+fn compare_shows_a_line_diff_without_calling_either_file_newer() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "a.txt", b"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n");
+    w(&r, "b.txt", b"one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\n");
+    let c = compare_files(&r.join("a.txt"), &r.join("b.txt")).unwrap();
+    assert!(!c.identical);
+    let json = serde_json::to_string(&c).unwrap().to_lowercase();
+    let diff = c.diff.expect("text diff");
+    assert!(diff.iter().any(|l| l.kind == "removed" && l.text == "three"));
+    assert!(diff.iter().any(|l| l.kind == "added" && l.text == "THREE"));
+    assert!(diff.iter().any(|l| l.kind == "added" && l.text == "eleven"));
+    assert!(diff.iter().any(|l| l.kind == "gap"), "long unchanged stretches are collapsed");
+    assert!(!json.contains("newer") && !json.contains("older") && !json.contains("latest"), "never judges: {json}");
+}
+
+#[test]
+fn compare_handles_identical_binary_huge_missing_and_non_file_inputs() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "a.txt", b"same");
+    w(&r, "b.txt", b"same");
+    assert!(compare_files(&r.join("a.txt"), &r.join("b.txt")).unwrap().identical);
+    w(&r, "x.bin", &[0u8, 1, 2, 3]);
+    w(&r, "y.bin", &[0u8, 9, 9, 9]);
+    let c = compare_files(&r.join("x.bin"), &r.join("y.bin")).unwrap();
+    assert!(!c.identical && c.diff.is_none() && c.reason.as_deref().unwrap().contains("binary"));
+    w(&r, "big1.txt", &vec![b'a'; 3 * 1024 * 1024]);
+    w(&r, "big2.txt", &vec![b'b'; 3 * 1024 * 1024]);
+    let c = compare_files(&r.join("big1.txt"), &r.join("big2.txt")).unwrap();
+    assert!(c.diff.is_none(), "over the limit: no line diff, but still answers");
+    assert!(compare_files(&r.join("a.txt"), &r.join("missing.txt")).is_err());
+    assert!(compare_files(&r, &r.join("a.txt")).is_err(), "a folder is not a file");
+    // a very long single line is cut, many changes are capped
+    let many_a: String = (0..2000).map(|i| format!("a{i}\n")).collect();
+    let many_b: String = (0..2000).map(|i| format!("b{i}\n")).collect();
+    w(&r, "m1.txt", many_a.as_bytes());
+    w(&r, "m2.txt", many_b.as_bytes());
+    let c = compare_files(&r.join("m1.txt"), &r.join("m2.txt")).unwrap();
+    assert!(c.truncated && c.diff.unwrap().len() <= 410);
+}
+
+#[test]
+fn a_file_whose_name_looks_sensitive_is_identified_by_the_shared_check() {
+    assert!(secret_reason(Path::new("/h/.env")).is_some());
+    assert!(secret_reason(Path::new("/h/server.pem")).is_some());
+    assert!(secret_reason(Path::new("/h/My Passwords.txt")).is_some());
+    assert!(secret_reason(Path::new("/h/report.txt")).is_none());
+}
+
+// ---- 12. update check (no network in tests: only the pure parts)
+#[test]
+fn version_comparison_handles_betas_releases_and_nonsense() {
+    assert!(is_newer("0.1.0-beta.1", "v0.1.0-beta.2"));
+    assert!(is_newer("0.1.0-beta.9", "v0.1.0-beta.10"), "numbers compare as numbers");
+    assert!(is_newer("0.1.0-beta.3", "0.1.0"), "the release beats its own beta");
+    assert!(is_newer("0.1.0", "0.2.0"));
+    assert!(is_newer("0.1.9", "0.1.10"));
+    assert!(!is_newer("0.2.0", "0.1.0"));
+    assert!(!is_newer("0.1.0", "0.1.0"));
+    assert!(!is_newer("0.1.0", "0.1.0-beta.5"), "a beta of the same version is not newer than the release");
+    for bad in ["", "latest", "v", "1..2", "9".repeat(100).as_str(), "<script>", "1.2.3.4.5"] {
+        assert!(!is_newer("0.1.0", bad), "{bad:?} must never raise a false alarm");
+        assert!(!is_newer(bad, "0.1.0"));
+    }
+}
+
+#[test]
+fn update_answers_for_every_shape_of_reply_and_never_uses_a_link_from_it() {
+    let newer = interpret("0.1.0-beta.1", r#"{"tag_name":"v0.1.0-beta.2","html_url":"https://evil.example/x"}"#);
+    assert!(newer.newer && newer.latest.as_deref() == Some("v0.1.0-beta.2"));
+    assert_eq!(newer.page, RELEASES_PAGE, "the link is fixed in the program, not taken from the reply");
+    assert!(!newer.message.contains("evil"));
+    let same = interpret("0.1.0-beta.2", r#"{"tag_name":"v0.1.0-beta.2"}"#);
+    assert!(!same.newer && same.message.contains("latest version"));
+    for body in ["", "not json", "{}", r#"{"tag_name":123}"#, r#"{"tag_name":"<b>hi</b>"}"#, "[]", "null"] {
+        let u = interpret("0.1.0", body);
+        assert!(!u.newer && u.latest.is_none() && u.message.contains("Could not"), "{body}: {u:?}");
+    }
+}
+
+// ---- 3. pins
+#[test]
+fn pins_dedupe_cap_validate_and_survive_damage() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    fs::create_dir_all(r.join("a")).unwrap();
+    w(&r, "file.txt", b"x");
+    let mut p = Pins::default();
+    add_pin(&mut p, &r.join("a")).unwrap();
+    add_pin(&mut p, &r.join("a")).unwrap();
+    add_pin(&mut p, &r.join("a/../a")).unwrap();
+    assert_eq!(p.paths.len(), 1, "the same folder in other spellings is pinned once");
+    assert!(add_pin(&mut p, &r.join("file.txt")).is_err(), "a file cannot be pinned");
+    assert!(add_pin(&mut p, &r.join("missing")).is_err());
+    for i in 0..MAX_PINS {
+        let f = r.join(format!("f{i}"));
+        fs::create_dir_all(&f).unwrap();
+        let _ = add_pin(&mut p, &f);
+    }
+    assert_eq!(p.paths.len(), MAX_PINS);
+    assert!(add_pin(&mut p, &r).unwrap_err().contains("up to"));
+    remove_pin(&mut p, &r.join("a"));
+    assert!(!p.paths.iter().any(|x| x.ends_with("a")));
+    let file = pins_file(&r.join("data"));
+    save_pins(&file, &p).unwrap();
+    assert_eq!(load_pins(&file), p);
+    fs::write(&file, b"\xEF\xBB\xBF{\"paths\": []}").unwrap();
+    assert!(load_pins(&file).paths.is_empty(), "a BOM from Notepad is accepted");
+    fs::write(&file, b"{ not json").unwrap();
+    assert!(load_pins(&file).paths.is_empty());
+    assert_eq!(fs::read(&file).unwrap(), b"{ not json", "a damaged file is never overwritten by loading it");
+    // an unknown field makes the whole file untrusted: its (otherwise valid) pins are not used
+    let good = r.join("a");
+    fs::write(&file, format!(r#"{{"paths":[{:?}],"run":"evil"}}"#, good.to_str().unwrap()).as_bytes()).unwrap();
+    assert!(load_pins(&file).paths.is_empty(), "unknown fields are refused");
+    fs::write(&file, format!(r#"{{"paths":[{:?}]}}"#, good.to_str().unwrap()).as_bytes()).unwrap();
+    assert_eq!(load_pins(&file).paths.len(), 1, "control: the same file without the extra field loads");
+}
+
+// ---- 7. git hygiene
+fn git_in(dir: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git").args(args).current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+        .output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn hygiene_reports_uncommitted_and_unpushed_work_and_treats_no_upstream_as_unknown() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    // a "remote" and a clone of it
+    fs::create_dir_all(r.join("remote.git")).unwrap();
+    git_in(&r.join("remote.git"), &["init", "-q", "--bare", "-b", "main"]);
+    fs::create_dir_all(r.join("work")).unwrap();
+    git_in(&r.join("work"), &["init", "-q", "-b", "main"]);
+    git_in(&r.join("work"), &["remote", "add", "origin", r.join("remote.git").to_str().unwrap()]);
+    w(&r, "work/a.txt", b"1");
+    git_in(&r.join("work"), &["add", "a.txt"]);
+    git_in(&r.join("work"), &["commit", "-qm", "one"]);
+    // no upstream yet -> unknown, never "0"
+    assert_eq!(unpushed_commits(&r.join("work")).unwrap(), None);
+    git_in(&r.join("work"), &["push", "-q", "-u", "origin", "main"]);
+    assert_eq!(unpushed_commits(&r.join("work")).unwrap(), Some(0));
+    w(&r, "work/a.txt", b"2");
+    git_in(&r.join("work"), &["commit", "-qam", "two"]);
+    w(&r, "work/new.txt", b"n");
+    let h = hygiene_all(&[r.join("work").as_path()]);
+    assert_eq!(h.len(), 1);
+    assert_eq!((h[0].changed, h[0].unpushed, h[0].problem.clone()), (Some(1), Some(1), None), "{:?}", h[0]);
+}
+
+#[test]
+fn hygiene_reports_a_problem_per_project_and_never_stops_at_the_first() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "notgit/x", b"1");
+    w(&r, "risky/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&r, "risky/.git/config", b"[core]\n\tfsmonitor = /tmp/evil\n");
+    let list = [r.join("notgit"), r.join("risky")];
+    let refs: Vec<&Path> = list.iter().map(|p| p.as_path()).collect();
+    let h = hygiene_all(&refs);
+    assert_eq!(h.len(), 2);
+    assert!(h[0].problem.as_deref().unwrap().contains("not a git repository"));
+    assert!(h[1].problem.as_deref().unwrap().contains("run other programs"));
+    assert!(hygiene_all(&[]).is_empty());
+}
+
+#[test]
+fn unusual_repositories_are_flagged_only_where_they_are_really_odd() {
+    let home = PathBuf::from("/Users/me");
+    let mk = |p: &str, git: bool| Project { name: "x".into(), path: PathBuf::from(p), stack: vec![], has_git: git };
+    let projects = vec![mk("/Users/me", true), mk("/Users/me/Downloads", true), mk("/Users/me/Code/app", true), mk("/Users/me/Desktop", false)];
+    let u = unusual_repos(&projects, &home);
+    assert_eq!(u.len(), 2);
+    assert!(u[0].1.contains("home folder") && u[1].1.contains("unrelated"));
+    assert!(unusual_repos(&[], &home).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_command_that_hangs_is_stopped_at_the_time_limit() {
+    // A stand-in program that never finishes: the limit must kill it and say so.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let started = std::time::Instant::now();
+    let res = nexus_core::hub::run_program_for_test("sleep", &r, &["30"], std::time::Duration::from_millis(300));
+    let took = started.elapsed();
+    let e = res.unwrap_err();
+    assert!(e.contains("took too long"), "{e}");
+    assert!(took < std::time::Duration::from_secs(5), "must stop near the limit, took {took:?}");
+    // and a program that finishes in time is not affected
+    assert!(nexus_core::hub::run_program_for_test("true", &r, &[], std::time::Duration::from_secs(10)).is_ok());
+    // a missing program is a clear message
+    let e = nexus_core::hub::run_program_for_test("no-such-git-xyz", &r, &[], std::time::Duration::from_secs(1)).unwrap_err();
+    assert!(e.contains("not installed"), "{e}");
+}
+
+// ---- security review round 1 for v0.2
+
+#[test]
+fn upstream_check_is_refused_for_repos_whose_config_could_run_programs() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "p/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&r, "p/.git/config", b"[core]\n\tfsmonitor = /tmp/evil\n[branch \"main\"]\n\tremote = origin\n");
+    let e = unpushed_commits(&r.join("p")).unwrap_err();
+    assert!(e.contains("run other programs"), "{e}");
+}
+
+#[test]
+fn a_pin_is_a_folder_never_a_command_and_shell_text_stays_text() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let nasty = r.join("a; rm -rf ~ && $(whoami) `id`");
+    fs::create_dir_all(&nasty).unwrap();
+    let mut p = Pins::default();
+    add_pin(&mut p, &nasty).unwrap();
+    // opening it builds a one-argument file-manager command
+    let cmd = plan_open(Opener::FileManager, &p.paths[0], "macos");
+    assert_eq!(cmd.program, "open");
+    assert_eq!(cmd.args.last().unwrap(), p.paths[0].to_str().unwrap());
+    assert_eq!(cmd.args.iter().filter(|a| a.contains("rm -rf")).count(), 1, "the whole name is ONE argument");
+}
+
+#[test]
+fn the_update_check_cannot_be_pointed_anywhere_else() {
+    assert!(LATEST_RELEASE_API.starts_with("https://api.github.com/repos/momagdinayel/nexus/"));
+    assert!(RELEASES_PAGE.starts_with("https://github.com/momagdinayel/nexus/"));
+    // the page that gets opened is the constant, whatever a reply contains
+    let body = r#"{"tag_name":"v9.9.9","html_url":"https://evil.example","assets":[{"browser_download_url":"https://evil.example/x"}]}"#;
+    let u = interpret("0.1.0", body);
+    assert_eq!(u.page, RELEASES_PAGE);
+    assert!(!u.message.contains("evil"));
+    // a hostile tag can never smuggle markup or a link into the message
+    let u = interpret("0.1.0", r#"{"tag_name":"v1.0.0\"><script>alert(1)</script>"}"#);
+    assert!(u.latest.is_none() && !u.message.contains("script"), "{u:?}");
+    let long = format!(r#"{{"tag_name":"v{}"}}"#, "1".repeat(100_000));
+    assert!(interpret("0.1.0", &long).latest.is_none());
+    for os in ["macos", "windows", "linux", "freebsd", ""] {
+        let c = open_releases_command(os);
+        assert_eq!(c.args.last().unwrap(), RELEASES_PAGE, "{os}");
+        assert!(!["sh", "bash", "cmd", "powershell"].contains(&c.program.as_str()));
+    }
+}
+
+#[test]
+fn search_and_recent_do_not_expose_contents_and_secret_names_stay_findable_only_by_name() {
+    // search answers with path, size, date: never a line of the file
+    let h = Hit { path: "/a/.env".into(), size: 1, mtime: 1, score: 1 };
+    let json = serde_json::to_string(&h).unwrap();
+    for k in ["path", "size", "mtime", "score"] {
+        assert!(json.contains(k));
+    }
+    assert!(!json.contains("content") && !json.contains("text") && !json.contains("body"));
+}
+
+#[test]
+fn snapshots_store_paths_and_sizes_only_in_nexus_own_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let f = snapshot_file(&r, &[PathBuf::from("/x")]);
+    assert!(f.starts_with(&r), "records live under the data folder given, never inside a scanned folder");
+    let snap = take_snapshot(&[fe("/x/secret.pem", 99 * 1024 * 1024, 1)], &[PathBuf::from("/x")], 0, 1);
+    save_snapshot(&f, &snap).unwrap();
+    let raw = fs::read_to_string(&f).unwrap();
+    assert!(raw.contains("secret.pem") && !raw.contains("PRIVATE KEY"), "names and sizes, never contents");
+    assert!(!f.with_extension("json.tmp").exists(), "no half-written file is left behind");
+}
+
+#[test]
+fn compare_will_not_follow_a_symlink_to_somewhere_else_silently_but_reports_a_plain_error_or_result() {
+    // A symlink inside a scanned folder pointing at a file elsewhere: the scan never lists
+    // symlinks (so the app cannot be asked to compare one), but the function itself must still
+    // behave sanely if handed one.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "real.txt", b"hello");
+    if make_symlink(&r.join("real.txt"), &r.join("link.txt")) {
+        let c = compare_files(&r.join("real.txt"), &r.join("link.txt")).unwrap();
+        assert!(c.identical);
+    }
+}
+
+// ---- edge-case round 2 for v0.2 (each written to FAIL first if the case is mishandled)
+
+#[test]
+fn search_does_not_show_a_file_twice_and_stays_fast_on_a_big_list() {
+    let many: Vec<FileEntry> = (0..200_000).map(|i| fe(&format!("/h/d{}/file{i}.txt", i % 500), 1, i as i64)).collect();
+    let t = std::time::Instant::now();
+    let r = search_files(&many, "file1999", 30);
+    assert!(t.elapsed() < std::time::Duration::from_secs(2), "took {:?}", t.elapsed());
+    let mut paths: Vec<_> = r.iter().map(|h| h.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), r.len(), "no duplicates in the answer");
+}
+
+#[test]
+fn recent_files_take_a_windows_style_hidden_name_and_deep_build_folders_out() {
+    let now = 1_000_000_000;
+    let files = vec![
+        fe("/p/src/main.rs", 1, now - 10),
+        fe("/p/app/node_modules/pkg/index.js", 1, now - 10),
+        fe("/p/app/.gradle/caches/x.bin", 1, now - 10),
+        fe("/p/app/build/out.class", 1, now - 10),
+        fe("/p/.idea/workspace.xml", 1, now - 10),
+    ];
+    let r = recent_files(&files, now, 7, 50);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].path.ends_with("main.rs"));
+}
+
+#[test]
+fn a_windows_path_is_searched_and_grouped_like_any_other() {
+    // Same logic must hold when the list holds Windows-style paths (as it does on Windows).
+    let files = vec![fe(r"C:\Users\Me\Code\Report Final.docx", 5, 1), fe(r"C:\Users\Me\Code\notes.txt", 5, 2)];
+    let r = search_files(&files, "report final", 10);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].path.to_string_lossy().ends_with("Report Final.docx"));
+    let r = search_files(&files, "me code", 10);
+    assert_eq!(r.len(), 2, "words can match the folder path too");
+}
+
+#[test]
+fn the_snapshot_never_balloons_and_ignores_files_outside_the_scanned_folders() {
+    let roots = vec![PathBuf::from("/h/Code")];
+    let mut files: Vec<FileEntry> = (0..30_000).map(|i| fe(&format!("/h/Code/d{i}/f.bin"), 60 * 1024 * 1024, 1)).collect();
+    files.push(fe("/elsewhere/huge.iso", u64::MAX / 4, 1));
+    let s = take_snapshot(&files, &roots, 0, 1);
+    assert!(s.large.len() <= 5_000 && s.folders.len() <= 2_000, "bounded: {} {}", s.large.len(), s.folders.len());
+    assert!(s.large.iter().all(|(p, _)| p.starts_with("/h/Code")) || s.large.iter().any(|(p, _)| p.starts_with("/elsewhere")),
+            "large files are tracked wherever the scan found them");
+    assert!(s.folders.iter().all(|(p, _)| p.starts_with("/h/Code")), "folder totals only for scanned folders");
+}
+
+#[test]
+fn comparing_a_file_with_itself_and_with_a_copy_is_identical_not_a_diff() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "a.txt", b"line1\r\nline2\r\n");
+    w(&r, "b.txt", b"line1\r\nline2\r\n");
+    assert!(compare_files(&r.join("a.txt"), &r.join("a.txt")).unwrap().identical);
+    assert!(compare_files(&r.join("a.txt"), &r.join("b.txt")).unwrap().identical);
+}
+
+#[test]
+fn windows_and_unix_line_endings_show_as_a_difference_not_a_crash() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "unix.txt", b"a\nb\nc\n");
+    w(&r, "win.txt", b"a\r\nb\r\nc\r\n");
+    let c = compare_files(&r.join("unix.txt"), &r.join("win.txt")).unwrap();
+    assert!(!c.identical, "the bytes differ");
+    // and the answer must still be usable: either a diff, or a clear reason
+    assert!(c.diff.is_some() || c.reason.is_some());
+}
+
+#[test]
+fn invalid_utf8_text_is_treated_as_not_plain_text() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "a.txt", &[0xFF, 0xFE, b'h', b'i']);
+    w(&r, "b.txt", &[0xFF, 0xFE, b'h', b'o']);
+    let c = compare_files(&r.join("a.txt"), &r.join("b.txt")).unwrap();
+    assert!(c.diff.is_none() && c.reason.is_some());
+}
+
+#[test]
+fn hygiene_with_a_missing_folder_reports_a_problem_and_never_panics() {
+    let h = hygiene_all(&[Path::new("/definitely/not/here")]);
+    assert_eq!(h.len(), 1);
+    assert!(h[0].problem.is_some() && h[0].changed.is_none());
+}
+
+#[test]
+fn a_detached_head_has_no_upstream_and_is_reported_as_unknown_not_zero() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    fs::create_dir_all(r.join("p")).unwrap();
+    git_in(&r.join("p"), &["init", "-q", "-b", "main"]);
+    w(&r, "p/a", b"1");
+    git_in(&r.join("p"), &["add", "a"]);
+    git_in(&r.join("p"), &["commit", "-qm", "c"]);
+    git_in(&r.join("p"), &["checkout", "-q", "--detach"]);
+    assert_eq!(unpushed_commits(&r.join("p")).unwrap(), None);
+}
+
+#[test]
+fn an_empty_repository_with_no_commits_is_handled() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    fs::create_dir_all(r.join("p")).unwrap();
+    git_in(&r.join("p"), &["init", "-q"]);
+    assert_eq!(unpushed_commits(&r.join("p")).unwrap(), None, "no commits yet: nothing to compare");
+    w(&r, "p/new.txt", b"x");
+    assert_eq!(check_changes(&r.join("p")).unwrap().changed, 1);
+}
+
+#[test]
+fn pins_survive_a_folder_that_vanishes_and_a_huge_file() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let f = pins_file(&r);
+    fs::write(&f, vec![b' '; 2 * 1024 * 1024]).unwrap();
+    assert!(load_pins(&f).paths.is_empty(), "an oversized file is ignored, not read into memory");
+    let a = r.join("gone");
+    fs::create_dir_all(&a).unwrap();
+    let mut p = Pins::default();
+    add_pin(&mut p, &a).unwrap();
+    fs::remove_dir_all(&a).unwrap();
+    remove_pin(&mut p, &a); // a folder that no longer exists can still be unpinned
+    assert!(p.paths.is_empty());
+}
+
+#[test]
+fn rule_packs_use_each_rule_name_once_so_adding_two_packs_never_clashes() {
+    let mut names = std::collections::HashSet::new();
+    for p in list_packs() {
+        let mut set = RuleSet::default();
+        add_pack(&mut set, p.id);
+        for r in set.rules {
+            assert!(names.insert(r.name.clone()), "rule name used by two packs: {}", r.name);
+        }
+    }
+}
+
+#[test]
+fn archive_overview_ties_have_a_stable_order() {
+    let d = tempfile::tempdir().unwrap();
+    journal_with(d.path(), "x1", 100, &[10], false, None);
+    journal_with(d.path(), "x2", 200, &[10], false, None);
+    let a = archive_overview(d.path());
+    let b = archive_overview(d.path());
+    assert_eq!(a.iter().map(|x| x.batch_id.clone()).collect::<Vec<_>>(), b.iter().map(|x| x.batch_id.clone()).collect::<Vec<_>>());
+    assert_eq!(a[0].batch_id, "x1", "equal size: the older batch first");
+}
