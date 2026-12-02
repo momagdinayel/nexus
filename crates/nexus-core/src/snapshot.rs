@@ -141,3 +141,17 @@ pub fn save_snapshot(file: &Path, snap: &Snapshot) -> std::io::Result<()> {
     std::fs::write(&tmp, serde_json::to_vec(snap).map_err(std::io::Error::other)?)?;
     crate::platform::replace_file(&tmp, file)
 }
+
+/// Compare a new scan with the saved baseline and update the baseline, in one step.
+///
+/// `complete` must be false when the scan could not read some folders. Such a scan would make
+/// files in the unread folders look "gone" (and, next time, "new"), so it is neither compared nor
+/// saved: the last good baseline stays.
+pub fn record_scan(file: &Path, new: &Snapshot, complete: bool) -> ChangeReport {
+    if !complete {
+        return ChangeReport::default();
+    }
+    let report = diff_snapshots(load_snapshot(file).as_ref(), new);
+    let _ = save_snapshot(file, new);
+    report
+}

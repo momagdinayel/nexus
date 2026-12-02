@@ -60,9 +60,9 @@ pub use hub::{
     Opener, RepeatedProject,
 };
 pub use compare::{compare_files, Comparison, DiffLine, SideInfo};
-pub use disk::{biggest_folders, disk_level, disk_status, DiskLevel, DiskStatus, FolderSize};
-pub use find::{recent_files, search_files, search_projects, Hit};
+pub use disk::{biggest_folders, disk_level, disk_menu_text, disk_status, DiskLevel, DiskStatus, FolderSize};
+pub use find::{recent_files, recent_files_in, search_files, search_projects, Hit};
 pub use packs::{add_pack, downloads_pack_ids, list_packs, PackInfo};
 pub use pins::{add_pin, load_pins, pins_file, remove_pin, save_pins, Pins, MAX_PINS};
-pub use snapshot::{diff_snapshots, load_snapshot, save_snapshot, snapshot_file, take_snapshot, ChangeReport, FolderGrowth, Snapshot};
+pub use snapshot::{diff_snapshots, load_snapshot, record_scan, save_snapshot, snapshot_file, take_snapshot, ChangeReport, FolderGrowth, Snapshot};
 pub use updates::{check_for_update, interpret, open_releases_command, is_newer, parse_version, UpdateInfo, LATEST_RELEASE_API, RELEASES_PAGE};

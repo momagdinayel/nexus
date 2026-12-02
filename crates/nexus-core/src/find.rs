@@ -95,22 +95,40 @@ pub fn search_projects<'a>(projects: &'a [Project], query: &str, limit: usize) -
 /// dependency folders, hidden files and system noise are left out. A date a little in the future
 /// (clock skew, a download stamped by a server) counts as "now"; a date far in the future is
 /// ignored, because it says nothing true about recency.
-pub fn recent_files(files: &[FileEntry], now: i64, days: u32, limit: usize) -> Vec<Hit> {
+///
+/// "Hidden" and "build output" are judged on the part of the path BELOW the scanned folder, so a
+/// folder that happens to live inside `~/.local` or a `build/` directory still works.
+pub fn recent_files_in(files: &[FileEntry], roots: &[std::path::PathBuf], now: i64, days: u32, limit: usize) -> Vec<Hit> {
     let from = now.saturating_sub(i64::from(days) * 86_400);
     let until = now.saturating_add(86_400);
+    let below_root = |p: &std::path::Path| -> std::path::PathBuf {
+        roots
+            .iter()
+            .filter_map(|r| crate::platform::path_strip_prefix(p, r).map(|rel| (r.components().count(), rel)))
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, rel)| rel)
+            .unwrap_or_else(|| p.to_path_buf())
+    };
     let mut out: Vec<Hit> = files
         .iter()
         .filter(|f| f.mtime >= from && f.mtime <= until)
         .filter(|f| !crate::noise::is_noise(&f.path))
         .filter(|f| {
-            !f.path.components().any(|c| {
-                c.as_os_str().to_str().is_some_and(|n| crate::hub::IGNORED_DIRS.contains(&n))
+            !below_root(&f.path).components().any(|c| {
+                c.as_os_str().to_str().is_some_and(|n| {
+                    crate::hub::IGNORED_DIRS.contains(&n) || (n.starts_with('.') && n != "." && n != "..")
+                })
             })
         })
-        .filter(|f| !f.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')))
         .map(|f| Hit { path: f.path.clone(), size: f.size, mtime: f.mtime, score: 0 })
         .collect();
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime).then(a.path.cmp(&b.path)));
     out.truncate(limit.clamp(1, MAX_RESULTS));
     out
+}
+
+/// `recent_files_in` without scanned folders: the whole path is judged. Kept for callers that only
+/// have a file list.
+pub fn recent_files(files: &[FileEntry], now: i64, days: u32, limit: usize) -> Vec<Hit> {
+    recent_files_in(files, &[], now, days, limit)
 }

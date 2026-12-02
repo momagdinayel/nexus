@@ -2814,3 +2814,97 @@ fn archive_overview_ties_have_a_stable_order() {
     assert_eq!(a.iter().map(|x| x.batch_id.clone()).collect::<Vec<_>>(), b.iter().map(|x| x.batch_id.clone()).collect::<Vec<_>>());
     assert_eq!(a[0].batch_id, "x1", "equal size: the older batch first");
 }
+
+// ---- bug hunt round 3
+
+#[test]
+fn recent_files_skip_everything_inside_hidden_folders() {
+    let now = 1_000_000_000;
+    let files = vec![
+        fe("/h/work/real.txt", 1, now - 10),
+        fe("/h/.config/app/settings.json", 1, now - 10),
+        fe("/h/.npm/_cacache/x", 1, now - 10),
+        fe("/h/work/.vscode/launch.json", 1, now - 10),
+        fe(r"C:\Users\Me\work\ok.txt", 1, now - 10),
+    ];
+    let names: Vec<String> = recent_files(&files, now, 7, 50).iter().map(|h| h.path.to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"/h/work/real.txt".to_string()));
+    assert_eq!(names.iter().filter(|n| n.contains("/.")).count(), 0, "hidden folders leaked: {names:?}");
+}
+
+#[test]
+fn an_incomplete_scan_is_neither_compared_nor_saved_as_the_baseline() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let roots = vec![PathBuf::from("/h/Code")];
+    let mb = 1024 * 1024u64;
+    let file = snapshot_file(&r, &roots);
+    let full = take_snapshot(&[fe("/h/Code/a/big.iso", 600 * mb, 1), fe("/h/Code/b/other.iso", 400 * mb, 1)], &roots, 0, 100);
+    save_snapshot(&file, &full).unwrap();
+    // a later scan that could not read folder b: it must not say "other.iso is gone", and it must
+    // not replace the good baseline with its partial view
+    let partial = take_snapshot(&[fe("/h/Code/a/big.iso", 600 * mb, 1)], &roots, 0, 200);
+    let rep = record_scan(&file, &partial, false);
+    assert_eq!(rep, ChangeReport::default(), "no comparison from an incomplete scan");
+    assert_eq!(load_snapshot(&file), Some(full.clone()), "the good baseline is kept");
+    // a complete scan compares and replaces
+    let rep = record_scan(&file, &partial, true);
+    assert_eq!(rep.gone_large, 1);
+    assert_eq!(load_snapshot(&file), Some(partial));
+}
+
+#[test]
+fn a_branch_whose_upstream_was_deleted_is_unknown_not_an_error() {
+    if !git_ok() { return; }
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    fs::create_dir_all(r.join("remote.git")).unwrap();
+    git_in(&r.join("remote.git"), &["init", "-q", "--bare", "-b", "main"]);
+    fs::create_dir_all(r.join("w")).unwrap();
+    git_in(&r.join("w"), &["init", "-q", "-b", "main"]);
+    git_in(&r.join("w"), &["remote", "add", "origin", r.join("remote.git").to_str().unwrap()]);
+    w(&r, "w/a", b"1");
+    git_in(&r.join("w"), &["add", "a"]);
+    git_in(&r.join("w"), &["commit", "-qm", "c"]);
+    git_in(&r.join("w"), &["push", "-q", "-u", "origin", "main"]);
+    // the remote branch disappears (merged and deleted on the server, then pruned)
+    git_in(&r.join("w"), &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let res = unpushed_commits(&r.join("w"));
+    assert_eq!(res, Ok(None), "an upstream that is gone means nothing to compare with: {res:?}");
+}
+
+#[test]
+fn the_disk_menu_line_is_always_real_text_never_blank() {
+    let g = 1024u64 * 1024 * 1024;
+    for (free, level) in [(200 * g, DiskLevel::Ok), (30 * g, DiskLevel::Low), (g, DiskLevel::Critical), (0, DiskLevel::Unknown)] {
+        let (line, tip) = disk_menu_text(&DiskStatus { total: 500 * g, free, level });
+        assert!(!line.trim().is_empty() && !tip.trim().is_empty(), "{level:?}: blank text would draw an empty menu row");
+    }
+    assert_eq!(disk_menu_text(&DiskStatus { total: 500 * g, free: 200 * g, level: DiskLevel::Ok }).0, "Disk: 200.0 GB free");
+    assert_eq!(disk_menu_text(&DiskStatus { total: 0, free: 0, level: DiskLevel::Unknown }).0, "Disk: free space unknown");
+    assert!(disk_menu_text(&DiskStatus { total: 500 * g, free: g, level: DiskLevel::Critical }).0.contains("almost full"));
+}
+
+#[test]
+fn a_scanned_folder_that_lives_inside_a_hidden_folder_still_shows_its_recent_files() {
+    // e.g. ~/.local/share/projects, or a temp folder named .tmpAbC123. Only dot-folders BELOW the
+    // scanned folder are "hidden" from the user's point of view.
+    let now = 1_000_000_000;
+    let root = PathBuf::from("/h/.local/work");
+    let files = vec![fe("/h/.local/work/doc.txt", 1, now - 5), fe("/h/.local/work/.cache/x", 1, now - 5), fe("/h/.local/work/sub/.git/y", 1, now - 5)];
+    let r = recent_files_in(&files, &[root], now, 7, 50);
+    let names: Vec<_> = r.iter().map(|h| h.path.to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["/h/.local/work/doc.txt".to_string()], "{names:?}");
+}
+
+#[test]
+fn with_nested_scanned_folders_the_deepest_one_decides_what_is_hidden() {
+    let now = 1_000_000_000;
+    // two chosen folders, one inside the other; the inner one is itself a dot-folder
+    let roots = vec![PathBuf::from("/h/work"), PathBuf::from("/h/work/.notes")];
+    let files = vec![fe("/h/work/.notes/todo.txt", 1, now - 5), fe("/h/work/.notes/.trash/x", 1, now - 5), fe("/h/work/a.txt", 1, now - 5)];
+    let names: Vec<String> = recent_files_in(&files, &roots, now, 7, 50).iter().map(|h| h.path.to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"/h/work/.notes/todo.txt".to_string()), "the deeper chosen folder makes `.notes` visible: {names:?}");
+    assert!(!names.iter().any(|n| n.contains(".trash")), "{names:?}");
+    assert!(names.contains(&"/h/work/a.txt".to_string()));
+}

@@ -44,6 +44,11 @@ pub fn disk_level(total: u64, free: u64) -> DiskLevel {
 /// Free space on the disk that holds `path` (space a normal user can use). Never an error: an
 /// unreadable disk is reported as Unknown instead of a false "all fine".
 pub fn disk_status(path: &Path) -> DiskStatus {
+    // Windows answers for the DRIVE even when the folder does not exist, which would report a
+    // disk for a path that is not there. A path that cannot be read is "unknown", on every system.
+    if std::fs::metadata(path).is_err() {
+        return DiskStatus { total: 0, free: 0, level: DiskLevel::Unknown };
+    }
     match (fs4::total_space(path), fs4::available_space(path)) {
         (Ok(total), Ok(free)) => DiskStatus { total, free, level: disk_level(total, free) },
         _ => DiskStatus { total: 0, free: 0, level: DiskLevel::Unknown },
@@ -83,4 +88,16 @@ pub fn biggest_folders(files: &[FileEntry], roots: &[PathBuf], n: usize) -> Vec<
     v.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
     v.truncate(n.clamp(1, 50));
     v
+}
+
+/// The menu-bar / tray text for the disk: (menu line, tooltip). Never blank, so the menu never
+/// shows an empty row; an unreadable disk says so instead of looking fine.
+pub fn disk_menu_text(d: &DiskStatus) -> (String, String) {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / (1024.0 * 1024.0 * 1024.0));
+    match d.level {
+        DiskLevel::Critical => (format!("Disk almost full: {} free", gb(d.free)), format!("NEXUS: disk almost full ({} free)", gb(d.free))),
+        DiskLevel::Low => (format!("Disk getting full: {} free", gb(d.free)), format!("NEXUS: disk getting full ({} free)", gb(d.free))),
+        DiskLevel::Ok => (format!("Disk: {} free", gb(d.free)), format!("NEXUS: disk {} free", gb(d.free))),
+        DiskLevel::Unknown => ("Disk: free space unknown".to_string(), "NEXUS: disk space unknown".to_string()),
+    }
 }

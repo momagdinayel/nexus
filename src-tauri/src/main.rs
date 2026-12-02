@@ -72,6 +72,7 @@ struct LastScan(Mutex<Option<Arc<ScanData>>>);
 
 struct ScanData {
     files: Vec<FileEntry>,
+    roots: Vec<PathBuf>,
     projects: Vec<Project>,
 }
 
@@ -172,8 +173,8 @@ async fn scan(
         let now = now_unix();
         let snap = take_snapshot(&w.files, &roots, wasted, now);
         let snap_file = snapshot_file(&data_root(), &roots);
-        let changes = diff_snapshots(load_snapshot(&snap_file).as_ref(), &snap);
-        let _ = save_snapshot(&snap_file, &snap);
+        // A scan that could not read some folders is not compared and not remembered.
+        let changes = record_scan(&snap_file, &snap, w.skipped.is_empty());
         let disk = disk_status(&roots[0]);
         let biggest = biggest_folders(&w.files, &roots, 10);
 
@@ -197,6 +198,7 @@ async fn scan(
         let data = ScanData {
             projects: report.projects.iter().map(|p| p.project.clone()).collect(),
             files: w.files,
+            roots,
         };
         Ok((report, data))
     })
@@ -469,7 +471,7 @@ fn search(query: String, last: tauri::State<'_, LastScan>) -> Result<SearchResul
 #[tauri::command]
 fn recent(days: u32, last: tauri::State<'_, LastScan>) -> Result<Vec<Hit>, String> {
     let d = last_scan(&last)?;
-    Ok(recent_files(&d.files, now_unix(), days.clamp(1, 365), 30))
+    Ok(recent_files_in(&d.files, &d.roots, now_unix(), days.clamp(1, 365), 30))
 }
 
 /// Show a file the last scan found in the file manager (reveal; never opens or runs it).
@@ -833,17 +835,6 @@ fn tray_text(st: &MonitorStatus) -> (String, String) {
     }
 }
 
-/// The menu line for disk space, or None when there is nothing to say (all fine, or unreadable:
-/// the menu never claims anything it does not know).
-fn disk_tray_text(d: &DiskStatus) -> Option<(String, String)> {
-    let gb = |b: u64| format!("{:.1} GB", b as f64 / (1024.0 * 1024.0 * 1024.0));
-    match d.level {
-        DiskLevel::Critical => Some((format!("Disk almost full: {} free", gb(d.free)), format!("NEXUS: disk almost full ({} free)", gb(d.free)))),
-        DiskLevel::Low => Some((format!("Disk getting full: {} free", gb(d.free)), format!("NEXUS: disk getting full ({} free)", gb(d.free)))),
-        DiskLevel::Ok | DiskLevel::Unknown => None,
-    }
-}
-
 fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tab: Option<&str>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -934,20 +925,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     );
     *handle.state::<MonitorState>().monitor.lock().unwrap() = Some(monitor);
 
-    // Disk space: checked now and then every 10 minutes. The menu line is empty (and the item
-    // hidden) while the disk is fine, so the menu shows a disk line only when it matters.
+    // Disk space: checked now and then every 10 minutes, shown in the menu and the tooltip.
     let (disk_item2, tray3) = (disk_item.clone(), tray.clone());
-    let _ = disk_item.set_enabled(false);
     std::thread::spawn(move || loop {
-        let d = disk_status(&home_dir());
-        match disk_tray_text(&d) {
-            Some((line, _tip)) => {
-                let _ = disk_item2.set_text(line);
-            }
-            None => {
-                let _ = disk_item2.set_text("");
-            }
-        }
+        let (line, _tip) = disk_menu_text(&disk_status(&home_dir()));
+        let _ = disk_item2.set_text(line);
         let _ = &tray3;
         std::thread::sleep(Duration::from_secs(10 * 60));
     });
@@ -1690,18 +1672,6 @@ mod tests {
         for c in ["dark", "light", "system", "nonsense"] {
             call(&app, "set_window_theme", json!({ "theme": c })).unwrap_or_else(|e| panic!("{c}: {e}"));
         }
-    }
-
-    #[test]
-    fn disk_menu_line_only_appears_when_the_disk_is_low_or_critical() {
-        let g = 1024u64 * 1024 * 1024;
-        let st = |free: u64, level| DiskStatus { total: 500 * g, free, level };
-        assert_eq!(disk_tray_text(&st(200 * g, DiskLevel::Ok)), None);
-        assert_eq!(disk_tray_text(&st(0, DiskLevel::Unknown)), None, "unknown is never reported as a problem or as fine");
-        assert_eq!(disk_tray_text(&st(30 * g, DiskLevel::Low)).unwrap().0, "Disk getting full: 30.0 GB free");
-        let c = disk_tray_text(&st(g, DiskLevel::Critical)).unwrap();
-        assert_eq!(c.0, "Disk almost full: 1.0 GB free");
-        assert!(c.1.contains("almost full"));
     }
 
     #[test]
