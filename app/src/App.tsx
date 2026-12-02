@@ -11,6 +11,7 @@ import { asList, asStrings, countHidden, sanitizeScan } from "./v3";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
 import { moreLabel, nextShown, resetShown, visibleSlice } from "./paging";
+import { MoreBar, useShown } from "./Paged";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
 import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
@@ -218,6 +219,9 @@ export function App() {
   const q = query.trim().toLowerCase();
   useEffect(() => { setShownGroups(resetShown()); }, [q, showNoise]);
   const match = (paths: string[]) => !q || paths.some((p) => p.toLowerCase().includes(q));
+  const [shownFolders, setShownFolders] = useShown(q + "|" + (report?.files_scanned ?? 0));
+  const [shownSimilar, setShownSimilar] = useShown(q + "|" + (report?.files_scanned ?? 0));
+  const [shownSecrets, setShownSecrets] = useShown(q + "|" + (report?.files_scanned ?? 0));
 
   const visibleGroups = useMemo(
     () => (report?.duplicates.groups ?? []).filter((g) => (showNoise || !g.noise) && match(g.paths)),
@@ -482,7 +486,7 @@ export function App() {
             {report && tab === "folders" && (
               <>
                 <p className="muted">Folders whose files are mostly byte-identical copies of each other (any filename). Open both and decide which to keep.</p>
-                {report.duplicate_folders.filter((f) => match([f.a, f.b])).map((f) => (
+                {visibleSlice(report.duplicate_folders.filter((f) => match([f.a, f.b])), shownFolders).map((f) => (
                   <div className="card" key={f.a + f.b}>
                     <div className="card-h">
                       {(f.similarity * 100).toFixed(0)}% identical <span className="muted">· {f.matched_files} files match · {human(f.shared_bytes)} shared</span>
@@ -491,6 +495,7 @@ export function App() {
                     <PathRow p={f.b} note={`${f.files_b} files`} />
                   </div>
                 ))}
+                <MoreBar shown={shownFolders} total={report.duplicate_folders.filter((f) => match([f.a, f.b])).length} setShown={setShownFolders} />
                 {report.duplicate_folders.length === 0 && <p className="muted">No mirrored folders found.</p>}
               </>
             )}
@@ -498,7 +503,7 @@ export function App() {
             {report && tab === "similar" && (
               <>
                 <p className="muted">Candidates only. NEXUS does not decide which file is newest or correct.</p>
-                {report.similar.filter((g) => match(g.paths)).map((g, i) => (
+                {visibleSlice(report.similar.filter((g) => match(g.paths)), shownSimilar).map((g, i) => (
                   <div className="card" key={i}>
                     <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? "versions / copies" : "archive beside folder"}</span></div>
                     {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
@@ -507,6 +512,7 @@ export function App() {
                     )}
                   </div>
                 ))}
+                <MoreBar shown={shownSimilar} total={report.similar.filter((g) => match(g.paths)).length} setShown={setShownSimilar} note="Ticks and the filter still apply to all of them." />
                 {cmp && <CompareBox a={cmp[0]} b={cmp[1]} onClose={() => setCmp(null)} />}
               </>
             )}
@@ -516,9 +522,10 @@ export function App() {
             {report && tab === "secrets" && (
               <>
                 <p className="muted">Filename hints only. File contents are never read, so this is a hint, not a guarantee.</p>
-                {report.secret_name_warnings.filter((s) => match([s.path])).map((s) => (
+                {visibleSlice(report.secret_name_warnings.filter((s) => match([s.path])), shownSecrets).map((s) => (
                   <div className="row-item" key={s.path}><PathRow p={s.path} /><span className="tag">{s.reason}</span></div>
                 ))}
+                <MoreBar shown={shownSecrets} total={report.secret_name_warnings.filter((s) => match([s.path])).length} setShown={setShownSecrets} />
               </>
             )}
 

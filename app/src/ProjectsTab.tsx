@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { MoreBar, useShown } from "./Paged";
+import { visibleSlice } from "./paging";
 import { LeaksBox } from "./Tools3";
 import { countFrom } from "./v3";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,14 +24,6 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   useEffect(() => { invoke("settings_get").then((s) => setSecretOn(!!s && (s as { secret_scan_enabled?: unknown }).secret_scan_enabled === true)).catch(() => setSecretOn(false)); }, []);
   const now = Math.floor(Date.now() / 1000);
 
-  // Arriving from quick search: scroll to that project and mark it.
-  useEffect(() => {
-    if (!focus) return;
-    const el = document.querySelector<HTMLElement>(`[data-project="${CSS.escape(focus)}"]`);
-    el?.scrollIntoView({ block: "center" });
-    el?.focus();
-  }, [focus]);
-
   async function open(p: ProjectCard, opener: Opener) {
     setNote((n) => ({ ...n, [p.path]: "" }));
     try { await invoke("project_open", { path: p.path, opener }); }
@@ -50,11 +44,22 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   }
 
   const shown = sortProjects(projects).filter((p) => match([p.path, p.name]));
+  // Quick search can jump to a project far down the list: draw down to it.
+  const focusAt = focus ? shown.findIndex((p) => p.path === focus) : -1;
+  const [drawn, setDrawn] = useShown(projects.length + "|" + shown.length, focusAt >= 0 ? focusAt : null);
+  // Arriving from quick search: scroll to that project and mark it, once its row is drawn.
+  const focusDrawn = focusAt >= 0 && focusAt < drawn;
+  useEffect(() => {
+    if (!focus || !focusDrawn) return;
+    const el = document.querySelector<HTMLElement>(`[data-project="${CSS.escape(focus)}"]`);
+    el?.scrollIntoView({ block: "center" });
+    el?.focus();
+  }, [focus, focusDrawn]);
   return (
     <>
       <p className="muted">Most recently changed first. "Last changed" ignores build output and dependency folders. Opening a project starts your own editor or terminal; NEXUS never changes a project.</p>
       {projects.length === 0 && <p className="muted">No projects found in the scanned folders.</p>}
-      {shown.map((p) => {
+      {visibleSlice(shown, drawn).map((p) => {
         const rep = repeatsOf(p, repeated);
         const c = changes[p.path];
         return (
@@ -91,6 +96,7 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
           </div>
         );
       })}
+      <MoreBar shown={drawn} total={shown.length} setShown={setDrawn} />
     </>
   );
 }

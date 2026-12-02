@@ -28,3 +28,13 @@ export function moreLabel(shown: number, total: number): string | null {
 export function resetShown(page = PAGE_SIZE): number {
   return page;
 }
+
+/**
+ * Make sure row `index` is drawn: keep the current count if it already is, otherwise draw down to
+ * it plus one more page so the rows around it show too. Used when quick search jumps to a project
+ * that sits far down a long list.
+ */
+export function revealShown(shown: number, index: number, page = PAGE_SIZE): number {
+  if (index < 0) return shown;
+  return index < shown ? shown : index + page;
+}
