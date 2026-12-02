@@ -28,14 +28,15 @@ It runs on **macOS and Windows**, as a desktop app with a menu-bar / system-tray
 
 ## What it does
 
-You pick folders. NEXUS scans only those, and shows seven views of what it found:
+You pick folders. NEXUS scans only those, and opens on a **Home** screen and shows these views of what it found:
 
 | View | What it shows |
 |---|---|
+| **Home** | What needs attention at a glance: rules with files waiting, duplicates from the last scan, your most recently changed projects, and what the archive holds. Needs no scan to show the archive and rules. |
 | **True duplicates** | Files with identical content, whatever they are named. Confirmed by a full-content hash, never by name or size alone. |
 | **Duplicate folders** | Folders whose files are mostly byte-for-byte copies of another folder (for example a project and its backup). |
 | **Similar names** | *Candidates only*: `report_v2.docx` next to `report.docx`, `(1)` and `copy` suffixes, a `.zip` beside its extracted folder. NEXUS does not claim which one is newer or correct. |
-| **Projects** | Folders recognised as software projects (`package.json`, `pom.xml`, `Cargo.toml`, `.git`, ...) and whether they are under Git. |
+| **Projects** | A project hub. Folders recognised as software projects (`package.json`, `pom.xml`, `Cargo.toml`, `.git`, ...), newest first, each with its branch, remote, and when it last changed (build output and dependency folders ignored). One click opens it in VS Code, IntelliJ, Terminal or your file manager; **Check changes** counts uncommitted files. Flags the same project name in several places. |
 | **Sensitive names** | Files whose *names* suggest secrets (`credentials`, `.env`, `*.pem`, ...). Contents are never opened. This is a hint, not a security scan. |
 | **Rules** | Your own "files like this in that folder go there" rules, with a live count of what is waiting. |
 | **History** | Everything NEXUS has moved, with one-click undo. |
@@ -73,24 +74,29 @@ The app has a light, a dark and a "match my system" theme, switched from the but
 
 ## Install
 
-NEXUS is not yet published as a release. Installers are built on demand by GitHub Actions:
+**Beta testers: download here.** Both files are on the newest release, always under the same name:
 
-1. Open the repository's **Actions** tab, choose **build-app**, and press **Run workflow**.
-2. When it finishes (about 5 minutes), download the artifact:
-   - **Windows:** `NEXUS-windows-installer` contains `NEXUS_<version>_x64-setup.exe`.
-   - **macOS (Apple Silicon):** `NEXUS-macos-dmg` contains `NEXUS_<version>_aarch64.dmg`.
+| You have | Download | Direct link |
+|---|---|---|
+| **Windows 10 / 11** (64-bit) | `NEXUS-windows-x64-setup.exe` | [latest/download/NEXUS-windows-x64-setup.exe](https://github.com/momagdinayel/nexus/releases/latest/download/NEXUS-windows-x64-setup.exe) |
+| **Mac with Apple silicon** (M1 or newer) | `NEXUS-macos-apple-silicon.dmg` | [latest/download/NEXUS-macos-apple-silicon.dmg](https://github.com/momagdinayel/nexus/releases/latest/download/NEXUS-macos-apple-silicon.dmg) |
 
-   Or from a terminal: `gh workflow run build-app.yml` and then `gh run download`.
+All releases, with notes: [Releases page](https://github.com/momagdinayel/nexus/releases). Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" means Apple silicon. Intel Macs are not supported yet.
+
+> While this repository is private, the links work only for people who have been given access to it and are signed in to GitHub. Making the repository public (Settings → Danger zone → Change visibility) makes them work for anyone, with no other change.
+
+**These builds are not code-signed**, so each system warns you the first time. That is expected for a beta, not a sign of a problem:
+
+- **macOS:** open the `.dmg`, drag NEXUS to Applications. First launch: **right-click NEXUS → Open → Open** (a double-click only shows "can't be opened"). If macOS still refuses, run `xattr -dr com.apple.quarantine /Applications/NEXUS.app` in Terminal once.
+- **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info → Run anyway**. The installer installs for the current user only and needs no administrator rights. It downloads Microsoft's WebView2 runtime if your PC lacks it (most Windows 10/11 PCs already have it).
+
+**Check your download (optional).** `SHA256SUMS.txt` on the release lists the expected checksum of each file. On macOS: `shasum -a 256 ~/Downloads/NEXUS-macos-apple-silicon.dmg`. On Windows (PowerShell): `Get-FileHash $HOME\Downloads\NEXUS-windows-x64-setup.exe`. The result must match the line in `SHA256SUMS.txt`.
+
+**Uninstall.** macOS: drag NEXUS from Applications to the Bin. Windows: Settings → Apps → NEXUS → Uninstall. Your archive (`NEXUS_Archive`) and settings are left in place on purpose; delete them yourself if you want them gone (locations below).
 
 The footer of the app shows the version and the exact commit it was built from, so you can always tell which build you are running.
 
-**These builds are not code-signed.** Both systems will warn you the first time:
-
-- **macOS:** open the `.dmg`, drag NEXUS to Applications. On first launch use **right-click → Open → Open**, or run
-  `xattr -dr com.apple.quarantine /Applications/NEXUS.app`.
-- **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info → Run anyway**. The installer installs for the current user only and needs no administrator rights. It downloads Microsoft's WebView2 runtime if your PC lacks it (most Windows 10/11 PCs already have it).
-
-Intel Macs are not built yet (the `.dmg` is Apple Silicon only).
+**For the maintainer: publishing a new beta.** Actions → **build-app** → Run workflow → type a tag such as `v0.1.0-beta.3`. It builds both installers and publishes them to a release under the fixed names above. Leave the tag empty to only build (artifacts are kept for 14 days). From a terminal: `gh workflow run build-app.yml -f release_tag=v0.1.0-beta.3`.
 
 ## Using the app
 
@@ -99,6 +105,14 @@ Intel Macs are not built yet (the `.dmg` is Apple Silicon only).
 3. Open **True duplicates**. Tick the copies to archive, or use **Choose which copy to keep** (oldest, shortest path, or the one inside a project) to tick the rest for you. Nothing is ticked until you apply a rule.
 4. **Preview archive…**, check the list, then **Move**. The files go to your archive folder.
 5. Changed your mind? **History → Undo**.
+
+### Project Hub: what it does and does not do
+
+- Branch and remote are read straight from the `.git` folder; no program is started to show them. A password or token inside a remote URL is hidden.
+- **Open in…** works only on projects found by your last scan, and only through four fixed choices (VS Code, IntelliJ, Terminal, file manager). The interface cannot send a program name or options. The project path is passed as one argument, never through a shell.
+- **Check changes** runs `git status` only when you click. It is read-only, ignores your global git settings, never asks for a password, does not look inside submodules or nested repositories, and is refused for a repository whose own settings could make git start other programs (hooks, file-system monitors, filters, `include` files). You are told why.
+- Needs VS Code's `code` command, IntelliJ and Windows Terminal installed; if one is missing the app says so instead of doing nothing. On Windows, VS Code and IntelliJ must have been installed with "add to PATH".
+- NEXUS never modifies a project.
 
 ### Menu bar / system tray
 
@@ -166,7 +180,7 @@ Deleting the cache is always safe; it is rebuilt on the next scan. The archive f
 
 **Windows** — Per-user installer. Long paths (over 260 characters) are handled. Paths are shown as `C:\Users\You\...` (never the `\\?\` form) and as `~\...` under your home folder. OneDrive "files on demand" placeholders are skipped. `AppData`, the Recycle Bin and `System Volume Information` are not scanned. The tray icon is the coloured logo, because a black icon would disappear on a dark taskbar. **Reveal** opens File Explorer with the file selected.
 
-The automated tests run in CI on macOS, Windows and Linux (the Windows-only tests cover long paths, a file locked by another program, and hidden/system attributes). CI proves the logic and that the app builds, **not** that the window looks right on a real Windows PC, which is still untested by a person.
+The automated tests (including the Project Hub's command lists for all three systems, and checks that a hostile repository configuration cannot start a program) run in CI on macOS, Windows and Linux (the Windows-only tests cover long paths, a file locked by another program, and hidden/system attributes). CI proves the logic and that the app builds, **not** that the window looks right on a real Windows PC, which is still untested by a person.
 
 ## Build from source
 
@@ -218,11 +232,10 @@ None of the following is built or promised. They are directions being considered
 - A real **Windows pass**: run the installer on a physical PC and fix whatever differs from the CI machine.
 - **Intel Mac** installer and a universal `.dmg`.
 - **Code signing and notarization**, so installs stop showing warnings.
-- A **Releases page** with stable download links instead of workflow artifacts.
 - **Archive overview**: show how large the archive has grown and let you review old batches (emptying it stays a manual step).
 - **Version compare** for similar-name candidates: size, dates and a text diff, still without ever declaring one file "newer".
 - **"What changed since last scan"** using the data the cache already holds.
-- **Git hygiene view**: repositories with uncommitted work, and unusual repositories (for example one accidentally created in a home folder).
+- **Git hygiene view**: uncommitted work across all projects at once, and unusual repositories (for example one accidentally created in a home folder).
 
 **Further out**
 - Optional rules that run on their own for a *specific* rule you trust (today everything needs your confirmation).

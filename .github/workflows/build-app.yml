@@ -1,9 +1,16 @@
 name: build-app
 
-# Manual only: Actions tab -> "build-app" -> Run workflow. Nothing is published; the
-# installers are attached to the run as downloadable artifacts (kept 14 days).
+# Manual only: Actions tab -> "build-app" -> Run workflow.
+# Without a tag the installers are only attached to the run as artifacts (kept 14 days).
+# With a tag (for example v0.1.0-beta.3) they are also published as a GitHub Release, under
+# fixed file names so the same download links keep working from build to build.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Publish as a Release with this tag (leave empty to only build)"
+        required: false
+        default: ""
 
 jobs:
   windows:
@@ -47,3 +54,37 @@ jobs:
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    if: ${{ inputs.release_tag != '' }}
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Name the files and write checksums
+        shell: bash
+        run: |
+          mkdir out
+          cp dl/NEXUS-windows-installer/*.exe out/NEXUS-windows-x64-setup.exe
+          cp dl/NEXUS-macos-dmg/*.dmg out/NEXUS-macos-apple-silicon.dmg
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          # The tag name is typed by a person: allow only a plain version-like name.
+          [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,40}$ ]] || { echo "Bad tag name: $TAG"; exit 1; }
+          notes="Beta build of commit ${GITHUB_SHA::7}. Unsigned: see the README for the first-launch steps. Verify downloads with SHA256SUMS.txt."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes "$notes" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "NEXUS $TAG (beta)" \
+              --notes "$notes" --latest --repo "$GITHUB_REPOSITORY"
+          fi
