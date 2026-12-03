@@ -235,6 +235,31 @@ pub fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     retry_if_busy(6, std::time::Duration::from_millis(25), || std::fs::rename(tmp, dest))
 }
 
+/// Write `bytes` to `dest` so a reader sees either the old file or the new one, never half of
+/// either, and so two writers at the same moment (two threads, the app and the command line) never
+/// disturb each other. The data goes to a temporary file with a name no one else is using, then
+/// replaces `dest` in one step. The old design shared ONE temporary name, so a second writer could
+/// find it already renamed away ("No such file or directory") or overwrite it half-way.
+pub fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let unique = format!(
+        "{}.{}.{}.tmp",
+        dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let tmp = dest.with_file_name(unique);
+    let result = std::fs::write(&tmp, bytes).and_then(|()| replace_file(&tmp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp); // never leave a stray temporary behind
+    }
+    result
+}
+
 /// True when a panic message only says that the other end of an output pipe went away (for
 /// example `nexus scan | head`). Unix words it "Broken pipe (os error 32)"; Windows uses error
 /// 109 ("The pipe has been ended") and 232 ("The pipe is being closed"), whatever the language of

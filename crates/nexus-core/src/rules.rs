@@ -101,13 +101,8 @@ pub fn load_rules(path: &Path) -> Result<RuleSet, String> {
 }
 
 pub fn save_rules(path: &Path, set: &RuleSet) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(set).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    crate::platform::replace_file(&tmp, path).map_err(|e| e.to_string())
+    let bytes = serde_json::to_vec_pretty(set).map_err(|e| e.to_string())?;
+    crate::platform::write_atomic(path, &bytes).map_err(|e| e.to_string())
 }
 
 /// Starter rules for the user's own situation. Disabled, so nothing happens until the

@@ -181,6 +181,46 @@ fn a_linked_worktree_or_submodule_whose_dot_git_is_a_file_counts_as_a_git_projec
 }
 
 #[test]
+fn saving_the_rules_or_pins_from_many_threads_at_once_never_fails_and_never_corrupts_the_file() {
+    // The app, a second window and the command line can all save the same file. They used to write
+    // one shared temporary name, so a rename could find the file already gone (an error shown to
+    // the user) or one writer could cut another's data short.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let rules_file = r.join("rules.json");
+    let pins_file = r.join("pins.json");
+    let folder = r.join("F");
+    fs::create_dir_all(&folder).unwrap();
+    let start = std::sync::Arc::new(std::sync::Barrier::new(12));
+    let hs: Vec<_> = (0..12).map(|t| {
+        let (rf, pf, fo, st) = (rules_file.clone(), pins_file.clone(), folder.clone(), start.clone());
+        std::thread::spawn(move || {
+            st.wait();
+            let mut errors = Vec::new();
+            for i in 0..60 {
+                let mut set = RuleSet::default();
+                let mut rl = rule(&format!("r-{t}-{i}"), &fo, &fo.join("to"));
+                rl.extensions = vec!["pdf".into()];
+                set.rules.push(rl);
+                if let Err(e) = save_rules(&rf, &set) { errors.push(format!("rules: {e}")); }
+                let mut p = Pins::default();
+                p.paths.push(fo.clone());
+                if let Err(e) = save_pins(&pf, &p) { errors.push(format!("pins: {e}")); }
+            }
+            errors
+        })
+    }).collect();
+    let errors: Vec<String> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    assert!(errors.is_empty(), "{} saves failed, e.g. {:?}", errors.len(), &errors[..errors.len().min(3)]);
+    // whatever won, the files are whole and valid
+    let loaded = load_rules(&rules_file).expect("rules.json must be valid JSON after the race");
+    assert_eq!(loaded.rules.len(), 1);
+    assert_eq!(load_pins(&pins_file).paths.len(), 1);
+    let leftovers: Vec<_> = fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".tmp")).collect();
+    assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+}
+
+#[test]
 fn every_batch_id_is_unique_even_when_made_at_the_same_instant_from_many_threads() {
     // Two archives started in the same moment must never share a batch id: they would share one
     // journal and one folder, and the second journal write would erase the first batch's record,

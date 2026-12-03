@@ -134,12 +134,7 @@ pub fn load_snapshot(file: &Path) -> Option<Snapshot> {
 }
 
 pub fn save_snapshot(file: &Path, snap: &Snapshot) -> std::io::Result<()> {
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(snap).map_err(std::io::Error::other)?)?;
-    crate::platform::replace_file(&tmp, file)
+    crate::platform::write_atomic(file, &serde_json::to_vec(snap).map_err(std::io::Error::other)?)
 }
 
 /// Compare a new scan with the saved baseline and update the baseline, in one step.

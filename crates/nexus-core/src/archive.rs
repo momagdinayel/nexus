@@ -280,13 +280,9 @@ pub fn copy_verify_remove_with(from: &Path, to: &Path, io: &dyn MoveIo) -> Resul
 static RESTORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn write_journal(archive_root: &Path, j: &Journal) -> Result<(), String> {
-    let dir = journal_dir(archive_root);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{}.json.tmp", j.batch_id));
-    let fin = dir.join(format!("{}.json", j.batch_id));
-    fs::write(&tmp, serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    crate::platform::replace_file(&tmp, &fin).map_err(|e| e.to_string())
+    let fin = journal_dir(archive_root).join(format!("{}.json", j.batch_id));
+    let bytes = serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?;
+    crate::platform::write_atomic(&fin, &bytes).map_err(|e| e.to_string())
 }
 
 /// Execute a previously previewed plan. The journal is written BEFORE any move

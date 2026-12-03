@@ -67,12 +67,7 @@ pub fn load_profiles(file: &Path) -> Profiles {
 }
 
 pub fn save_profiles(file: &Path, p: &Profiles) -> std::io::Result<()> {
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(p).map_err(std::io::Error::other)?)?;
-    crate::platform::replace_file(&tmp, file)
+    crate::platform::write_atomic(file, &serde_json::to_vec_pretty(p).map_err(std::io::Error::other)?)
 }
 
 fn clean_name(name: &str) -> String {

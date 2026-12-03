@@ -31,12 +31,7 @@ pub fn load_pins(file: &Path) -> Pins {
 }
 
 pub fn save_pins(file: &Path, pins: &Pins) -> std::io::Result<()> {
-    if let Some(p) = file.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(pins).map_err(std::io::Error::other)?)?;
-    crate::platform::replace_file(&tmp, file)
+    crate::platform::write_atomic(file, &serde_json::to_vec_pretty(pins).map_err(std::io::Error::other)?)
 }
 
 /// Add a folder. It must exist and be a folder; the same folder in another spelling is not added
