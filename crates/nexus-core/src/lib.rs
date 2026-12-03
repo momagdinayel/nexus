@@ -22,6 +22,7 @@ pub mod pins;
 pub mod profiles;
 pub mod snapshot;
 pub mod updates;
+pub mod verify;
 pub mod monitor;
 pub mod noise;
 pub mod platform;
@@ -54,6 +55,7 @@ pub use rules::{
     rules_file_path, save_rules, Rule, RuleMove, RulePlan, RuleSet,
 };
 pub use monitor::{check_now, Monitor, MonitorStatus};
+pub use verify::{verify_copy, headline as verify_headline, Difference, VerifyReport, MAX_LISTED};
 
 #[doc(hidden)]
 pub mod __testing {
