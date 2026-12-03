@@ -5643,7 +5643,8 @@ mod rebuildable_tests {
     fn find(root: &Path, idle: u32, min: u64) -> RebuildableReport {
         find_rebuildable(&[root.to_path_buf()], now_unix(), idle, min, &Arc::new(ScanControl::new())).unwrap()
     }
-    fn rel(r: &RebuildableReport, root: &Path) -> Vec<String> { r.items.iter().map(|i| i.path.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect() }
+    /// Relative paths, always written with `/` so one spelling is compared on every system.
+    fn rel(r: &RebuildableReport, root: &Path) -> Vec<String> { r.items.iter().map(|i| i.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect() }
 
     #[test]
     fn an_old_node_modules_next_to_a_package_json_is_listed_with_size_command_and_idle_days() {
