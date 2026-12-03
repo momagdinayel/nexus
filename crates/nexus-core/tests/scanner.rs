@@ -1652,6 +1652,21 @@ mod move_failures {
     }
 
     #[test]
+    fn a_file_moved_the_slow_way_keeps_its_modified_time_so_date_based_rules_still_work() {
+        // Across drives the file is copied, and a plain copy can stamp "now" on the new file. The
+        // undo would then bring back a file whose date says it was just made, and a "keep the oldest
+        // copy" or "older than 30 days" rule would be wrong. This runs the REAL copy path.
+        let (_d, from, to) = setup();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        fs::File::options().write(true).open(&from).unwrap().set_modified(old).unwrap();
+        let before = fs::metadata(&from).unwrap().modified().unwrap();
+        nexus_core::__testing::copy_verify_remove(&from, &to).unwrap();
+        let after = fs::metadata(&to).unwrap().modified().unwrap();
+        let drift = match after.duration_since(before) { Ok(d) => d, Err(e) => e.duration() };
+        assert!(drift < std::time::Duration::from_secs(2), "modified time changed by {drift:?}");
+    }
+
+    #[test]
     fn an_unchanged_file_still_moves_normally_with_the_change_check_in_place() {
         let (_d, from, to) = setup();
         copy_verify_remove_with(&from, &to, &Grows { grow_after_copy: false }).unwrap();

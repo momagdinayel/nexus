@@ -247,7 +247,19 @@ pub trait MoveIo {
 
 struct RealIo;
 impl MoveIo for RealIo {
-    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+        let n = fs::copy(from, to)?;
+        // Keep the original's modified time on every platform. macOS and Windows copies already do;
+        // a Linux copy stamps "now", which would make a restored file look brand new and break the
+        // date-based rules ("older than 30 days", "keep the oldest copy"). Failing to set it is not
+        // an error: the bytes are what matter and they are verified next.
+        if let Ok(t) = fs::metadata(from).and_then(|m| m.modified()) {
+            if let Ok(f) = fs::File::options().write(true).open(to) {
+                let _ = f.set_modified(t);
+            }
+        }
+        Ok(n)
+    }
     fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { hash_file(p) }
     fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
     fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
