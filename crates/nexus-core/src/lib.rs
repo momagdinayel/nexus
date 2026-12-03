@@ -27,6 +27,7 @@ pub mod monitor;
 pub mod noise;
 pub mod platform;
 pub mod projects;
+pub mod rebuildable;
 pub mod rules;
 pub mod secrets;
 pub mod similar;
@@ -55,6 +56,7 @@ pub use rules::{
     rules_file_path, save_rules, Rule, RuleMove, RulePlan, RuleSet,
 };
 pub use monitor::{check_now, Monitor, MonitorStatus};
+pub use rebuildable::{find_rebuildable, Kind as RebuildableKind, Rebuildable, RebuildableReport};
 pub use verify::{verify_copy, headline as verify_headline, Difference, VerifyReport, MAX_LISTED};
 
 #[doc(hidden)]
