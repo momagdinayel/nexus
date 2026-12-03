@@ -3937,6 +3937,36 @@ fn find_images(root: &Path, dist: u32) -> ImageReport {
 fn names(g: &ImageGroup) -> Vec<String> { g.members.iter().map(|m| m.path.file_name().unwrap().to_str().unwrap().to_string()).collect() }
 
 #[test]
+fn a_busy_machine_never_makes_a_scan_silently_return_nothing() {
+    // The walk used to run on rayon's shared pool and give up after one second if that pool was busy,
+    // returning NO files and one "skipped" entry. A scan that starts while other work holds every
+    // pool thread (a second scan, the picture checker, a test run in parallel) then looked empty.
+    // Occupy every thread of the shared pool for longer than that second, then scan.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    for i in 0..30 { w(&r, &format!("d{}/f{i}.txt", i % 5), b"content"); }
+    let threads = rayon::current_num_threads().max(2);
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..threads {
+        let (rel, st) = (release.clone(), started.clone());
+        rayon::spawn(move || {
+            st.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            while !rel.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        });
+    }
+    while started.load(std::sync::atomic::Ordering::SeqCst) < threads { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    // free the pool again after 2.5 s: longer than the old one-second give-up
+    let rel2 = release.clone();
+    let freer = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(2500)); rel2.store(true, std::sync::atomic::Ordering::SeqCst); });
+    let walked = scan(&r);
+    release.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = freer.join();
+    assert_eq!(walked.files.len(), 30, "the scan came back with {} of 30 files; skipped = {:?}", walked.files.len(), walked.skipped);
+    assert!(walked.skipped.is_empty(), "{:?}", walked.skipped);
+}
+
+#[test]
 fn the_same_picture_saved_at_other_sizes_and_qualities_is_grouped() {
     let (_d, r) = image_dir();
     let base = pics::scene(7, 640, 480);

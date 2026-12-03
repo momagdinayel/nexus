@@ -20,6 +20,10 @@ pub struct FileEntry {
     pub identity: Option<(u64, u64)>,
 }
 
+/// Threads the folder walk uses. Listing folders waits on the disk more than it computes, so a
+/// handful is enough; more only adds contention on a spinning drive or a network share.
+const WALK_THREADS: usize = 4;
+
 /// (device, inode) of a file, where available without opening it.
 #[cfg(unix)]
 pub fn file_identity(md: &std::fs::Metadata) -> Option<(u64, u64)> {
@@ -126,6 +130,11 @@ pub fn walk_with(
         let git = Arc::clone(&git_roots);
         let stop = Arc::clone(ctl);
         let walker = WalkDirGeneric::<State>::new(root)
+            // The walk's own threads, not rayon's shared pool. On the shared pool jwalk gives up after
+            // one second if every thread is busy (another scan, the picture checker, a test run in
+            // parallel) and returns NO files with one "skipped" entry: a scan that looked empty.
+            // A pool of its own cannot be starved by other work, and is never waited for.
+            .parallelism(jwalk::Parallelism::RayonNewPool(WALK_THREADS))
             .follow_links(false)
             .skip_hidden(false)
             .process_read_dir(move |_depth, parent, _state, children| {
