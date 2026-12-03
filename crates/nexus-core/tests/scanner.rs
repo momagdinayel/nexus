@@ -1567,6 +1567,97 @@ mod move_failures {
         (d, r.join("orig.bin"), to)
     }
 
+    /// The user (or another program) keeps writing to the file while NEXUS moves it. The copy holds
+    /// the old bytes; the original now holds more. Removing the original would lose the new bytes.
+    struct Grows { grow_after_copy: bool }
+    impl MoveIo for Grows {
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+            let n = fs::copy(from, to)?;
+            if self.grow_after_copy {
+                use std::io::Write;
+                fs::OpenOptions::new().append(true).open(from)?.write_all(b" + NEW WORK typed after the copy started")?;
+            }
+            Ok(n)
+        }
+        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { Ok(blake3::hash(&fs::read(p)?)) }
+        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> { fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())) }
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_being_moved_is_never_deleted_with_its_new_content_lost() {
+        let (_d, from, to) = setup();
+        let e = copy_verify_remove_with(&from, &to, &Grows { grow_after_copy: true });
+        let original_has_new = fs::read(&from).map(|b| b.ends_with(b"typed after the copy started")).unwrap_or(false);
+        let copy_has_new = fs::read(&to).map(|b| b.ends_with(b"typed after the copy started")).unwrap_or(false);
+        assert!(original_has_new || copy_has_new, "the new bytes exist nowhere any more. result: {e:?}");
+        assert!(e.is_err(), "a move whose source changed under it must not be reported as done");
+        assert!(from.exists(), "the original must stay");
+        assert!(!to.exists(), "and the stale copy must be removed so the file exists once");
+    }
+
+    /// The user keeps typing while the COPY is being hashed (seconds, for a big file). The source
+    /// must be read last, so that anything written up to that moment makes the two hashes differ.
+    struct GrowsWhileHashingTheCopy { appended: std::cell::Cell<bool> }
+    impl MoveIo for GrowsWhileHashingTheCopy {
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
+            let h = blake3::hash(&fs::read(p)?);
+            if p.file_name().unwrap() == "copy.bin" && !self.appended.get() {
+                self.appended.set(true); // the write lands while the copy's hash is being computed
+                use std::io::Write;
+                fs::OpenOptions::new().append(true).open(p.with_file_name("orig.bin"))?.write_all(b" + NEW WORK typed while verifying")?;
+            }
+            Ok(h)
+        }
+        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+    }
+
+    #[test]
+    fn a_write_that_lands_while_the_copy_is_being_verified_is_noticed_and_nothing_is_lost() {
+        let (_d, from, to) = setup();
+        let io = GrowsWhileHashingTheCopy { appended: std::cell::Cell::new(false) };
+        let r = copy_verify_remove_with(&from, &to, &io);
+        let find = |p: &Path| fs::read(p).map(|b| b.ends_with(b"typed while verifying")).unwrap_or(false);
+        assert!(find(&from) || find(&to), "the bytes written during verification exist nowhere any more ({r:?})");
+        assert!(r.is_err(), "the source changed during the move, so it must not be reported as moved");
+        assert!(from.exists() && !to.exists(), "the original stays and the stale copy is removed");
+    }
+
+    /// A write that lands after the source was hashed (the hashes agree) and before removal: only the
+    /// size/time check right before removing can see it.
+    struct GrowsAfterTheLastHash { done: std::cell::Cell<bool> }
+    impl MoveIo for GrowsAfterTheLastHash {
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
+            let h = blake3::hash(&fs::read(p)?);
+            if p.file_name().unwrap() == "orig.bin" && !self.done.get() {
+                self.done.set(true); // the source is hashed LAST; the write lands right after it
+                use std::io::Write;
+                fs::OpenOptions::new().append(true).open(p)?.write_all(b" + NEW WORK after the last hash")?;
+            }
+            Ok(h)
+        }
+        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> { fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())) }
+    }
+
+    #[test]
+    fn a_write_after_the_last_hash_is_caught_by_the_size_check_before_removal() {
+        let (_d, from, to) = setup();
+        let r = copy_verify_remove_with(&from, &to, &GrowsAfterTheLastHash { done: std::cell::Cell::new(false) });
+        assert!(r.is_err(), "must not be reported as moved: {r:?}");
+        assert!(fs::read(&from).unwrap().ends_with(b"after the last hash"), "the new bytes must still be in the original");
+        assert!(!to.exists());
+    }
+
+    #[test]
+    fn an_unchanged_file_still_moves_normally_with_the_change_check_in_place() {
+        let (_d, from, to) = setup();
+        copy_verify_remove_with(&from, &to, &Grows { grow_after_copy: false }).unwrap();
+        assert!(!from.exists() && to.exists());
+    }
+
     #[test]
     fn healthy_move_copies_verifies_then_removes_the_original_in_that_order() {
         let (_d, from, to) = setup();

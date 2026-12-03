@@ -238,6 +238,11 @@ pub trait MoveIo {
     fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
     fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash>;
     fn remove(&self, p: &Path) -> std::io::Result<()>;
+    /// (size, modified time) of a file, or None when it cannot be read. Used to notice a file that
+    /// is still being written to. The default says "unknown", which skips that extra check.
+    fn stamp(&self, _p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+        None
+    }
 }
 
 struct RealIo;
@@ -245,6 +250,9 @@ impl MoveIo for RealIo {
     fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
     fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { hash_file(p) }
     fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+    fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+        fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()))
+    }
 }
 
 #[doc(hidden)]
@@ -252,17 +260,32 @@ pub fn copy_verify_remove_with(from: &Path, to: &Path, io: &dyn MoveIo) -> Resul
     // Different drive (or a rename the OS refused): copy, verify, then remove the original.
     // Whatever goes wrong, the half-written copy is deleted so no orphan is left behind and
     // the original is never touched until the copy is proven identical.
+    let stamp_before = io.stamp(from);
     if let Err(e) = io.copy(from, to) {
         let _ = io.remove(to);
         return Err(format!("copy: {e}"));
     }
-    let ok = match (io.hash(from), io.hash(to)) {
+    // The COPY is hashed first and the SOURCE last, so anything written to the source while the
+    // copy was being made or checked (a document still open in an editor, a download still
+    // running) is seen: the two then differ, nothing is removed, and the stale copy is deleted.
+    // Hashing the source first would miss every write that lands during the second hash.
+    let copy_hash = io.hash(to);
+    let source_hash = io.hash(from);
+    let ok = match (source_hash, copy_hash) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
     if !ok {
         let _ = io.remove(to);
-        return Err("copy verification failed; original left untouched".into());
+        return Err("copy verification failed (the file may have changed while it was being moved); original left untouched".into());
+    }
+    // One last look right before removing: if the source's size or modified time moved since the
+    // copy began, something is still writing to it. Keep the original and drop the copy.
+    if let (Some(before), Some(after)) = (stamp_before, io.stamp(from)) {
+        if before != after {
+            let _ = io.remove(to);
+            return Err("the file changed while it was being moved; original left untouched".into());
+        }
     }
     if let Err(e) = io.remove(from) {
         // The original is still there (e.g. locked by another program). Remove the copy so
