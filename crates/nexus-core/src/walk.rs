@@ -1,7 +1,7 @@
 use crate::control::{Cancelled, Phase, ScanControl};
 use jwalk::WalkDirGeneric;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -62,6 +62,19 @@ impl Default for ScanOptions {
             excludes: excludes.iter().map(|s| s.to_string()).collect(),
         }
     }
+}
+
+/// Does this `.git` FILE start with `gitdir:`? Reads at most 512 bytes, never follows a link.
+fn looks_like_gitfile(p: &Path) -> bool {
+    use std::io::Read;
+    let Ok(md) = std::fs::symlink_metadata(p) else { return false };
+    if !md.is_file() || md.len() > 4096 {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let n = f.read(&mut buf).unwrap_or(0);
+    std::str::from_utf8(&buf[..n]).map(|t| t.starts_with("gitdir:")).unwrap_or(false)
 }
 
 #[derive(Debug, Default)]
@@ -131,6 +144,11 @@ pub fn walk_with(
                             child.read_children_path = None;
                         }
                     } else if ft.is_file() {
+                        // A linked worktree or a submodule has a small FILE named .git ("gitdir: <path>")
+                        // instead of a folder. Only a file that really starts that way counts.
+                        if name == ".git" && looks_like_gitfile(&parent.join(".git")) {
+                            git.lock().unwrap().push(parent.to_path_buf());
+                        }
                         if let Ok(md) = child.metadata() {
                             // Online-only cloud files are never read: reading would download them.
                             if crate::platform::is_cloud_placeholder(&md, &name) {

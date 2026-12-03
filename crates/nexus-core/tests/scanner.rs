@@ -159,6 +159,28 @@ fn a_huge_min_size_never_wraps_around_into_matching_everything() {
 }
 
 #[test]
+fn a_linked_worktree_or_submodule_whose_dot_git_is_a_file_counts_as_a_git_project() {
+    // `git worktree add` and submodules leave a FILE named .git ("gitdir: ..."), not a folder.
+    // Treating only a .git folder as a repository told people their worktrees were "not under Git".
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "main/.git/HEAD", b"ref: refs/heads/main\n");
+    w(&r, "main/package.json", b"{}");
+    w(&r, "linked/.git", b"gitdir: /somewhere/main/.git/worktrees/linked\n");
+    w(&r, "linked/package.json", b"{}");
+    w(&r, "plain/package.json", b"{}");
+    // a file that merely has .git in its name, or a folder-less note, is not a repository
+    w(&r, "notes/.gitignore", b"target\n");
+    w(&r, "notes/package.json", b"{}");
+    let rep = scan(&r);
+    let by = |n: &str| find_projects(&rep.files, &rep.git_roots).into_iter().find(|p| p.name == n).unwrap_or_else(|| panic!("no project {n}"));
+    assert!(by("main").has_git, "a normal repository");
+    assert!(by("linked").has_git, "a linked worktree (.git is a file)");
+    assert!(!by("plain").has_git);
+    assert!(!by("notes").has_git, ".gitignore is not a repository");
+}
+
+#[test]
 fn an_installed_build_is_never_told_to_update_to_its_own_release() {
     // Releases are tagged vX.Y.Z-beta.N and the app reports X.Y.Z, so the same build must not look old.
     for v in ["0.3.4", "1.0.0", "0.10.2"] {
