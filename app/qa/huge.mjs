@@ -28,6 +28,13 @@ const answers = {
   hygiene: { items: Array.from({ length: 20000 }, (_, i) => ({ path: dir(i) + "repo" + i, changed: i % 3, unpushed: i % 2, problem: null })), unusual: [] },
   backup_check_run: Array.from({ length: 20000 }, (_, i) => ({ path: dir(i) + "proj" + i, name: "proj" + i, risk: "watch", reasons: ["Only one copy found."] })),
   images_find: { groups: Array.from({ length: 10000 }, (_, i) => ({ looks_identical: false, max_distance: 3, members: [0, 1].map((k) => ({ path: dir(i) + "IMG_" + i + "_" + k + ".png", size: 4e6 - k, width: 800, height: 600, mtime: 1 })) })), images_checked: 20000, images_unreadable: 0, images_unsupported: 0, images_flat: 0, truncated: false },
+  pick_folder: "/Volumes/Backup/Documents",
+  verify_folders: { original: "/o", copy: "/c", files_in_original: 900000, files_in_copy: 850000, same: 700000, identical: false, incomplete: false, truncated: true,
+    missing: Array.from({ length: 2000 }, (_, i) => ({ path: dir(i) + "missing_" + i + ".dat", detail: "1000 bytes, not in the copy" })),
+    different: Array.from({ length: 2000 }, (_, i) => ({ path: dir(i) + "changed_" + i + ".dat", detail: "same size, different content" })),
+    extra: Array.from({ length: 2000 }, (_, i) => ({ path: dir(i) + "extra_" + i + ".dat", detail: "10 bytes, only in the copy" })), unchecked: [], unreadable_folders: [] },
+  archive_find: Array.from({ length: 200 }, (_, i) => ({ batch_id: "b" + (i % 7), original: dir(i) + "doc" + i + ".txt", archived: "/a/" + dir(i) + "doc" + i + ".txt", size: 10 * i, archived_at: now - i * D, label: null, missing: i % 40 === 0 })),
+  rebuildable_find: { items: Array.from({ length: 20000 }, (_, i) => ({ path: dir(i) + "proj" + i + "/node_modules", kind: "node_modules", project: dir(i) + "proj" + i, bytes: 1e6 + i, files: 100, size_is_lower_bound: false, project_last_touched: now - 400 * D, days_idle: 400, regenerate: "npm ci" })), total_bytes: 2e10, unreadable_folders: [], age_unknown: 0, truncated: true },
   archive_batches: [], archive_overview_get: [], home_summary: { archive: { batches: 0, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: null, last_label: null }, archive_dir: "/a", pending_files: 0, pending_bytes: 0, watching: 0, problems: [] },
   monitor_status: { pending: 0, pending_bytes: 0, watching: [], problems: [] }, pins_get: [], recent: [], scheduled_result_take: null, profiles_get: [], packs_list: [],
   rules_get: { rules: [], error: null }, settings_get: { secret_scan_enabled: false, weekly_summary_enabled: false, last_summary_week: 0 },
@@ -57,10 +64,11 @@ const measure = async (label) => {
   rows.push({ label, ms: Date.now() - t0, ...m });
 };
 await measure("scan shown");
-const tabs = [["True duplicates"], ["Duplicate folders"], ["Similar names"], ["Projects"], ["Sensitive names"], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["History"], ["Home"]];
+const tabs = [["True duplicates"], ["Duplicate folders"], ["Similar names"], ["Projects"], ["Sensitive names"], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Verify a copy", "Choose copy…"], ["Verify a copy", "Compare"], ["Find archived", "Find"], ["History"], ["Home"]];
 for (const [tab, button] of tabs) {
   t0 = Date.now();
   await page.click(`.tabs .tab:has-text("${tab}")`).catch(() => {});
+  if (tab === "Find archived") await page.fill('input[aria-label="Search archived files"]', "doc").catch(() => {});
   if (button) await page.click(`button:has-text("${button}")`).catch(() => {});
   await page.waitForTimeout(50);
   await measure(tab);

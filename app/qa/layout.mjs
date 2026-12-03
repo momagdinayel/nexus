@@ -35,9 +35,16 @@ const answers = {
   secret_check: { findings: [{ path: "/c/" + "s/".repeat(30) + "config.properties", line: 12, kind: "AWS access key" }], files_checked: 210, files_skipped: 14, long_lines_skipped: 2, truncated: false },
   search: { files: [{ path: "/c/" + "d/".repeat(25) + "r.txt", size: 1, mtime: 1, score: 1 }], projects: [{ name: long, path: "/c/" + long, stack: [], has_git: true }] },
   update_check: { current: "0.3.0", latest: "v0.4.0", newer: true, page: "x", message: "A newer version is available: v0.4.0. You have 0.3.0." },
+  pick_folder: "/c/" + "very/".repeat(30) + "long-folder-name-" + "x".repeat(120),
+  verify_folders: { original: "/o", copy: "/c", files_in_original: 123456, files_in_copy: 123400, same: 123000, identical: false, incomplete: true, truncated: true,
+    missing: Array.from({ length: 12 }, (_, i) => ({ path: "deep/".repeat(15) + "missing-file-with-a-very-long-name-" + "n".repeat(90) + i + ".txt", detail: "5000000 bytes, not in the copy" })),
+    different: [{ path: "a/b.txt", detail: "original 5 bytes, copy 6 bytes" }], extra: [{ path: "only-here.txt", detail: "3 bytes, only in the copy" }],
+    unchecked: [{ path: "locked.txt", detail: "the copy could not be read: " + "permission denied ".repeat(8) }], unreadable_folders: ["/c/locked" + "/deep".repeat(25)] },
+  archive_find: Array.from({ length: 6 }, (_, i) => ({ batch_id: "1-ab" + i, original: "/c/" + "q/".repeat(25) + "Budget " + "x".repeat(80) + i + ".xlsx", archived: "/a/" + "z/".repeat(25) + "Budget.xlsx", size: 5e6, archived_at: now - 40 * D, label: i % 2 ? "Rules: " + "L".repeat(70) : null, missing: i === 3 })),
+  rebuildable_find: { items: Array.from({ length: 5 }, (_, i) => ({ path: "/c/" + "proj/".repeat(20) + "node_modules", kind: ["node_modules", "rust_target", "python_venv", "gradle_build", "js_build_output"][i], project: "/c/p", bytes: 3 * G, files: 90000, size_is_lower_bound: i === 1, project_last_touched: now - 400 * D, days_idle: 400, regenerate: "python -m venv .venv && .venv/bin/pip install -r requirements.txt  (and more words " + "w".repeat(80) + ")" })), total_bytes: 15 * G, unreadable_folders: ["/c/x"], age_unknown: 2, truncated: false },
   'plugin:event|listen': 1, 'plugin:event|unlisten': null, autostart_get: false,
 };
-const TABS = [["Home", null], ["True duplicates", null], ["Similar names", null], ["Projects", null], ["Sensitive names", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rules", null], ["Archive", null], ["History", null]];
+const TABS = [["Home", null], ["True duplicates", null], ["Similar names", null], ["Projects", null], ["Sensitive names", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Find archived", "Find"], ["Rules", null], ["Archive", null], ["History", null]];
 const browser = await chromium.launch();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const problems = [];

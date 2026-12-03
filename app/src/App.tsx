@@ -7,6 +7,7 @@ import { HomeTab } from "./HomeTab";
 import { QuickSearch } from "./QuickSearch";
 import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
 import { BackupTab, ImagesTab, ProfilesBox, SettingsBox } from "./Tools3";
+import { FindArchivedTab, RebuildableTab, VerifyTab } from "./Tools4";
 import { asList, asStrings, countHidden, sanitizeScan, undoFailureNote } from "./v3";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
@@ -20,7 +21,7 @@ import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 
-type Tab = "home" | "backup" | "images" | "hygiene" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -400,6 +401,9 @@ export function App() {
             {report && <TabBtn id="hygiene" tab={tab} set={pick}>Git check</TabBtn>}
             {report && <TabBtn id="backup" tab={tab} set={pick}>Only here?</TabBtn>}
             {report && <TabBtn id="images" tab={tab} set={pick}>Pictures</TabBtn>}
+            {report && <TabBtn id="rebuild" tab={tab} set={pick}>Rebuildable</TabBtn>}
+            <TabBtn id="verify" tab={tab} set={pick}>Verify a copy</TabBtn>
+            <TabBtn id="find" tab={tab} set={pick}>Find archived</TabBtn>
             <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
             <TabBtn id="archive" tab={tab} set={pick}>Archive</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
@@ -532,6 +536,9 @@ export function App() {
             {tab === "hygiene" && report && <HygieneTab />}
             {tab === "backup" && report && <BackupTab />}
             {tab === "images" && report && <ImagesTab selected={selected} toggle={toggle} onArchive={previewArchive} onShown={setImagePaths} />}
+            {tab === "rebuild" && report && <RebuildableTab />}
+            {tab === "verify" && <VerifyTab />}
+            {tab === "find" && <FindArchivedTab onRestored={loadHistory} />}
             {tab === "archive" && <ArchiveTab onUndo={undo} />}
             {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /><SettingsBox /></>}
 

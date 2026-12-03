@@ -222,3 +222,11 @@ label.toggle { white-space: normal; }
    break at. It must wrap anywhere rather than widen the page. */
 .mono, .mono.path, li.mono, div.mono { overflow-wrap: anywhere; word-break: break-all; min-width: 0; max-width: 100%; }
 details, details > div, ul, ol, li { min-width: 0; }
+
+/* v0.4 screens: Verify a copy, Find archived, Rebuildable */
+.tool-note + .row, p.muted + .row { margin-top: 8px; }
+.row + .row { margin-top: 8px; }
+.row { align-items: center; }
+code.mono { padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: color-mix(in srgb, var(--line) 35%, transparent); overflow-wrap: anywhere; }
+input.num { width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
+.row > .path { overflow-wrap: anywhere; min-width: 0; }

@@ -18,15 +18,15 @@ const report = {
   changes: { since: null, new_large: [], gone_large: 0, grown: [], files_delta: 0, bytes_delta: 0, wasted_delta: 0 }, biggest_folders: [], disk: { total: 0, free: 0, level: "unknown" },
 };
 const answers = {
-  app_info: { version: "0.3.0", commit: "x", os: "macos", home: "/Users/me", archive_dir: "~" }, pick_folders: ["/c"], archive_batches: [],
+  app_info: { version: "0.3.0", commit: "x", os: "macos", home: "/Users/me", archive_dir: "~" }, pick_folders: ["/c"], pick_folder: "/c/chosen", archive_batches: [],
   home_summary: { archive: { batches: 0, files_in_archive: 0, bytes_in_archive: 0, last_batch_at: null, last_label: null }, archive_dir: "/a", pending_files: 0, pending_bytes: 0, watching: 0, problems: [] },
   monitor_status: { pending: 0, pending_bytes: 0, watching: [], problems: [] }, pins_get: [], recent: [], scheduled_result_take: null, profiles_get: [], packs_list: [],
   rules_get: { rules: [], error: null }, settings_get: { secret_scan_enabled: true, weekly_summary_enabled: false, last_summary_week: null },
   "plugin:event|listen": 1, "plugin:event|unlisten": null, autostart_get: false,
 };
-const COMMANDS = ["home_summary", "pins_get", "recent", "profiles_get", "settings_get", "packs_list", "archive_overview_get", "hygiene", "backup_check_run", "images_find", "archive_batches", "monitor_status", "rules_get", "search", "secret_check", "update_check", "file_times", "project_changes", "compare", "autostart_get", "scan", "scheduled_result_take", "rules_preview", "archive_preview"];
+const COMMANDS = ["home_summary", "pins_get", "recent", "profiles_get", "settings_get", "packs_list", "archive_overview_get", "hygiene", "backup_check_run", "images_find", "archive_batches", "monitor_status", "rules_get", "search", "secret_check", "update_check", "file_times", "project_changes", "compare", "autostart_get", "scan", "scheduled_result_take", "rules_preview", "archive_preview", "verify_folders", "archive_find", "rebuildable_find", "pick_folder", "archive_undo_file"];
 const MODES = ["garbage", "num", "null", "string", "array", "listsofnull", "fail", "failnull"];
-const STEPS = [["Home", null], ["Projects", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Archive", null], ["History", null], ["Rules", null]];
+const STEPS = [["Home", null], ["Projects", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Verify a copy", "Choose copy…"], ["Verify a copy", "Compare"], ["Find archived", "Find"], ["Archive", null], ["History", null], ["Rules", null]];
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
@@ -71,6 +71,7 @@ for (const mode of MODES) for (const cmd of COMMANDS) {
   await page.waitForTimeout(120);
   for (const [tab, btn] of STEPS) {
     await page.click(`.tabs .tab:has-text("${tab}")`, { timeout: 600 }).catch(() => {});
+    if (tab === "Find archived") await page.fill('input[aria-label="Search archived files"]', "budget").catch(() => {});
     if (btn) await page.click(`button:has-text("${btn}")`, { timeout: 400 }).catch(() => {});
     if (tab === "Projects") for (const b of ["Check for secrets", "Run the secret check", "Check changes"]) await page.click(`button:has-text("${b}")`, { timeout: 300 }).catch(() => {});
     await page.waitForTimeout(40);
