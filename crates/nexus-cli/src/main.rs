@@ -115,6 +115,31 @@ enum Cmd {
     },
     /// List archive batches.
     Batches { archive: PathBuf },
+    /// Compare a folder with its copy (USB drive, server, backup): what is missing, different or only
+    /// in the copy. Read-only. Exit code 0 only when the copy is identical, 1 when it is not.
+    Verify { original: PathBuf, copy: PathBuf },
+    /// Where did my file go? Search everything NEXUS has archived, by name or folder.
+    Find {
+        query: String,
+        /// The archive folder (default: the app's own, ~/NEXUS_Archive).
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        /// Most results to show (default 30, at most 200).
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Folders you can make again (node_modules, target, venv, build output) inside projects not
+    /// touched for a long time, with sizes and the command that rebuilds them. Lists only; NEXUS
+    /// never deletes anything.
+    Rebuildable {
+        paths: Vec<PathBuf>,
+        /// Only projects idle at least this many days (default 90).
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+        /// Only folders at least this many megabytes (default 50).
+        #[arg(long, default_value_t = 50)]
+        min_mb: u64,
+    },
     /// Restore every file of a batch to its original location.
     Undo { archive: PathBuf, batch_id: String },
     /// Restore ONE file of a batch (give the path it had before it was moved).
@@ -425,6 +450,127 @@ fn run_tools(cli: &Cli) {
                 }
             }
         }
+        Cmd::Verify { original, copy } => {
+            let ctl = Arc::new(ScanControl::new());
+            {
+                let c = Arc::clone(&ctl);
+                let _ = ctrlc::set_handler(move || {
+                    if c.is_cancelled() {
+                        std::process::exit(130);
+                    }
+                    c.cancel();
+                });
+            }
+            let stop = start_progress(Arc::clone(&ctl), !cli.json && std::io::stderr().is_terminal() && ansi_ok());
+            let res = verify_copy(original, copy, &ctl);
+            stop();
+            let rep = match res {
+                Ok(r) => r,
+                Err(e) if e == "cancelled" => {
+                    eprintln!("Cancelled. Nothing was changed.");
+                    std::process::exit(130);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!("{}\n", verify_headline(&rep));
+                let section = |title: &str, list: &[Difference]| {
+                    if list.is_empty() {
+                        return;
+                    }
+                    println!("{title} ({}):", list.len());
+                    for d in list.iter().take(50) {
+                        println!("  {}  ({})", d.path, d.detail);
+                    }
+                    if list.len() > 50 {
+                        println!("  ... and {} more (use --json for the full list)", list.len() - 50);
+                    }
+                    println!();
+                };
+                section("Missing from the copy", &rep.missing);
+                section("Different content", &rep.different);
+                section("Only in the copy", &rep.extra);
+                section("Could not be checked", &rep.unchecked);
+                for f in rep.unreadable_folders.iter().take(10) {
+                    println!("could not read folder: {f}");
+                }
+                println!("Compared by content (BLAKE3). Nothing was changed in either folder.");
+            }
+            if !rep.identical {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Find { query, archive, limit } => {
+            let root = archive.clone().unwrap_or_else(default_archive_dir);
+            let hits = search_archived(&root, query, *limit);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+                return;
+            }
+            if hits.is_empty() {
+                println!("Nothing archived matches \"{query}\" in {}.", root.display());
+                return;
+            }
+            for h in &hits {
+                println!("{}  {}", human(h.size), h.original.display());
+                if h.missing {
+                    println!("    archived copy is MISSING: {}", h.archived.display());
+                } else {
+                    println!("    now at {}", h.archived.display());
+                }
+                println!("    restore: nexus undo-file \"{}\" {} \"{}\"", root.display(), h.batch_id, h.original.display());
+            }
+            println!("\n{} found. Restoring never overwrites a file that is already in the original place.", hits.len());
+        }
+        Cmd::Rebuildable { paths, days, min_mb } => {
+            let roots = check_paths(paths);
+            let ctl = Arc::new(ScanControl::new());
+            {
+                let c = Arc::clone(&ctl);
+                let _ = ctrlc::set_handler(move || {
+                    if c.is_cancelled() {
+                        std::process::exit(130);
+                    }
+                    c.cancel();
+                });
+            }
+            let rep = match find_rebuildable(&roots, now, *days, min_mb.saturating_mul(1024 * 1024), &ctl) {
+                Ok(r) => r,
+                Err(e) if e == "cancelled" => {
+                    eprintln!("Cancelled. Nothing was changed.");
+                    std::process::exit(130);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                return;
+            }
+            if rep.items.is_empty() {
+                println!("No rebuildable folders of at least {min_mb} MB in projects idle for {days}+ days.");
+            }
+            for i in &rep.items {
+                println!("{:>10}  {}{}", human(i.bytes), i.path.display(), if i.size_is_lower_bound { "  (at least; part could not be read)" } else { "" });
+                println!("            idle {} days; rebuild with: {}", i.days_idle, i.regenerate);
+            }
+            if !rep.items.is_empty() {
+                println!("\nTotal {} that could be made again. NEXUS never deletes: remove a folder yourself only if you are happy to run the command above when you need it.", human(rep.total_bytes));
+            }
+            if rep.age_unknown > 0 {
+                println!("{} folder(s) left out because the project's age could not be established.", rep.age_unknown);
+            }
+            if !rep.unreadable_folders.is_empty() {
+                println!("warning: {} folder(s) could not be read, so the list may be incomplete.", rep.unreadable_folders.len());
+            }
+        }
         Cmd::UndoFile { archive, batch_id, original } => match undo_file(archive, batch_id, original) {
             Ok(r) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&r).unwrap());
@@ -688,7 +834,7 @@ fn main() {
     if matches!(
         cli.cmd,
         Cmd::Search { .. } | Cmd::Recent { .. } | Cmd::Hygiene { .. } | Cmd::Backup { .. } | Cmd::Images { .. }
-            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. }
+            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. } | Cmd::Verify { .. } | Cmd::Find { .. } | Cmd::Rebuildable { .. }
     ) {
         return run_tools(&cli);
     }

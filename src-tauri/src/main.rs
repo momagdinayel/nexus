@@ -836,6 +836,82 @@ async fn images_find(
     res.map_err(|e| e.to_string())?.map_err(|_| "cancelled".to_string())
 }
 
+
+// ---------- v0.4: verify a copy, where did my file go, rebuildable folders ----------
+
+/// Which folder the user is being asked for. The window title is fixed here, so the interface
+/// cannot put its own text into a system dialog.
+#[tauri::command]
+async fn pick_folder(purpose: String) -> Option<String> {
+    let title = match purpose.as_str() {
+        "original" => "Choose the ORIGINAL folder",
+        "copy" => "Choose the COPY to check against it",
+        _ => return None,
+    };
+    rfd::AsyncFileDialog::new().set_title(title).pick_folder().await.map(|h| h.path().to_string_lossy().into_owned())
+}
+
+/// Compare a folder with its copy. Read-only. The two folders are checked by the core (they must
+/// exist, be folders, differ and not contain each other); a verify holds the scan slot, so Cancel
+/// works and a scan cannot run at the same time.
+#[tauri::command]
+async fn verify_folders(
+    original: String,
+    copy: String,
+    extras: tauri::State<'_, Extras>,
+    scan_state: tauri::State<'_, ScanState>,
+) -> Result<VerifyReport, String> {
+    if !is_plain_path(&original) || !is_plain_path(&copy) {
+        return Err("Choose both folders with the Choose buttons.".into());
+    }
+    let _busy = take_busy(&extras)?;
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is running. Wait for it to finish.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let res = tauri::async_runtime::spawn_blocking(move || verify_copy(&PathBuf::from(original), &PathBuf::from(copy), &ctl2)).await;
+    *scan_state.0.lock().unwrap() = None;
+    res.map_err(|e| e.to_string())?
+}
+
+/// "Where did my file go?" Searches the undo journals only; no archived file is opened.
+#[tauri::command]
+async fn archive_find(query: String, limit: Option<usize>) -> Result<Vec<ArchivedHit>, String> {
+    let dir = archive_root();
+    tauri::async_runtime::spawn_blocking(move || search_archived(&dir, &query, limit.unwrap_or(50))).await.map_err(|e| e.to_string())
+}
+
+/// Rebuildable folders inside the folders of the LAST scan (the interface cannot name a folder).
+#[tauri::command]
+async fn rebuildable_find(
+    days: Option<u32>,
+    min_mb: Option<u64>,
+    last: tauri::State<'_, LastScan>,
+    extras: tauri::State<'_, Extras>,
+    scan_state: tauri::State<'_, ScanState>,
+) -> Result<RebuildableReport, String> {
+    let d = last_scan(&last)?;
+    let _busy = take_busy(&extras)?;
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is running. Wait for it to finish.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let (days, min_bytes) = (days.unwrap_or(90), min_mb.unwrap_or(50).saturating_mul(1024 * 1024)); // saturating: no number can overflow
+    let res = tauri::async_runtime::spawn_blocking(move || find_rebuildable(&d.roots, now_unix(), days, min_bytes, &ctl2)).await;
+    *scan_state.0.lock().unwrap() = None;
+    res.map_err(|e| e.to_string())?
+}
+
 /// Restore one file of a batch (the original path must be one the batch's journal recorded).
 #[tauri::command(async)]
 fn archive_undo_file(batch_id: String, original: String) -> Result<UndoResult, String> {
@@ -1355,7 +1431,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
@@ -1443,7 +1519,7 @@ mod tests {
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
-                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
@@ -1885,6 +1961,181 @@ mod tests {
         assert!(take_busy(&extras).is_ok(), "released when the first finishes (also on error)");
     }
 
+    // ---- v0.4: verify a copy, where did my file go, rebuildable folders
+
+    #[test]
+    fn verify_folders_compares_two_folders_through_the_interface_and_rejects_bad_input() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "o/a.txt", b"1"); write(&root, "c/a.txt", b"1");
+        write(&root, "o/only.txt", b"2");
+        let app = app();
+        let r = call(&app, "verify_folders", json!({ "original": root.join("o"), "copy": root.join("c") })).unwrap();
+        for k in ["original", "copy", "files_in_original", "files_in_copy", "same", "missing", "different", "extra", "unchecked", "unreadable_folders", "identical", "incomplete", "truncated"] {
+            assert!(r.get(k).is_some(), "missing `{k}`: {r}");
+        }
+        assert_eq!(r["identical"], false);
+        assert_eq!(r["missing"][0]["path"], "only.txt");
+        assert_eq!(r["same"], 1);
+        // bad input is a readable error, never a crash
+        for (o, c, want) in [
+            (json!(root.join("o")), json!(root.join("o")), "same folder"),
+            (json!(root.join("o")), json!(root.join("o/inner")), "Not a readable folder"),
+            (json!(""), json!(root.join("c")), "Choose both folders"),
+            (json!("relative/path"), json!(root.join("c")), "Choose both folders"),
+            (json!("bad\u{0}path"), json!(root.join("c")), "Choose both folders"),
+        ] {
+            let e = call(&app, "verify_folders", json!({ "original": o, "copy": c })).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
+        // the scan slot and the busy flag are free afterwards, also after an error
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        assert!(take_busy(&app.state::<Extras>()).is_ok());
+    }
+
+    #[test]
+    fn verify_folders_waits_while_a_scan_or_another_check_runs_and_never_runs_two_at_once() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        write(&root, "o/a.txt", b"1"); write(&root, "c/a.txt", b"1");
+        let app = app();
+        let args = json!({ "original": root.join("o"), "copy": root.join("c") });
+        *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        assert!(call(&app, "verify_folders", args.clone()).unwrap_err().to_string().contains("scan is running"));
+        assert!(call(&app, "rebuildable_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        let extras = app.state::<Extras>();
+        let held = take_busy(&extras).unwrap();
+        assert!(call(&app, "verify_folders", args.clone()).unwrap_err().to_string().contains("still running"));
+        drop(held);
+        assert!(call(&app, "verify_folders", args).is_ok());
+    }
+
+    #[test]
+    fn verify_can_be_cancelled_with_the_same_cancel_button_as_a_scan() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap();
+        for i in 0..400 { write(&root, &format!("o/f{i}.bin"), &[7u8; 300_000]); write(&root, &format!("c/f{i}.bin"), &[7u8; 300_000]); }
+        let app = app();
+        let ctl_slot = app.state::<ScanState>().0.lock().unwrap().is_none();
+        assert!(ctl_slot);
+        let canceller = {
+            let h = handle(&app);
+            std::thread::spawn(move || {
+                for _ in 0..4000 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    let st = h.state::<ScanState>();
+                    let ctl = st.0.lock().unwrap().clone();
+                    if let Some(c) = ctl {
+                        if c.snapshot().bytes_done > 0 {
+                            c.cancel();
+                            return;
+                        }
+                    }
+                }
+            })
+        };
+        let r = call(&app, "verify_folders", json!({ "original": root.join("o"), "copy": root.join("c") }));
+        let _ = canceller.join();
+        match r {
+            Err(e) => assert!(e.to_string().contains("cancelled"), "{e}"),
+            Ok(v) => assert_eq!(v["identical"], true, "finished before the cancel landed, so it must be a correct answer"),
+        }
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none(), "the slot must be free after a cancel");
+    }
+
+    #[test]
+    fn archive_find_answers_from_the_journals_and_what_it_names_can_be_restored() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "Budget 2025.xlsx", b"b"); write(&root, "notes.txt", b"n");
+        let app = app();
+        assert_eq!(call(&app, "archive_find", json!({ "query": "budget" })).unwrap(), json!([]), "nothing archived yet");
+        call(&app, "archive_execute", json!({ "files": [root.join("Budget 2025.xlsx")], "roots": [&root] })).unwrap();
+        let hits = call(&app, "archive_find", json!({ "query": "BUDGET" })).unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        for k in ["batch_id", "original", "archived", "size", "archived_at", "label", "missing"] {
+            assert!(hits[0].get(k).is_some(), "missing `{k}`: {hits}");
+        }
+        assert_eq!(hits[0]["missing"], false);
+        // what the search returns is exactly what the existing restore command accepts
+        let r = call(&app, "archive_undo_file", json!({ "batchId": hits[0]["batch_id"], "original": hits[0]["original"] })).unwrap();
+        assert_eq!(r["restored"], 1);
+        assert!(root.join("Budget 2025.xlsx").exists());
+        assert_eq!(call(&app, "archive_find", json!({ "query": "budget" })).unwrap(), json!([]));
+        // limits and odd queries are handled
+        assert_eq!(call(&app, "archive_find", json!({ "query": "" })).unwrap(), json!([]));
+        assert!(call(&app, "archive_find", json!({ "query": "x", "limit": 999999 })).is_ok());
+        // the limit the interface asks for is honoured (more files than the limit, so it is visible)
+        write(&root, "many/m1.txt", b"1"); write(&root, "many/m2.txt", b"2"); write(&root, "many/m3.txt", b"3"); write(&root, "many/m4.txt", b"4");
+        let files: Vec<_> = (1..=4).map(|i| root.join(format!("many/m{i}.txt"))).collect();
+        call(&app, "archive_execute", json!({ "files": files, "roots": [&root] })).unwrap();
+        assert_eq!(call(&app, "archive_find", json!({ "query": "m", "limit": 2 })).unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(call(&app, "archive_find", json!({ "query": "m", "limit": 3 })).unwrap().as_array().unwrap().len(), 3);
+        assert_eq!(call(&app, "archive_find", json!({ "query": "m" })).unwrap().as_array().unwrap().len(), 4, "no limit given: a sensible default");
+    }
+
+    #[test]
+    fn rebuildable_find_works_only_inside_the_last_scan_and_never_deletes() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "old/package.json", b"{}"); write(&root, "old/node_modules/x/i.js", &[1u8; 5000]);
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        for f in ["old/package.json", "old/node_modules/x/i.js"] { std::fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(t).unwrap(); }
+        let app = app();
+        assert!(call(&app, "rebuildable_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        let r = call(&app, "rebuildable_find", json!({ "days": 90, "minMb": 0 })).unwrap();
+        for k in ["items", "total_bytes", "unreadable_folders", "age_unknown", "truncated"] { assert!(r.get(k).is_some(), "missing `{k}`: {r}"); }
+        assert_eq!(r["items"][0]["kind"], "node_modules");
+        assert!(r["items"][0]["regenerate"].as_str().unwrap().contains("npm"));
+        assert!(root.join("old/node_modules/x/i.js").exists(), "listing must never remove anything");
+        // the interface cannot pass a folder: there is no such argument, and extra ones are ignored
+        let r2 = call(&app, "rebuildable_find", json!({ "days": 90, "minMb": 0, "path": "/" })).unwrap();
+        assert_eq!(r2["items"].as_array().unwrap().len(), 1);
+        // the largest numbers cannot overflow or panic, and simply match nothing
+        for (d, m) in [(json!(u32::MAX), json!(0)), (json!(90), json!(u64::MAX)), (json!(u32::MAX), json!(u64::MAX))] {
+            let r = call(&app, "rebuildable_find", json!({ "days": d, "minMb": m })).unwrap();
+            assert_eq!(r["items"].as_array().unwrap().len(), 0, "{d} days / {m} MB");
+        }
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn every_tauri_command_is_registered_in_the_real_app_not_only_in_the_test_app() {
+        // The tests run their own handler list. A command left out of the PRODUCTION list passes every
+        // test and then fails in the window with "command not found". Read this file's own source.
+        let src = include_str!("main.rs");
+        let prod_start = src.find(".invoke_handler(tauri::generate_handler![").expect("production handler");
+        let prod = &src[prod_start..src[prod_start..].find("])").map(|i| prod_start + i).unwrap()];
+        let mut missing = Vec::new();
+        let mut lines = src.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l.trim_start().starts_with("#[tauri::command") {
+                let mut sig = String::new();
+                while let Some(n) = lines.peek() {
+                    sig = n.to_string();
+                    lines.next();
+                    if sig.contains("fn ") { break; }
+                }
+                let name = sig.split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or("").trim().to_string();
+                if !name.is_empty() && !prod.split([',', ' ', '\n']).any(|t| t == name) {
+                    missing.push(name);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "registered for tests but NOT in the real app: {missing:?}");
+    }
+
+    #[test]
+    fn pick_folder_only_accepts_the_two_known_purposes() {
+        let (_g, _d, _r) = data_env();
+        let app = app();
+        for p in ["", "x", "ORIGINAL", "../../etc", "original; rm -rf /"] {
+            assert_eq!(call(&app, "pick_folder", json!({ "purpose": p })).unwrap(), Value::Null, "{p:?} must not open a dialog");
+        }
+    }
+
     // ---- the scheduler and the weekly summary
 
     fn handle(app: &tauri::App<MockRuntime>) -> tauri::AppHandle<MockRuntime> {
@@ -2194,6 +2445,15 @@ mod tests {
             }
             for days in [json!(0), json!(u32::MAX), json!(-1), json!("x")] { let _ = answers(&app, "recent", json!({ "days": days })); }
             for dist in [json!(0), json!(u32::MAX), json!(-3), json!("far")] { let _ = answers(&app, "images_find", json!({ "maxDistance": dist })); }
+            for v in &nasty {
+                let _ = answers(&app, "verify_folders", json!({ "original": v, "copy": v }));
+                let _ = answers(&app, "archive_find", json!({ "query": v }));
+                let _ = answers(&app, "pick_folder", json!({ "purpose": v }));
+            }
+            for n in [json!(0), json!(u32::MAX), json!(-1), json!("x"), json!(u64::MAX)] {
+                let _ = answers(&app, "rebuildable_find", json!({ "days": n, "minMb": n }));
+                let _ = answers(&app, "archive_find", json!({ "query": "a", "limit": n }));
+            }
             for c in ["hygiene", "backup_check_run", "home_summary", "settings_get", "pins_get", "packs_list", "profiles_get", "archive_overview_get",
                       "archive_batches", "disk_now", "monitor_status", "scan_progress", "scan_cancel", "scheduled_result_take", "rules_get", "rules_preview"] {
                 let _ = answers(&app, c, json!({}));

@@ -400,3 +400,130 @@ fn json_flag_gives_json_for_rules_list_and_for_undo() {
     assert!(v["failed"].is_array());
     assert!(x.exists() && y.exists());
 }
+
+// ---------------------------------------------------------------- verify / find / rebuildable
+
+fn age(p: &Path, days: u64) {
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+    fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn verify_exit_code_and_output_say_whether_the_copy_matches() {
+    let e = env();
+    w(&e.root, "a/one.txt", b"1"); w(&e.root, "b/one.txt", b"1");
+    let (a, b) = (e.root.join("a"), e.root.join("b"));
+    let o = run(&e, &["verify", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains("The copy matches"), "{}", out(&o));
+    // now make them differ
+    w(&e.root, "a/two.txt", b"2"); w(&e.root, "b/one.txt", b"changed"); w(&e.root, "b/extra.txt", b"x");
+    let o = run(&e, &["verify", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "a copy that does not match must exit 1");
+    let t = out(&o);
+    assert!(t.contains("Missing from the copy (1)") && t.contains("two.txt"), "{t}");
+    assert!(t.contains("Different content (1)") && t.contains("one.txt"), "{t}");
+    assert!(t.contains("Only in the copy (1)") && t.contains("extra.txt"), "{t}");
+    assert!(t.contains("Nothing was changed in either folder"));
+}
+
+#[test]
+fn verify_json_is_valid_json_and_errors_exit_2_with_a_plain_message() {
+    let e = env();
+    w(&e.root, "a/x.txt", b"1"); w(&e.root, "b/x.txt", b"1");
+    let (a, b) = (e.root.join("a"), e.root.join("b"));
+    let o = run(&e, &["--json", "verify", a.to_str().unwrap(), b.to_str().unwrap()]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
+    assert_eq!(v["identical"], true);
+    assert_eq!(v["same"], 1);
+    let o = run(&e, &["verify", a.to_str().unwrap(), a.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("same folder"), "{}", err(&o));
+    let o = run(&e, &["verify", a.to_str().unwrap(), e.root.join("nope").to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("Not a readable folder"), "{}", err(&o));
+}
+
+#[test]
+fn find_lists_archived_files_with_the_exact_restore_command_and_json() {
+    let e = env();
+    let arch = e.root.join("arch");
+    w(&e.root, "scan/Budget 2025.xlsx", b"b"); w(&e.root, "scan/other.txt", b"o");
+    let f = e.root.join("scan/Budget 2025.xlsx");
+    let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", arch.to_str().unwrap(), "--yes", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = run(&e, &["find", "budget", "--archive", arch.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    assert!(t.contains("Budget 2025.xlsx") && t.contains("now at") && t.contains("nexus undo-file"), "{t}");
+    let o = run(&e, &["--json", "find", "budget", "--archive", arch.to_str().unwrap()]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["missing"], false);
+    // the printed restore command really restores it
+    let id = v[0]["batch_id"].as_str().unwrap().to_string();
+    let o = run(&e, &["undo-file", arch.to_str().unwrap(), &id, f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(f.exists());
+    let o = run(&e, &["find", "budget", "--archive", arch.to_str().unwrap()]);
+    assert!(out(&o).contains("Nothing archived matches"), "a restored file is no longer listed: {}", out(&o));
+}
+
+#[test]
+fn find_with_nothing_archived_or_an_empty_query_says_so_and_does_not_fail() {
+    let e = env();
+    let o = run(&e, &["find", "anything", "--archive", e.root.join("none").to_str().unwrap()]);
+    assert!(o.status.success());
+    assert!(out(&o).contains("Nothing archived matches"));
+    let o = run(&e, &["find", "", "--archive", e.root.join("none").to_str().unwrap()]);
+    assert!(o.status.success());
+}
+
+#[test]
+fn rebuildable_lists_old_dependency_folders_with_the_rebuild_command_and_changes_nothing() {
+    let e = env();
+    w(&e.root, "scan/old/package.json", b"{}");
+    w(&e.root, "scan/old/package-lock.json", b"{}");
+    w(&e.root, "scan/old/node_modules/dep/index.js", &vec![1u8; 200_000]);
+    w(&e.root, "scan/fresh/package.json", b"{}");
+    w(&e.root, "scan/fresh/node_modules/dep/index.js", &vec![1u8; 200_000]);
+    for rel in ["scan/old/package.json", "scan/old/package-lock.json", "scan/old/node_modules/dep/index.js"] { age(&e.root.join(rel), 300); }
+    let before: Vec<_> = walk_names(&e.root.join("scan"));
+    let o = run(&e, &["rebuildable", &scan_dir(&e), "--min-mb", "0"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    assert!(t.contains("old/node_modules") && t.contains("npm ci"), "{t}");
+    assert!(!t.contains("fresh/node_modules"), "a project touched today must not be listed: {t}");
+    assert!(t.contains("never deletes"), "{t}");
+    assert_eq!(before, walk_names(&e.root.join("scan")), "nothing may change");
+    let o = run(&e, &["--json", "rebuildable", &scan_dir(&e), "--min-mb", "0", "--days", "30"]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["kind"], "node_modules");
+    // the size threshold filters
+    let o = run(&e, &["rebuildable", &scan_dir(&e), "--min-mb", "500"]);
+    assert!(out(&o).contains("No rebuildable folders"), "{}", out(&o));
+}
+
+fn walk_names(p: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut st = vec![p.to_path_buf()];
+    while let Some(d) = st.pop() {
+        for en in fs::read_dir(&d).unwrap().flatten() {
+            let q = en.path();
+            if q.is_dir() { st.push(q) } else { let m = fs::metadata(&q).unwrap(); v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap())) }
+        }
+    }
+    v.sort();
+    v
+}
+
+#[test]
+fn the_new_scanning_commands_refuse_to_run_without_a_folder() {
+    let e = env();
+    let o = run(&e, &["rebuildable"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("at least one folder"), "{}", err(&o));
+    let o = run(&e, &["verify", "only-one"]);
+    assert!(!o.status.success(), "verify needs two folders");
+}
