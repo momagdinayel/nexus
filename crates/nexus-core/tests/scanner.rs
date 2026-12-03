@@ -3940,7 +3940,14 @@ fn the_same_picture_saved_at_other_sizes_and_qualities_is_grouped() {
     pics::save_jpeg(&base, &r.join("export_q60.jpg"), 60);
     pics::save_jpeg(&pics::resize(&base, 1280, 960), &r.join("big_q90.jpeg"), 90);
     let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
-    assert_eq!(rep.groups.len(), 1, "{:#?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+    // On failure, say what the checker saw: how many pictures it read, could not read, skipped as
+    // flat or unsupported, and every file's size, so a machine-specific cause shows in the log.
+    let sizes: Vec<(String, u64)> = fs::read_dir(&r).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect();
+    assert_eq!(
+        rep.groups.len(), 1,
+        "groups={:?} checked={} unreadable={} flat={} unsupported={} truncated={} files={:?}",
+        rep.groups.iter().map(names).collect::<Vec<_>>(), rep.images_checked, rep.images_unreadable, rep.images_flat, rep.images_unsupported, rep.truncated, sizes
+    );
     assert_eq!(rep.groups[0].members.len(), 4);
     assert_eq!(names(&rep.groups[0])[0], "big_q90.jpeg".to_string().replace("big_q90.jpeg", &names(&rep.groups[0])[0]), "first member is the biggest file");
     assert!(rep.groups[0].members[0].size >= rep.groups[0].members[1].size);
