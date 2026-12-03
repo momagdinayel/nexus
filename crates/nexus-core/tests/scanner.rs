@@ -3925,7 +3925,12 @@ fn image_dir() -> (tempfile::TempDir, PathBuf) {
     (d, r)
 }
 fn find_images(root: &Path, dist: u32) -> ImageReport {
-    let files = scan(root).files;
+    let walked = scan(root);
+    // If the walk itself comes back empty, say what it reported: that is a different problem from
+    // the picture checker finding nothing, and the two must not look alike in a CI log.
+    assert!(!walked.files.is_empty() || fs::read_dir(root).map(|d| d.count()).unwrap_or(0) == 0,
+        "the folder walk returned no files although {:?} holds {:?}; skipped={:?}", root, fs::read_dir(root).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()), walked.skipped);
+    let files = walked.files;
     let mut cache = HashCache::memory();
     find_similar_images(&files, &mut cache, dist, &ScanControl::new()).unwrap()
 }
