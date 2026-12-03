@@ -463,6 +463,63 @@ fn archived_copy_is_as_recorded(m: &PlannedMove) -> Result<(), &'static str> {
     }
 }
 
+/// The most hits one search returns, whatever limit is asked for.
+pub const MAX_ARCHIVED_HITS: usize = 200;
+
+/// One archived file found by name: where it was, where it is now, and which batch holds it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ArchivedHit {
+    pub batch_id: String,
+    /// Where the file was before NEXUS moved it (the place a restore puts it back).
+    pub original: PathBuf,
+    /// Where the archived copy is now.
+    pub archived: PathBuf,
+    pub size: u64,
+    /// When the batch was made (Unix seconds).
+    pub archived_at: i64,
+    /// What made the batch (for example "Rules: PDFs"), if it recorded one.
+    pub label: Option<String>,
+    /// The archived copy is no longer there (someone removed it outside NEXUS). Still listed, so a
+    /// loss is visible instead of looking like "never archived".
+    pub missing: bool,
+}
+
+/// "Where did my file go?" Search every batch's journal for files still held in the archive whose
+/// name (or folder) contains every word typed. Reads journals only: archived files are never opened.
+/// Newest batch first; at most `limit` (never more than `MAX_ARCHIVED_HITS`) results.
+pub fn search_archived(archive_root: &Path, query: &str, limit: usize) -> Vec<ArchivedHit> {
+    let words: Vec<String> = query.chars().take(200).collect::<String>().to_lowercase().split_whitespace().take(8).map(String::from).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, MAX_ARCHIVED_HITS);
+    let mut out = Vec::new();
+    for b in list_batches(archive_root) {
+        // `moves` shrinks as files are restored: it is exactly "still in the archive".
+        for m in &b.moves {
+            // The whole original path, lower-cased once: it contains the file's name and its
+            // folders, so one check covers "in the name or in the folder".
+            let path = m.from.to_string_lossy().to_lowercase();
+            if !words.iter().all(|w| path.contains(w.as_str())) {
+                continue;
+            }
+            out.push(ArchivedHit {
+                batch_id: b.batch_id.clone(),
+                original: m.from.clone(),
+                archived: m.to.clone(),
+                size: m.size,
+                archived_at: b.created_at,
+                label: b.label.clone(),
+                missing: fs::symlink_metadata(&m.to).is_err(),
+            });
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// Put ONE file of a batch back, leaving the rest in the archive.
 ///
 /// `original` must be exactly one of the paths the batch's journal recorded as moved FROM; the

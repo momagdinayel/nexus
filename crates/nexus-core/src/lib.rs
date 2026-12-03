@@ -40,7 +40,7 @@ pub use secrets::{find_secret_names, secret_reason, SecretWarning};
 pub use similar::{find_similar, SimilarGroup, SimilarKind};
 pub use walk::{file_identity, unlistable_reason, walk, walk_with, FileEntry, ScanOptions, Skipped, WalkResult};
 pub use archive::{
-    archive_overview, archive_summary, BatchInfo, execute_archive, execute_archive_labeled, ArchiveSummary, list_batches, plan_archive, undo_batch, undo_file, ArchivePlan, ExecResult, Journal,
+    archive_overview, archive_summary, search_archived, ArchivedHit, MAX_ARCHIVED_HITS, BatchInfo, execute_archive, execute_archive_labeled, ArchiveSummary, list_batches, plan_archive, undo_batch, undo_file, ArchivePlan, ExecResult, Journal,
     PlannedMove, Rejected, UndoResult,
 };
 pub use folders::{find_duplicate_folders, FolderPair};
