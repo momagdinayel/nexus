@@ -2101,6 +2101,21 @@ mod tests {
         assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
     }
 
+    /// The names in a `generate_handler![ ... ]` list, however the file's lines end: git on Windows
+    /// checks the source out with `\r\n`, and a name followed by `\r` is not the name.
+    fn registered_names(list: &str) -> Vec<&str> {
+        list.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn the_registered_command_names_are_read_the_same_with_windows_or_unix_line_endings() {
+        let unix = "scan, scan_progress,\n    rules_get, rules_apply\n";
+        let windows = "scan, scan_progress,\r\n    rules_get, rules_apply\r\n";
+        assert_eq!(registered_names(unix), registered_names(windows));
+        assert!(registered_names(windows).contains(&"rules_apply"), "the last name, followed by a carriage return");
+        assert_eq!(registered_names("a,b ,  c\t,\r\nd"), vec!["a", "b", "c", "d"]);
+    }
+
     #[test]
     fn every_tauri_command_is_registered_in_the_real_app_not_only_in_the_test_app() {
         // The tests run their own handler list. A command left out of the PRODUCTION list passes every
@@ -2119,7 +2134,7 @@ mod tests {
                     if sig.contains("fn ") { break; }
                 }
                 let name = sig.split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or("").trim().to_string();
-                if !name.is_empty() && !prod.split([',', ' ', '\n']).any(|t| t == name) {
+                if !name.is_empty() && !registered_names(prod).iter().any(|t| *t == name) {
                     missing.push(name);
                 }
             }

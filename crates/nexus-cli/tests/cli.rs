@@ -491,7 +491,8 @@ fn rebuildable_lists_old_dependency_folders_with_the_rebuild_command_and_changes
     let before: Vec<_> = walk_names(&e.root.join("scan"));
     let o = run(&e, &["rebuildable", &scan_dir(&e), "--min-mb", "0"]);
     assert!(o.status.success(), "{}", err(&o));
-    let t = out(&o);
+    // Paths are printed with the system's own separator, so compare with one spelling.
+    let t = out(&o).replace('\\', "/");
     assert!(t.contains("old/node_modules") && t.contains("npm ci"), "{t}");
     assert!(!t.contains("fresh/node_modules"), "a project touched today must not be listed: {t}");
     assert!(t.contains("never deletes"), "{t}");
