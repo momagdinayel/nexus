@@ -84,12 +84,18 @@ fn journal_dir(archive_root: &Path) -> PathBuf {
     archive_root.join(".nexus-journal")
 }
 
+/// A batch id that no other batch will ever have, in this program or in another running at the
+/// same moment (the app and the command line share one archive). The time keeps ids sorted and
+/// readable; a counter separates two made in one clock tick; the process id and the clock's
+/// nanoseconds separate two programs. Two batches sharing an id would share one journal, and the
+/// second journal write would erase the first batch's undo record.
 pub(crate) fn new_batch_id() -> String {
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{}-{:x}", now_secs(), t & 0xffff_ffff)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mix = (nanos as u64) ^ (u64::from(std::process::id()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    format!("{}-{:08x}{:04x}", now_secs(), (mix >> 16) as u32, n & 0xffff)
 }
 
 /// Build a preview. Nothing on disk is touched.

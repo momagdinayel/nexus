@@ -181,6 +181,87 @@ fn a_linked_worktree_or_submodule_whose_dot_git_is_a_file_counts_as_a_git_projec
 }
 
 #[test]
+fn every_batch_id_is_unique_even_when_made_at_the_same_instant_from_many_threads() {
+    // Two archives started in the same moment must never share a batch id: they would share one
+    // journal and one folder, and the second journal write would erase the first batch's record,
+    // leaving its files in the archive with no way to undo them.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let scan = r.join("scan");
+    w(&scan, "a.txt", b"a");
+    let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+    let hs: Vec<_> = (0..16).map(|_| {
+        let (s, a, st) = (scan.clone(), r.join("arch"), start.clone());
+        std::thread::spawn(move || {
+            st.wait();
+            plan_archive(&[s.join("a.txt")], std::slice::from_ref(&s), &a).batch_id
+        })
+    }).collect();
+    let ids: Vec<String> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate batch ids: {ids:?}");
+    // and plenty in a row on one thread
+    let many: std::collections::HashSet<String> = (0..20_000).map(|_| plan_archive(&[], &[], &r.join("arch")).batch_id).collect();
+    assert_eq!(many.len(), 20_000);
+}
+
+#[test]
+fn racing_archives_of_the_same_files_and_undos_never_lose_or_duplicate_a_file() {
+    // Two windows (or a rule run and a click) can archive the same files at the same moment, and
+    // an undo can run while another archive is writing. Whatever order they land in, every file
+    // must exist exactly once afterwards: in its place or in the archive, never lost, never twice.
+    for round in 0..12 {
+        let d = tempfile::tempdir().unwrap();
+        let r = canonicalize(d.path()).unwrap();
+        let scan = r.join("scan");
+        let arch = r.join("arch");
+        let names: Vec<String> = (0..40).map(|i| format!("f{i}.txt")).collect();
+        for n in &names { w(&scan, n, n.as_bytes()); }
+        let paths: Vec<PathBuf> = names.iter().map(|n| scan.join(n)).collect();
+        let (scan_a, arch_a, paths_a) = (scan.clone(), arch.clone(), paths.clone());
+        let (scan_b, arch_b, paths_b) = (scan.clone(), arch.clone(), paths.clone());
+        let t1 = std::thread::spawn(move || {
+            let plan = plan_archive(&paths_a, std::slice::from_ref(&scan_a), &arch_a);
+            execute_archive(&plan, &arch_a).map(|e| e.batch_id)
+        });
+        let t2 = std::thread::spawn(move || {
+            let plan = plan_archive(&paths_b, std::slice::from_ref(&scan_b), &arch_b);
+            execute_archive(&plan, &arch_b).map(|e| e.batch_id)
+        });
+        let ids: Vec<String> = [t1.join().unwrap(), t2.join().unwrap()].into_iter().filter_map(Result::ok).collect();
+        // undo whatever batches exist, at the same time as each other
+        let hs: Vec<_> = ids.iter().cloned().map(|id| { let a = arch.clone(); std::thread::spawn(move || undo_batch(&a, &id)) }).collect();
+        for h in hs { let _ = h.join().unwrap(); }
+        for n in &names {
+            let in_place = scan.join(n).exists();
+            let in_archive = walk_files(&arch).iter().filter(|p| p.file_name().map(|x| x == n.as_str()).unwrap_or(false) && !p.to_string_lossy().contains(".nexus-journal")).count();
+            let total = in_place as usize + in_archive;
+            if total == 0 {
+                // Evidence for the report: what is on disk, and what each journal says.
+                let all: Vec<String> = walk_files(&r).iter().map(|p| p.strip_prefix(&r).unwrap().display().to_string()).collect();
+                let journals: Vec<String> = walk_files(&arch.join(".nexus-journal")).iter().map(|p| format!("{}: {}", p.file_name().unwrap().to_string_lossy(), fs::read_to_string(p).unwrap_or_default().lines().count())).collect();
+                panic!("round {round}: {n} was LOST. ids={ids:?} files={all:?} journals={journals:?}");
+            }
+            assert!(total == 1, "round {round}: {n} exists {total} times (place={in_place}, archive={in_archive})");
+            if in_place { assert_eq!(fs::read(scan.join(n)).unwrap(), n.as_bytes(), "{n} content changed"); }
+        }
+    }
+}
+
+fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p) } else { out.push(p) }
+        }
+    }
+    out
+}
+
+#[test]
 fn an_installed_build_is_never_told_to_update_to_its_own_release() {
     // Releases are tagged vX.Y.Z-beta.N and the app reports X.Y.Z, so the same build must not look old.
     for v in ["0.3.4", "1.0.0", "0.10.2"] {
