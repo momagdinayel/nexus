@@ -1,4 +1,5 @@
-import { humanBytes, plural } from "./home";
+import { t, tb, tp } from "./i18n";
+import { humanBytes } from "./home";
 import { agoLabel } from "./hub";
 
 export interface Hit { path: string; size: number; mtime: number; score: number }
@@ -25,17 +26,17 @@ export interface UpdateInfo { current: string; latest: string | null; newer: boo
 
 /** Disk line for Home. Honest about "unknown" instead of implying all is fine. */
 export function diskLine(d: DiskStatus): { text: string; level: DiskLevel } {
-  if (d.level === "unknown" || d.total === 0) return { text: "Free disk space could not be read.", level: "unknown" };
+  if (d.level === "unknown" || d.total === 0) return { text: t("Free disk space could not be read."), level: "unknown" };
   const pct = Math.round((d.free / d.total) * 100);
-  const base = `${humanBytes(d.free)} free of ${humanBytes(d.total)} (${pct}%)`;
-  if (d.level === "critical") return { text: `Disk almost full: ${base}.`, level: "critical" };
-  if (d.level === "low") return { text: `Disk getting full: ${base}.`, level: "low" };
+  const base = t("{free} free of {total} ({pct}%)", { free: humanBytes(d.free), total: humanBytes(d.total), pct });
+  if (d.level === "critical") return { text: t("Disk almost full: {info}.", { info: base }), level: "critical" };
+  if (d.level === "low") return { text: t("Disk getting full: {info}.", { info: base }), level: "low" };
   return { text: `${base}.`, level: "ok" };
 }
 
 /** A signed size: "+1.2 GB", "−300 MB", "no change". */
 export function signedBytes(n: number): string {
-  if (n === 0) return "no change";
+  if (n === 0) return t("no change");
   return `${n > 0 ? "+" : "−"}${humanBytes(Math.abs(n))}`;
 }
 
@@ -44,21 +45,21 @@ export function changeLines(c: ChangeReport, now: number): string[] {
   if (c.since == null) return [];
   const out: string[] = [];
   const when = agoLabel(c.since, now);
-  if (c.new_large.length > 0) out.push(`${plural(c.new_large.length, "new large file")} since the last scan (${when}).`);
-  if (c.grown.length > 0) out.push(`${plural(c.grown.length, "folder")} grew by 100 MB or more.`);
-  if (c.wasted_delta > 0) out.push(`Duplicate copies now take ${signedBytes(c.wasted_delta)} more.`);
-  if (c.wasted_delta < 0) out.push(`Duplicate copies take ${signedBytes(c.wasted_delta)} less than before.`);
-  if (out.length === 0) out.push(`Nothing big changed since the last scan (${when}).`);
+  if (c.new_large.length > 0) out.push(t("{files} since the last scan ({when}).", { files: tp("{n} new large file|{n} new large files", c.new_large.length), when }));
+  if (c.grown.length > 0) out.push(tp("{n} folder grew by 100 MB or more.|{n} folders grew by 100 MB or more.", c.grown.length));
+  if (c.wasted_delta > 0) out.push(t("Duplicate copies now take {size} more.", { size: signedBytes(c.wasted_delta) }));
+  if (c.wasted_delta < 0) out.push(t("Duplicate copies take {size} less than before.", { size: signedBytes(c.wasted_delta) }));
+  if (out.length === 0) out.push(t("Nothing big changed since the last scan ({when}).", { when }));
   return out;
 }
 
 /** One project row for the hygiene table. `null` counts mean "not known", never zero. */
 export function hygieneText(h: Hygiene): string {
-  if (h.problem) return h.problem;
+  if (h.problem) return tb(h.problem);
   const parts: string[] = [];
-  if (h.changed != null) parts.push(h.changed === 0 ? "no uncommitted changes" : `${plural(h.changed, "file")} with uncommitted changes`);
-  if (h.unpushed != null) parts.push(h.unpushed === 0 ? "nothing unpushed" : `${plural(h.unpushed, "commit")} not pushed`);
-  else parts.push("no upstream to compare with");
+  if (h.changed != null) parts.push(h.changed === 0 ? t("no uncommitted changes") : tp("{n} file with uncommitted changes|{n} files with uncommitted changes", h.changed));
+  if (h.unpushed != null) parts.push(h.unpushed === 0 ? t("nothing unpushed") : tp("{n} commit not pushed|{n} commits not pushed", h.unpushed));
+  else parts.push(t("no upstream to compare with"));
   return parts.join(" · ");
 }
 

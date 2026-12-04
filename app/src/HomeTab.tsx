@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t, tb } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
@@ -10,7 +11,7 @@ import type { ScanReport } from "./types";
 import { asList } from "./v3";
 
 type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive";
-const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "");
+const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 const nameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }: {
@@ -62,55 +63,55 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
   return (
     <div className="home">
       <section aria-labelledby="home-attn">
-        <h3 id="home-attn">Needs your attention</h3>
-        {failed && <p className="warn" role="alert">Could not read the archive summary. Your files are not affected.</p>}
-        {!home && !failed && <p className="muted">Loading…</p>}
+        <h3 id="home-attn">{t("Needs your attention")}</h3>
+        {failed && <p className="warn" role="alert">{t("Could not read the archive summary. Your files are not affected.")}</p>}
+        {!home && !failed && <p className="muted">{t("Loading…")}</p>}
         {disk && <p className={disk.level === "critical" ? "disk-critical" : disk.level === "low" ? "disk-low" : "muted"}>{disk.text}{" "}
           {(disk.level === "low" || disk.level === "critical") && report && report.biggest_folders.length > 0 &&
-            <span className="muted">Biggest: {report.biggest_folders.slice(0, 3).map((f) => `${nameOf(f.path)} (${humanBytes(f.bytes)})`).join(", ")}.</span>}
+            <span className="muted">{t("Biggest: {list}.", { list: report.biggest_folders.slice(0, 3).map((f) => `${nameOf(f.path)} (${humanBytes(f.bytes)})`).join(t(", ")) })}</span>}
         </p>}
         {rules && (
           <p>
             {rules.text}{" "}
-            {rules.action && <button className="linklike" onClick={() => onGo("rules")}>Open Rules</button>}
+            {rules.action && <button className="linklike" onClick={() => onGo("rules")}>{t("Open Rules")}</button>}
           </p>
         )}
-        {home?.problems.map((p) => <p className="warn" key={p}>{p}</p>)}
+        {home?.problems.map((p) => <p className="warn" key={p}>{tb(p)}</p>)}
         {report
           ? (wasted > 0
-              ? <p>The last scan found duplicate copies you could archive. <button className="linklike" onClick={() => onGo("dupes")}>Review duplicates</button></p>
-              : <p className="muted">The last scan found no duplicate copies.</p>)
-          : <p className="muted">{hasFolders ? "Press Scan to look for duplicates and projects in the folders you added." : "Add a folder above, then Scan, to see duplicates and your projects here."}</p>}
+              ? <p>{t("The last scan found duplicate copies you could archive.")} <button className="linklike" onClick={() => onGo("dupes")}>{t("Review duplicates")}</button></p>
+              : <p className="muted">{t("The last scan found no duplicate copies.")}</p>)
+          : <p className="muted">{hasFolders ? t("Press Scan to look for duplicates and projects in the folders you added.") : t("Add a folder above, then Scan, to see duplicates and your projects here.")}</p>}
         {changes.map((l) => <p className="muted" key={l}>{l}</p>)}
-        <p><button className="linklike" onClick={tidy}>Set up Downloads tidy-up</button> <span className="muted">(adds rules that stay off until you review them)</span></p>
+        <p><button className="linklike" onClick={tidy}>{t("Set up Downloads tidy-up")}</button> <span className="muted">{t("(adds rules that stay off until you review them)")}</span></p>
       </section>
 
       <section aria-labelledby="home-pins">
-        <h3 id="home-pins">Pinned</h3>
-        {pins.length === 0 && <p className="muted">Pin the folders you open every day. Pin a project from its card in Projects.</p>}
+        <h3 id="home-pins">{t("Pinned")}</h3>
+        {pins.length === 0 && <p className="muted">{t("Pin the folders you open every day. Pin a project from its card in Projects.")}</p>}
         <ul className="pins">
           {pins.map((p) => (
             <li key={p.path}>
-              <button onClick={() => pinOpen(p)} disabled={!p.exists} title={p.exists ? p.path : "This folder was moved, renamed or is not connected."}>
-                {nameOf(p.path)}{!p.exists && " (missing)"}
+              <button onClick={() => pinOpen(p)} disabled={!p.exists} title={p.exists ? p.path : t("This folder was moved, renamed or is not connected.")}>
+                {nameOf(p.path)}{!p.exists && ` (${t("missing")})`}
               </button>
-              <button className="x" aria-label={`Unpin ${nameOf(p.path)}`} onClick={() => pinRemove(p)}>×</button>
+              <button className="x" aria-label={t("Unpin {name}", { name: nameOf(p.path) })} onClick={() => pinRemove(p)}>×</button>
             </li>
           ))}
         </ul>
-        <button className="linklike" onClick={pinPick}>Pin a folder…</button>
+        <button className="linklike" onClick={pinPick}>{t("Pin a folder…")}</button>
         {pinErr && <p className="warn" role="alert">{pinErr}</p>}
       </section>
 
       <section aria-labelledby="home-recent">
-        <h3 id="home-recent">Changed in the last 7 days</h3>
-        {!report && <p className="muted">Recent files appear here after a scan.</p>}
-        {report && recent.length === 0 && <p className="muted">No files changed in the scanned folders this week.</p>}
+        <h3 id="home-recent">{t("Changed in the last 7 days")}</h3>
+        {!report && <p className="muted">{t("Recent files appear here after a scan.")}</p>}
+        {report && recent.length === 0 && <p className="muted">{t("No files changed in the scanned folders this week.")}</p>}
         {recent.length > 0 && (
           <ul className="home-list">
             {recent.map((f) => (
               <li key={f.path}>
-                <button className="linklike home-name" title={`Show ${f.path} in ${fileManagerName(os)}`}
+                <button className="linklike home-name" title={t("Show {path} in {app}", { path: f.path, app: fileManagerName(os) })}
                   onClick={() => { setRevealErr(null); invoke("reveal_known", { path: f.path }).catch((e) => setRevealErr(msg(e))); }}>{nameOf(f.path)}</button>
                 <span className="mono muted home-path" title={f.path}>{short(f.path)}</span>
                 <span className="muted">{agoLabel(f.mtime, now)}</span>
@@ -122,8 +123,8 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
       </section>
 
       <section aria-labelledby="home-proj">
-        <h3 id="home-proj">Recently changed projects</h3>
-        {projects.length === 0 && <p className="muted">{report ? "No projects were found in the scanned folders." : "Projects appear here after a scan."}</p>}
+        <h3 id="home-proj">{t("Recently changed projects")}</h3>
+        {projects.length === 0 && <p className="muted">{report ? t("No projects were found in the scanned folders.") : t("Projects appear here after a scan.")}</p>}
         {projects.length > 0 && (
           <ul className="home-list">
             {projects.map((p) => (
@@ -136,24 +137,24 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
           </ul>
         )}
         {report && report.projects.length > 0 && <>
-          <button className="linklike" onClick={() => onGo("projects")}>All {report.projects.length} projects: open, check changes</button>{" · "}
-          <button className="linklike" onClick={() => onGo("hygiene")}>Uncommitted work in all projects</button>
+          <button className="linklike" onClick={() => onGo("projects")}>{t("All {n} projects: open, check changes", { n: report.projects.length })}</button>{" · "}
+          <button className="linklike" onClick={() => onGo("hygiene")}>{t("Uncommitted work in all projects")}</button>
         </>}
       </section>
 
       <section aria-labelledby="home-arch">
-        <h3 id="home-arch">Archive</h3>
+        <h3 id="home-arch">{t("Archive")}</h3>
         {home && <p>{archiveLine(home, now)}</p>}
-        <p className="muted">Nothing is ever deleted. You empty the archive yourself.</p>
+        <p className="muted">{t("Nothing is ever deleted. You empty the archive yourself.")}</p>
         <div className="row">
-          <button className="linklike" onClick={() => onGo("archive")}>What takes the space</button>
-          <button className="linklike" onClick={() => onGo("history")}>History and undo</button>
+          <button className="linklike" onClick={() => onGo("archive")}>{t("What takes the space")}</button>
+          <button className="linklike" onClick={() => onGo("history")}>{t("History and undo")}</button>
           {home && home.archive.batches > 0 && (
             <button className="linklike" onClick={() => {
               setRevealErr(null);
-              invoke("reveal_in_finder", { path: home.archive_dir }).catch(() => setRevealErr("The archive folder could not be found. It may have been moved or renamed."));
+              invoke("reveal_in_finder", { path: home.archive_dir }).catch(() => setRevealErr(t("The archive folder could not be found. It may have been moved or renamed.")));
             }}>
-              Show in {fileManagerName(os)}
+              {t("Show in {app}", { app: fileManagerName(os) })}
             </button>
           )}
         </div>

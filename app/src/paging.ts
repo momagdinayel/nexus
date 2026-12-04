@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 /**
  * Show a long list a page at a time. Drawing thousands of groups at once made switching tabs
  * take 25 seconds with 5,000 groups, because every group is dozens of elements. The list is
@@ -18,7 +19,7 @@ export function nextShown(shown: number, total: number, page = PAGE_SIZE): numbe
 /** What to say under the list, or null when everything is already drawn. */
 export function moreLabel(shown: number, total: number): string | null {
   if (shown >= total) return null;
-  return `Showing ${shown.toLocaleString()} of ${total.toLocaleString()}`;
+  return t("Showing {shown} of {total}", { shown, total });
 }
 
 /**

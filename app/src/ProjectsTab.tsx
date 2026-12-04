@@ -6,11 +6,13 @@ import { countFrom } from "./v3";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
+import { t, tb, tp } from "./i18n";
 import { changedLabel, gitLabel, repeatsOf, sortProjects, type Opener, type ProjectCard, type RepeatedProject } from "./hub";
 
 type Changes = { state: "checking" } | { state: "done"; changed: number } | { state: "error"; message: string };
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
+const PINNED = "Pinned. It now shows on Home.";
+const msg = (e: unknown) => tb((e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, ""));
 
 export function ProjectsTab({ projects, repeated, match, focus }: {
   projects: ProjectCard[]; repeated: RepeatedProject[]; match: (parts: string[]) => boolean; focus: string | null;
@@ -30,14 +32,14 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
     catch (e) { setNote((n) => ({ ...n, [p.path]: msg(e) })); }
   }
   async function pin(p: ProjectCard) {
-    try { await invoke("pins_add_project", { path: p.path }); setNote((n) => ({ ...n, [p.path]: "Pinned. It now shows on Home." })); }
+    try { await invoke("pins_add_project", { path: p.path }); setNote((n) => ({ ...n, [p.path]: PINNED })); }
     catch (e) { setNote((n) => ({ ...n, [p.path]: msg(e) })); }
   }
   async function check(p: ProjectCard) {
     setChanges((c) => ({ ...c, [p.path]: { state: "checking" } }));
     try {
       const n = countFrom(await invoke("project_changes", { path: p.path }), "changed");
-      setChanges((c) => ({ ...c, [p.path]: n === null ? { state: "error", message: "NEXUS could not read the answer. Nothing was changed." } : { state: "done", changed: n } }));
+      setChanges((c) => ({ ...c, [p.path]: n === null ? { state: "error", message: t("NEXUS could not read the answer. Nothing was changed.") } : { state: "done", changed: n } }));
     } catch (e) {
       setChanges((c) => ({ ...c, [p.path]: { state: "error", message: msg(e) } }));
     }
@@ -57,8 +59,8 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
   }, [focus, focusDrawn]);
   return (
     <>
-      <p className="muted">Most recently changed first. "Last changed" ignores build output and dependency folders. Opening a project starts your own editor or terminal; NEXUS never changes a project.</p>
-      {projects.length === 0 && <p className="muted">No projects found in the scanned folders.</p>}
+      <p className="muted">{t("Most recently changed first. “Last changed” ignores build output and dependency folders. Opening a project starts your own editor or terminal; NEXUS never changes a project.")}</p>
+      {projects.length === 0 && <p className="muted">{t("No projects found in the scanned folders.")}</p>}
       {visibleSlice(shown, drawn).map((p) => {
         const rep = repeatsOf(p, repeated);
         const c = changes[p.path];
@@ -72,26 +74,26 @@ export function ProjectsTab({ projects, repeated, match, focus }: {
             <div className="mono project-path">{short(p.path)}</div>
             <div className="project-git">
               <span className={p.has_git ? "" : "warn"}>{gitLabel(p)}</span>
-              {p.remote && <span className="mono muted" title="Credentials, if the URL had any, are hidden">{p.remote}</span>}
+              {p.remote && <span className="mono muted" title={t("Credentials, if the URL had any, are hidden")}>{p.remote}</span>}
             </div>
             {secretOn && <div className="project-actions"><LeaksBox projectPath={p.path} /></div>}
             {rep && (
               <div className="skipped">
-                <strong>Same name in {rep.paths.length} places.</strong> These may be copies of one project (or unrelated folders that share a name):
+                <strong>{t("Same name in {n} places.", { n: rep.paths.length })}</strong> {t("These may be copies of one project (or unrelated folders that share a name):")}
                 <ul>{rep.paths.map((x) => <li className="mono" key={x}>{short(x)}</li>)}</ul>
               </div>
             )}
             <div className="project-actions">
               <button onClick={() => open(p, "vscode")}>VS Code</button>
               <button onClick={() => open(p, "intellij")}>IntelliJ</button>
-              <button onClick={() => open(p, "terminal")}>Terminal</button>
+              <button onClick={() => open(p, "terminal")}>{t("Terminal")}</button>
               <button onClick={() => open(p, "file_manager")}>{fileManagerName(os)}</button>
-              <button onClick={() => pin(p)}>Pin</button>
-              {p.has_git && <button onClick={() => check(p)} disabled={c?.state === "checking"}>Check changes</button>}
-              {c?.state === "checking" && <span className="muted">checking…</span>}
-              {c?.state === "done" && <span className={c.changed ? "warn" : "muted"}>{c.changed ? `${c.changed} file${c.changed === 1 ? "" : "s"} with uncommitted changes` : "no uncommitted changes"}</span>}
+              <button onClick={() => pin(p)}>{t("Pin")}</button>
+              {p.has_git && <button onClick={() => check(p)} disabled={c?.state === "checking"}>{t("Check changes")}</button>}
+              {c?.state === "checking" && <span className="muted">{t("checking…")}</span>}
+              {c?.state === "done" && <span className={c.changed ? "warn" : "muted"}>{c.changed ? tp("{n} file with uncommitted changes|{n} files with uncommitted changes", c.changed) : t("no uncommitted changes")}</span>}
               {c?.state === "error" && <span className="warn">{c.message}</span>}
-              {note[p.path] && <span className={note[p.path].startsWith("Pinned") ? "muted" : "warn"} role="status">{note[p.path]}</span>}
+              {note[p.path] && <span className={note[p.path] === PINNED ? "muted" : "warn"} role="status">{note[p.path] === PINNED ? t(PINNED) : note[p.path]}</span>}
             </div>
           </div>
         );

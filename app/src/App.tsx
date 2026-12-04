@@ -21,6 +21,8 @@ import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Prog
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
+import { N_, T, dateLocale, num, t, tb, tp, useLang } from "./i18n";
+import { LanguageButton } from "./LanguageButton";
 
 type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "tidy" | "diskmap" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
@@ -32,6 +34,7 @@ const human = (n: number) => {
 };
 
 export function App() {
+  useLang(); // draw again when the language changes
   const theme = useTheme();
   const short = useShort();
   const archiveLabel = useArchiveLabel();
@@ -83,7 +86,7 @@ export function App() {
     const take = () => {
       if (reportRef.current) return;
       invoke<{ profile: string; at: number; report: ScanReport } | null>("scheduled_result_take")
-        .then((r) => { if (r && r.report && !reportRef.current) { setReport(sanitizeScan<ScanReport>(r.report)); setNotice(`Showing the latest scheduled scan of “${r.profile}”.`); } })
+        .then((r) => { if (r && r.report && !reportRef.current) { setReport(sanitizeScan<ScanReport>(r.report)); setNotice(t("Showing the latest scheduled scan of “{name}”.", { name: r.profile })); } })
         .catch(() => {});
     };
     take();
@@ -144,7 +147,7 @@ export function App() {
     } catch (e) {
       const msg = String(e);
       if (msg.includes("cancelled")) {
-        setNotice("Scan cancelled. Nothing was changed, and the work already done is saved so the next scan is faster.");
+        setNotice(t("Scan cancelled. Nothing was changed, and the work already done is saved so the next scan is faster."));
       } else {
         setError(explainError(msg, "scan"));
       }
@@ -176,7 +179,7 @@ export function App() {
     try {
       const r = await invoke<{ batch_id: string; moved: number; failed: { path: string; reason: string }[] }>(
         "archive_execute", { files: plan.moves.map((m) => m.from), roots: report.roots });
-      setNotice(`Moved ${r.moved} file(s) to ${archiveLabel}.${r.failed.length ? ` ${r.failed.length} failed.` : ""} You can undo this in History.`);
+      setNotice(t("Moved {files} to {where}.", { files: tp("{n} file|{n} files", r.moved), where: archiveLabel }) + (r.failed.length ? " " + t("{n} failed.", { n: r.failed.length }) : "") + " " + t("You can undo this in History."));
       setPlan(null); setSelected(new Set()); setKept(new Map()); setRuled(new Map());
       await runScan(true);
     } catch (e) {
@@ -202,7 +205,7 @@ export function App() {
     setError(null);
     try {
       const r = await invoke<{ restored: number; failed: { path: string; reason: string }[] }>("archive_undo", { batchId: id });
-      setNotice(`Restored ${r.restored} file(s).${r.failed.length ? ` ${undoFailureNote(asList<{ reason: string }>(r.failed))}` : ""}`);
+      setNotice(t("Restored {files}.", { files: tp("{n} file|{n} files", r.restored) }) + (r.failed.length ? " " + undoFailureNote(asList<{ reason: string }>(r.failed)) : ""));
       await loadHistory();
     } catch (e) {
       setError(explainError(e, "undo"));
@@ -213,7 +216,7 @@ export function App() {
     setError(null);
     try {
       const r = await invoke<{ restored: number; failed: { path: string; reason: string }[] }>("archive_undo_file", { batchId: id, original });
-      setNotice(r.restored === 1 ? "Restored 1 file." : `Not restored: ${r.failed[0]?.reason ?? "unknown reason"}. The file stays safe where it is.`);
+      setNotice(r.restored === 1 ? t("Restored 1 file.") : t("Not restored: {why}. The file stays safe where it is.", { why: r.failed[0]?.reason ?? t("unknown reason") }));
       await loadHistory();
     } catch (e) { setError(explainError(e, "undo")); }
   }
@@ -248,7 +251,7 @@ export function App() {
     for (const paths of lists) {
       const unticked = paths.filter((p) => !selected.has(p));
       if (unticked.length === 1) {
-        locked.set(unticked[0], "This is the last copy kept. Untick another copy first, or leave this one.");
+        locked.set(unticked[0], t("This is the last copy kept. Untick another copy first, or leave this one."));
       }
     }
     return locked;
@@ -298,55 +301,56 @@ export function App() {
       }
       return n;
     });
-    const label = KEEP_RULES.find((r) => r.id === pendingRule)!.label.toLowerCase();
-    setNotice(`Applied “${label}”: ${rulePreview.copies} copy(ies) ticked in ${keepers.size} group(s). Review them, then use Preview archive.`);
+    const label = t(KEEP_RULES.find((r) => r.id === pendingRule)!.label).toLowerCase();
+    setNotice(t("Applied “{rule}”: {copies} ticked in {groups}. Review them, then use Preview archive.", { rule: label, copies: tp("{n} copy|{n} copies", rulePreview.copies), groups: tp("{n} group|{n} groups", keepers.size) }));
     setPendingRule("");
   }
 
-  const pick = (t: Tab) => { setTab(t); if (t === "history") loadHistory(); };
+  const pick = (next: Tab) => { setTab(next); if (next === "history") loadHistory(); };
 
   return (
     <div className="app">
       <header>
         <h1>NEXUS</h1>
-        <span className="badge">never deletes</span>
+        <span className="badge">{t("never deletes")}</span>
         <span className="spacer" />
-        <button className="ghost" onClick={() => setSearchOpen(true)} aria-label="Quick search" title="Quick search (Cmd+K or Ctrl+K)">
-          Search <kbd>{info.os === "macos" ? "⌘K" : "Ctrl+K"}</kbd>
+        <button className="ghost" onClick={() => setSearchOpen(true)} aria-label={t("Quick search")} title={t("Quick search (Cmd+K or Ctrl+K)")}>
+          {t("Search")} <kbd>{info.os === "macos" ? "⌘K" : "Ctrl+K"}</kbd>
         </button>
         <button
           className="ghost theme-btn"
           onClick={theme.cycle}
-          aria-label={`Theme: ${choiceLabel(theme.choice)}. Switch to ${choiceLabel(nextChoice(theme.choice))}.`}
-          title={`Theme: ${choiceLabel(theme.choice)} (click for ${choiceLabel(nextChoice(theme.choice))})`}
+          aria-label={t("Theme: {now}. Switch to {next}.", { now: t(choiceLabel(theme.choice)), next: t(choiceLabel(nextChoice(theme.choice))) })}
+          title={t("Theme: {now} (click for {next})", { now: t(choiceLabel(theme.choice)), next: t(choiceLabel(nextChoice(theme.choice))) })}
         >
           <span className={`swatch ${theme.choice}`} aria-hidden="true" />
-          {choiceLabel(theme.choice)}
+          {t(choiceLabel(theme.choice))}
         </button>
+        <LanguageButton />
       </header>
 
       <section className="panel">
         <div className="row">
-          <button onClick={addFolder} disabled={busy}>Add folder…</button>
+          <button onClick={addFolder} disabled={busy}>{t("Add folder…")}</button>
           <button className="primary" onClick={() => runScan()} disabled={busy || folders.length === 0}>
-            {scanning ? "Scanning…" : busy ? "Working…" : "Scan"}
+            {scanning ? t("Scanning…") : busy ? t("Working…") : t("Scan")}
           </button>
           {scanning && (
             <button className="danger" onClick={cancelScan} disabled={cancelling}>
-              {cancelling ? "Cancelling…" : "Cancel"}
+              {cancelling ? t("Cancelling…") : t("Cancel")}
             </button>
           )}
-          <button className="ghost" onClick={() => pick("rules")}>Rules</button>
-          <button className="ghost" onClick={() => pick("history")}>History</button>
+          <button className="ghost" onClick={() => pick("rules")}>{t("Rules")}</button>
+          <button className="ghost" onClick={() => pick("history")}>{t("History")}</button>
         </div>
         {folders.length === 0 ? (
-          <p className="muted">NEXUS scans only folders you choose. Nothing is scanned by default.</p>
+          <p className="muted">{t("NEXUS scans only folders you choose. Nothing is scanned by default.")}</p>
         ) : (
           <ul className="chips">
             {folders.map((f) => (
               <li key={f}>
                 {short(f)}
-                <button className="x" aria-label={`Remove ${f}`} onClick={() => setFolders(folders.filter((x) => x !== f))}>×</button>
+                <button className="x" aria-label={t("Remove {name}", { name: f })} onClick={() => setFolders(folders.filter((x) => x !== f))}>×</button>
               </li>
             ))}
           </ul>
@@ -363,94 +367,94 @@ export function App() {
             <section className="summary" aria-label="Scan summary">
               <h2 className="summary-h">
                 {reclaimable > 0
-                  ? <><span className="summary-n">{human(reclaimable)}</span> is taken up by duplicate copies</>
-                  : "No duplicate copies found"}
+                  ? <>{t("{size} is taken up by duplicate copies", { size: human(reclaimable) })}</>
+                  : t("No duplicate copies found")}
               </h2>
               <p className="summary-p">
                 {reclaimable > 0
-                  ? `${visibleGroups.length} group${visibleGroups.length === 1 ? "" : "s"} of identical files. `
-                  : "No true duplicates in the groups shown. "}
-                Nothing is deleted: files move to <span className="mono">{archiveLabel}</span> and every move can be undone in History.
+                  ? t("{groups} of identical files.", { groups: tp("{n} group|{n} groups", visibleGroups.length) }) + " "
+                  : t("No true duplicates in the groups shown.") + " "}
+                {t("Nothing is deleted: files move to {where} and every move can be undone in History.", { where: archiveLabel })}
               </p>
               <p className="summary-meta">
-                Scanned {report.files_scanned.toLocaleString()} files in {(report.walk_ms + report.hash_ms).toLocaleString()} ms
+                {t("Scanned {files} in {ms} ms", { files: tp("{n} file|{n} files", report.files_scanned), ms: report.walk_ms + report.hash_ms })}
               </p>
               {report.skipped.length > 0 && (
                 <div className="skipped" role="alert">
-                  <strong>{report.skipped.length} folder{report.skipped.length === 1 ? "" : "s"} could not be read</strong>, so these results may be incomplete.
+                  <strong>{tp("{n} folder could not be read|{n} folders could not be read", report.skipped.length)}</strong>, {t("so these results may be incomplete.")}
                   <details>
-                    <summary>Show which</summary>
+                    <summary>{t("Show which")}</summary>
                     {report.skipped.slice(0, 20).map((k) => (
                       <div key={k.path} className="mono path" title={`${k.path}: ${k.reason}`}>{short(k.path)}</div>
                     ))}
-                    {report.skipped.length > 20 && <div className="muted">…and {report.skipped.length - 20} more</div>}
+                    {report.skipped.length > 20 && <div className="muted">{t("…and {n} more", { n: report.skipped.length - 20 })}</div>}
                   </details>
                 </div>
               )}
             </section>
           )}
 
-          <nav className="tabs" aria-label="Sections">
-            <TabBtn id="home" tab={tab} set={pick}>Home</TabBtn>
+          <nav className="tabs" aria-label={t("Sections")}>
+            <TabBtn id="home" tab={tab} set={pick}>{t("Home")}</TabBtn>
             {report && <>
-              <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>True duplicates</TabBtn>
-              <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>Duplicate folders</TabBtn>
-              <TabBtn id="similar" tab={tab} set={pick} n={report.similar.length}>Similar names</TabBtn>
-              <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>Projects</TabBtn>
-              <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>Sensitive names</TabBtn>
+              <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>{t("True duplicates")}</TabBtn>
+              <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>{t("Duplicate folders")}</TabBtn>
+              <TabBtn id="similar" tab={tab} set={pick} n={report.similar.length}>{t("Similar names")}</TabBtn>
+              <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>{t("Projects")}</TabBtn>
+              <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>{t("Sensitive names")}</TabBtn>
             </>}
-            {report && <TabBtn id="hygiene" tab={tab} set={pick}>Git check</TabBtn>}
-            {report && <TabBtn id="backup" tab={tab} set={pick}>Only here?</TabBtn>}
-            {report && <TabBtn id="images" tab={tab} set={pick}>Pictures</TabBtn>}
-            {report && <TabBtn id="rebuild" tab={tab} set={pick}>Rebuildable</TabBtn>}
-            {report && <TabBtn id="tidy" tab={tab} set={pick}>Tidy up</TabBtn>}
-            {report && <TabBtn id="diskmap" tab={tab} set={pick}>Disk map</TabBtn>}
-            <TabBtn id="verify" tab={tab} set={pick}>Verify a copy</TabBtn>
-            <TabBtn id="find" tab={tab} set={pick}>Find archived</TabBtn>
-            <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
-            <TabBtn id="archive" tab={tab} set={pick}>Archive</TabBtn>
-            <TabBtn id="history" tab={tab} set={pick} n={batches.length}>History</TabBtn>
-            <input className="search" placeholder="Filter by path…" aria-label="Filter results by path" value={query} onChange={(e) => setQuery(e.target.value)} />
+            {report && <TabBtn id="hygiene" tab={tab} set={pick}>{t("Git check")}</TabBtn>}
+            {report && <TabBtn id="backup" tab={tab} set={pick}>{t("Only here?")}</TabBtn>}
+            {report && <TabBtn id="images" tab={tab} set={pick}>{t("Pictures")}</TabBtn>}
+            {report && <TabBtn id="rebuild" tab={tab} set={pick}>{t("Rebuildable")}</TabBtn>}
+            {report && <TabBtn id="tidy" tab={tab} set={pick}>{t("Tidy up")}</TabBtn>}
+            {report && <TabBtn id="diskmap" tab={tab} set={pick}>{t("Disk map")}</TabBtn>}
+            <TabBtn id="verify" tab={tab} set={pick}>{t("Verify a copy")}</TabBtn>
+            <TabBtn id="find" tab={tab} set={pick}>{t("Find archived")}</TabBtn>
+            <TabBtn id="rules" tab={tab} set={pick}>{t("Rules")}</TabBtn>
+            <TabBtn id="archive" tab={tab} set={pick}>{t("Archive")}</TabBtn>
+            <TabBtn id="history" tab={tab} set={pick} n={batches.length}>{t("History")}</TabBtn>
+            <input className="search" placeholder={t("Filter by path…")} aria-label={t("Filter results by path")} value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
 
           <main>
-            <ErrorBoundary label="this tab">
+            <ErrorBoundary label={N_("this tab")}>
             {tab === "home" && <HomeTab report={report} hasFolders={folders.length > 0} onGo={pick} onRulesChanged={() => invoke("monitor_refresh").catch(() => {})} refreshKey={`${batches.length}:${report ? report.files_scanned : "-"}:${notice ?? ""}`} />}
 
             {report && tab === "dupes" && (
               <>
                 <div className="row between">
-                  <p className="muted">Files with identical content, whatever they are named. Tick the copies you want to archive; at least one copy of each always stays.</p>
+                  <p className="muted">{t("Files with identical content, whatever they are named. Tick the copies you want to archive; at least one copy of each always stays.")}</p>
                   <label className="toggle">
                     <input type="checkbox" checked={showNoise} onChange={(e) => setShowNoise(e.target.checked)} />
-                    Show system/cache files{hiddenNoise > 0 && !showNoise ? ` (${hiddenNoise} hidden)` : ""}
+                    {t("Show system/cache files")}{hiddenNoise > 0 && !showNoise ? ` (${t("{n} hidden", { n: hiddenNoise })})` : ""}
                   </label>
                 </div>
                 {visibleGroups.length > 0 && (
                   <div className="keeprule">
                     <div className="row">
                       <label htmlFor="keep-rule" className="muted">
-                        Choose which copy to keep in the {visibleGroups.length} group{visibleGroups.length === 1 ? "" : "s"} shown:
+                        {t("Choose which copy to keep in the {groups} shown:", { groups: tp("{n} group|{n} groups", visibleGroups.length) })}
                       </label>
                       <select id="keep-rule" value={pendingRule} onChange={(e) => setPendingRule(e.target.value as KeepRule | "")}>
-                        <option value="">Pick a rule…</option>
-                        {KEEP_RULES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+                        <option value="">{t("Pick a rule…")}</option>
+                        {KEEP_RULES.map((r) => <option key={r.id} value={r.id}>{t(r.label)}</option>)}
                       </select>
                     </div>
                     {pendingRule && rulePreview && (
                       <div className="rule-summary" role="status">
                         <p>
-                          {KEEP_RULES.find((r) => r.id === pendingRule)!.hint}
+                          {t(KEEP_RULES.find((r) => r.id === pendingRule)!.hint)}
                         </p>
                         <p>
-                          <strong>{rulePreview.copies} copy(ies)</strong> would be ticked in {rulePreview.keepers.size} of {visibleGroups.length} group(s).
-                          {rulePreview.skipped > 0 && ` ${rulePreview.skipped} group(s) have no clear winner and stay for you to decide.`}
-                          {rulePreview.protectedGroups > 0 && ` ${rulePreview.protectedGroups} group(s) already have your ticks and stay as they are.`}
-                          {pendingRule === "oldest" && mtimes.size === 0 && " Modified dates are not available yet, so nothing can be decided."}
+                          <strong>{tp("{n} copy|{n} copies", rulePreview.copies)}</strong> {t("would be ticked in {done} of {total}.", { done: num(rulePreview.keepers.size), total: tp("{n} group|{n} groups", visibleGroups.length) })}
+                          {rulePreview.skipped > 0 && " " + tp("{n} group has no clear winner and stays for you to decide.|{n} groups have no clear winner and stay for you to decide.", rulePreview.skipped)}
+                          {rulePreview.protectedGroups > 0 && " " + tp("{n} group already has your ticks and stays as it is.|{n} groups already have your ticks and stay as they are.", rulePreview.protectedGroups)}
+                          {pendingRule === "oldest" && mtimes.size === 0 && " " + t("Modified dates are not available yet, so nothing can be decided.")}
                         </p>
                         <div className="row">
-                          <button className="primary" onClick={applyKeepRule} disabled={rulePreview.keepers.size === 0}>Apply rule</button>
-                          <button onClick={() => setPendingRule("")}>Cancel</button>
+                          <button className="primary" onClick={applyKeepRule} disabled={rulePreview.keepers.size === 0}>{t("Apply rule")}</button>
+                          <button onClick={() => setPendingRule("")}>{t("Cancel")}</button>
                         </div>
                       </div>
                     )}
@@ -459,17 +463,17 @@ export function App() {
                 {visibleGroups.length === 0 && (
                   <p className="muted empty">
                     {(report?.duplicates.groups.length ?? 0) === 0
-                      ? "No duplicate files found in the folders you scanned. Nothing to clean up here."
+                      ? t("No duplicate files found in the folders you scanned. Nothing to clean up here.")
                       : q
-                        ? "No duplicate groups match this filter. Clear the filter to see them again."
-                        : `Only system/cache duplicates were found (${hiddenNoise} hidden). Turn on “Show system/cache files” to see them.`}
+                        ? t("No duplicate groups match this filter. Clear the filter to see them again.")
+                        : t("Only system/cache duplicates were found ({n} hidden). Turn on “Show system/cache files” to see them.", { n: hiddenNoise })}
                   </p>
                 )}
                 {visibleSlice(visibleGroups, shownGroups).map((g) => (
                   <div className="card" key={g.hash}>
                     <div className="card-h">
-                      {human(g.size)} × {g.paths.length} copies <span className="muted">· {human(g.wasted_bytes)} reclaimable</span>
-                      {g.noise && <span className="tag">system/cache</span>}
+                      {human(g.size)} × {tp("{n} copy|{n} copies", g.paths.length)} <span className="muted">· {t("{size} reclaimable", { size: human(g.wasted_bytes) })}</span>
+                      {g.noise && <span className="tag">{t("system/cache")}</span>}
                     </div>
                     <PagedRows items={g.paths} resetKey={g.hash + "|" + g.paths.length} render={(p) => (
                       <PathRow key={p} p={p} checked={selected.has(p)} onToggle={() => toggle(p)}
@@ -480,10 +484,10 @@ export function App() {
                 ))}
                 {moreLabel(shownGroups, visibleGroups.length) && (
                   <div className="more row between">
-                    <span className="muted">{moreLabel(shownGroups, visibleGroups.length)}. Ticks, rules and the filter still apply to all {visibleGroups.length.toLocaleString()}.</span>
+                    <span className="muted">{moreLabel(shownGroups, visibleGroups.length)}. {t("Ticks, rules and the filter still apply to all {n}.", { n: visibleGroups.length })}</span>
                     <span className="row">
-                      <button onClick={() => setShownGroups((n) => nextShown(n, visibleGroups.length))}>Show {Math.min(100, visibleGroups.length - shownGroups).toLocaleString()} more</button>
-                      <button onClick={() => setShownGroups(visibleGroups.length)}>Show all</button>
+                      <button onClick={() => setShownGroups((n) => nextShown(n, visibleGroups.length))}>{t("Show {n} more", { n: Math.min(100, visibleGroups.length - shownGroups) })}</button>
+                      <button onClick={() => setShownGroups(visibleGroups.length)}>{t("Show all")}</button>
                     </span>
                   </div>
                 )}
@@ -492,34 +496,34 @@ export function App() {
 
             {report && tab === "folders" && (
               <>
-                <p className="muted">Folders whose files are mostly byte-identical copies of each other (any filename). Open both and decide which to keep.</p>
+                <p className="muted">{t("Folders whose files are mostly byte-identical copies of each other (any filename). Open both and decide which to keep.")}</p>
                 {visibleSlice(report.duplicate_folders.filter((f) => match([f.a, f.b])), shownFolders).map((f) => (
                   <div className="card" key={f.a + f.b}>
                     <div className="card-h">
-                      {(f.similarity * 100).toFixed(0)}% identical <span className="muted">· {f.matched_files} files match · {human(f.shared_bytes)} shared</span>
+                      {t("{pct}% identical", { pct: (f.similarity * 100).toFixed(0) })} <span className="muted">· {t("{files} match", { files: tp("{n} file|{n} files", f.matched_files) })} · {t("{size} shared", { size: human(f.shared_bytes) })}</span>
                     </div>
-                    <PathRow p={f.a} note={`${f.files_a} files`} />
-                    <PathRow p={f.b} note={`${f.files_b} files`} />
+                    <PathRow p={f.a} note={tp("{n} file|{n} files", f.files_a)} />
+                    <PathRow p={f.b} note={tp("{n} file|{n} files", f.files_b)} />
                   </div>
                 ))}
                 <MoreBar shown={shownFolders} total={report.duplicate_folders.filter((f) => match([f.a, f.b])).length} setShown={setShownFolders} />
-                {report.duplicate_folders.length === 0 && <p className="muted">No mirrored folders found.</p>}
+                {report.duplicate_folders.length === 0 && <p className="muted">{t("No mirrored folders found.")}</p>}
               </>
             )}
 
             {report && tab === "similar" && (
               <>
-                <p className="muted">Candidates only. NEXUS does not decide which file is newest or correct.</p>
+                <p className="muted">{t("Candidates only. NEXUS does not decide which file is newest or correct.")}</p>
                 {visibleSlice(report.similar.filter((g) => match(g.paths)), shownSimilar).map((g, i) => (
                   <div className="card" key={i}>
-                    <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? "versions / copies" : "archive beside folder"}</span></div>
+                    <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? t("versions / copies") : t("archive beside folder")}</span></div>
                     {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
                     {g.kind === "VersionedName" && g.paths.length >= 2 && (
-                      <button className="linklike" onClick={() => setCmp([g.paths[0], g.paths[1]])}>Compare the first two</button>
+                      <button className="linklike" onClick={() => setCmp([g.paths[0], g.paths[1]])}>{t("Compare the first two")}</button>
                     )}
                   </div>
                 ))}
-                <MoreBar shown={shownSimilar} total={report.similar.filter((g) => match(g.paths)).length} setShown={setShownSimilar} note="Ticks and the filter still apply to all of them." />
+                <MoreBar shown={shownSimilar} total={report.similar.filter((g) => match(g.paths)).length} setShown={setShownSimilar} note={t("Ticks and the filter still apply to all of them.")} />
                 {cmp && <CompareBox a={cmp[0]} b={cmp[1]} onClose={() => setCmp(null)} />}
               </>
             )}
@@ -528,9 +532,9 @@ export function App() {
 
             {report && tab === "secrets" && (
               <>
-                <p className="muted">Filename hints only. File contents are never read, so this is a hint, not a guarantee.</p>
+                <p className="muted">{t("Filename hints only. File contents are never read, so this is a hint, not a guarantee.")}</p>
                 {visibleSlice(report.secret_name_warnings.filter((s) => match([s.path])), shownSecrets).map((s) => (
-                  <div className="row-item" key={s.path}><PathRow p={s.path} /><span className="tag">{s.reason}</span></div>
+                  <div className="row-item" key={s.path}><PathRow p={s.path} /><span className="tag">{tb(s.reason)}</span></div>
                 ))}
                 <MoreBar shown={shownSecrets} total={report.secret_name_warnings.filter((s) => match([s.path])).length} setShown={setShownSecrets} />
               </>
@@ -549,23 +553,23 @@ export function App() {
 
             {tab === "history" && (
               <>
-                <p className="muted">Everything NEXUS moved is in <span className="mono">{archiveLabel}</span>. Undo puts files back exactly where they were and never overwrites anything.</p>
-                {batches.length === 0 && <p className="muted">Nothing archived yet.</p>}
+                <p className="muted">{t("Everything NEXUS moved is in {where}. Undo puts files back exactly where they were and never overwrites anything.", { where: archiveLabel })}</p>
+                {batches.length === 0 && <p className="muted">{t("Nothing archived yet.")}</p>}
                 {batches.map((b) => {
                   const files = journalFiles(b);
                   return (
                     <div className="card" key={b.batch_id}>
                       <div className="card-h">
-                        {new Date(b.created_at * 1000).toLocaleString()} <span className="muted">· {files.length} file(s){b.label ? ` · ${b.label}` : ""}</span>
-                        {b.undone ? <span className="tag">undone</span> : <button className="link" onClick={() => undo(b.batch_id)}>Undo</button>}
+                        {new Date(b.created_at * 1000).toLocaleString(dateLocale())} <span className="muted">· {tp("{n} file|{n} files", files.length)}{b.label ? ` · ${b.label}` : ""}</span>
+                        {b.undone ? <span className="tag">{t("undone")}</span> : <button className="link" onClick={() => undo(b.batch_id)}>{t("Undo")}</button>}
                       </div>
                       {files.slice(0, 5).map((m) => (
                         <div className="row-item" key={m.from}>
                           <span className="mono path" title={m.from}>{short(m.from)}</span>
-                          {!b.undone && b.moves.some((x) => x.from === m.from) && <button className="linklike" onClick={() => undoOne(b.batch_id, m.from)}>Restore this file</button>}
+                          {!b.undone && b.moves.some((x) => x.from === m.from) && <button className="linklike" onClick={() => undoOne(b.batch_id, m.from)}>{t("Restore this file")}</button>}
                         </div>
                       ))}
-                      {files.length > 5 && <div className="muted">…and {files.length - 5} more</div>}
+                      {files.length > 5 && <div className="muted">{t("…and {n} more", { n: files.length - 5 })}</div>}
                     </div>
                   );
                 })}
@@ -577,38 +581,38 @@ export function App() {
       )}
 
       <footer className="about">
-        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · local only; the only network use is the update button · <UpdateBox />
+        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · {t("local only; the only network use is the update button")} · <UpdateBox />
       </footer>
 
-      <ErrorBoundary label="search"><QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
+      <ErrorBoundary label={N_("search")}><QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
         onOpenProject={(p) => { setFocusProject(p); setQuery(""); setTab("projects"); }} /></ErrorBoundary>
 
       {selected.size > 0 && !plan && (
         <div className="bar">
           <div className="bar-text">
             <span role="status">
-              {selected.size} file(s) selected
-              {hiddenSelected > 0 && <span className="warn"> · {hiddenSelected} not shown on this tab</span>}
+              {tp("{n} file selected|{n} files selected", selected.size)}
+              {hiddenSelected > 0 && <span className="warn"> · {t("{n} not shown on this tab", { n: hiddenSelected })}</span>}
             </span>
-            <span className="bar-note">Moves to {archiveLabel}. Nothing is deleted; undo anytime.</span>
+            <span className="bar-note">{t("Moves to {where}. Nothing is deleted; undo anytime.", { where: archiveLabel })}</span>
           </div>
-          <button onClick={() => { setSelected(new Set()); setKept(new Map()); setRuled(new Map()); }}>Clear</button>
-          <button className="primary" onClick={previewArchive}>Preview archive…</button>
+          <button onClick={() => { setSelected(new Set()); setKept(new Map()); setRuled(new Map()); }}>{t("Clear")}</button>
+          <button className="primary" onClick={previewArchive}>{t("Preview archive…")}</button>
         </div>
       )}
 
       {plan && (
         <PreviewModal onClose={() => { if (!busy) setPlan(null); }}>
-          <h2>Preview: nothing has moved yet</h2>
-          <p className="muted">{plan.moves.length} file(s), {human(plan.total_bytes)} will be moved to <span className="mono">{archiveLabel}</span>. Nothing is deleted, and you can undo this.</p>
+          <h2>{t("Preview: nothing has moved yet")}</h2>
+          <p className="muted">{t("{files}, {size} will be moved to {where}. Nothing is deleted, and you can undo this.", { files: tp("{n} file|{n} files", plan.moves.length), size: human(plan.total_bytes), where: archiveLabel })}</p>
           <div className="scroll">
             {plan.moves.map((m) => <div key={m.from} className="mono path" title={m.from}>{short(m.from)}</div>)}
-            {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>Skipped {short(r.path)}: {r.reason}</div>)}
+            {plan.rejected.map((r) => <div key={r.path} className="mono path warn" title={r.path}>{t("Skipped {path}: {why}", { path: short(r.path), why: tb(r.reason) })}</div>)}
           </div>
           <div className="row end">
-            <button onClick={() => setPlan(null)} disabled={busy}>Cancel</button>
+            <button onClick={() => setPlan(null)} disabled={busy}>{t("Cancel")}</button>
             <button className="primary" disabled={busy || plan.moves.length === 0} onClick={confirmArchive}>
-              {busy ? "Moving…" : `Move ${plan.moves.length} file(s)`}
+              {busy ? t("Moving…") : t("Move {files}", { files: tp("{n} file|{n} files", plan.moves.length) })}
             </button>
           </div>
         </PreviewModal>
@@ -642,7 +646,7 @@ function PreviewModal(props: { onClose: () => void; children: React.ReactNode })
     return () => { document.removeEventListener("keydown", onKey); opener?.focus?.(); };
   }, []);
   return (
-    <div className="modal-bg" role="dialog" aria-modal="true" aria-label="Archive preview">
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-label={t("Archive preview")}>
       <div className="modal" ref={ref} tabIndex={-1}>{props.children}</div>
     </div>
   );
@@ -656,7 +660,7 @@ function TabBtn(props: { id: Tab; tab: Tab; set: (t: Tab) => void; n?: number; c
   );
 }
 const fmtDate = (secs: number) =>
-  new Date(secs * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  new Date(secs * 1000).toLocaleDateString(dateLocale(), { year: "numeric", month: "short", day: "numeric" });
 
 function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; note?: string; lockedReason?: string; keep?: boolean; onKeep?: () => void; mtime?: number }) {
   const short = useShort();
@@ -671,18 +675,18 @@ function PathRow(props: { p: string; checked?: boolean; onToggle?: () => void; n
           onChange={props.onToggle}
           disabled={!!props.lockedReason}
           title={props.lockedReason}
-          aria-label={props.lockedReason ? `${props.p} (kept: ${props.lockedReason})` : `Select ${props.p}`}
+          aria-label={props.lockedReason ? t("{path} (kept: {why})", { path: props.p, why: props.lockedReason }) : t("Select {path}", { path: props.p })}
         />
       )}
       <div className="pinfo" title={props.p}>
         <div className="pname">{name}</div>
         {dir && <div className="pdir mono">{shortenDir(dir)}</div>}
       </div>
-      {props.keep && <span className="tag keep">Keep</span>}
-      {props.mtime !== undefined && <span className="muted pdate" title="Last modified">{fmtDate(props.mtime)}</span>}
+      {props.keep && <span className="tag keep">{t("Keep")}</span>}
+      {props.mtime !== undefined && <span className="muted pdate" title={t("Last modified")}>{fmtDate(props.mtime)}</span>}
       {props.note && <span className="muted">{props.note}</span>}
-      {props.onKeep && !props.keep && <button className="link" onClick={props.onKeep}>Keep this one</button>}
-      <button className="link" title={`Show in ${fileManagerName(os)}`} onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>Reveal</button>
+      {props.onKeep && !props.keep && <button className="link" onClick={props.onKeep}>{t("Keep this one")}</button>}
+      <button className="link" title={t("Show in {app}", { app: fileManagerName(os) })} onClick={() => invoke("reveal_in_finder", { path: props.p }).catch(() => {})}>{t("Reveal")}</button>
     </div>
   );
 }
@@ -705,25 +709,25 @@ function useEta(p: Progress | null): string {
   if (secs < 2 || read <= 0 || share < 0.05) return "";
   const left = (p.bytes_total - p.bytes_done) / (read / secs);
   if (!isFinite(left) || left < 3) return "";
-  return left < 90 ? ` · about ${Math.round(left)}s left` : ` · about ${Math.round(left / 60)} min left`;
+  return left < 90 ? ` · ${t("about {n}s left", { n: Math.round(left) })}` : ` · ${t("about {n} min left", { n: Math.round(left / 60) })}`;
 }
 
 function ProgressBar({ p, cancelling }: { p: Progress | null; cancelling: boolean }) {
   const etaText = useEta(p);
-  let label = "Starting…";
+  let label = t("Starting…");
   let pct: number | null = null; // null = indeterminate
   if (p) {
     if (p.phase === "walking") {
-      label = `Looking through folders… ${p.files_found.toLocaleString()} files found`;
+      label = t("Looking through folders… {n} files found", { n: p.files_found });
     } else if (p.phase === "hashing_quick" || p.phase === "hashing_full") {
       pct = p.bytes_total > 0 ? Math.min(100, (p.bytes_done / p.bytes_total) * 100) : 100;
-      const what = p.phase === "hashing_quick" ? "Comparing files" : "Verifying identical content";
-      label = `${what}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} files${etaText}`;
+      const what = p.phase === "hashing_quick" ? t("Comparing files") : t("Verifying identical content");
+      label = t("{what}: {done} of {total} files", { what, done: p.done, total: p.total }) + etaText;
     } else if (p.phase === "analyzing") {
-      label = "Finishing up…";
+      label = t("Finishing up…");
     }
   }
-  if (cancelling) label = "Stopping… (saving the work already done)";
+  if (cancelling) label = t("Stopping… (saving the work already done)");
   return (
     <div className="progress" role="status" aria-live="polite">
       <div className="progress-label">{label}</div>

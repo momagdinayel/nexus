@@ -5,10 +5,10 @@ import { visibleSlice } from "./paging";
 import { useShort } from "./InfoContext";
 import { humanBytes } from "./home";
 import { agoLabel } from "./hub";
-import { T, num, t, tp } from "./i18n";
+import { num, t, T, tb, tp } from "./i18n";
 import { asDiskMap, asTidy, boxStrength, breadcrumb, mapHeadline, parentWithin, sharePercent, tidyHeadline, tidyKindLabel, tidyNote, type DiskMapView, type TidyReport } from "./v5";
 
-const msg = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "");
+const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 const cancelled = (e: unknown) => String(e).includes("cancelled");
 async function cancel() { try { await invoke("scan_cancel"); } catch { /* ignore */ } }
 

@@ -1,5 +1,6 @@
 import { createElement, Fragment, useSyncExternalStore, type ReactNode } from "react";
 import { AR } from "./lang/ar";
+import { PATTERNS } from "./backendText";
 
 // Two languages: English (the source text itself is the key) and Arabic (right-to-left).
 //
@@ -62,6 +63,10 @@ export function initLang(): Lang {
   return current;
 }
 
+/** Marks a sentence that lives in a data table (a rule's label, a theme's name) so the translation
+ *  check finds it. It returns the text unchanged; the screen then draws it with `t(...)`. */
+export const N_ = (s: string): string => s;
+
 /** Test hook: use another catalogue (or the real one again). */
 export function __useCatalogue(c: Catalogue | null): void { catalogue = c ?? AR; }
 
@@ -80,10 +85,22 @@ export function num(n: number): string {
   try { return n.toLocaleString(current === "ar" ? "ar-u-nu-latn" : undefined); } catch { return String(n); }
 }
 
+/** In Arabic a value dropped into a sentence (a path, a size, a name) is wrapped in invisible
+ *  direction marks, so Latin text and digits keep their own order and do not shuffle the words
+ *  around them. English text is left exactly as it is. */
+const FSI = "\u2068", PDI = "\u2069";
+
 function fill(s: string, vars?: Record<string, string | number>): string {
   if (!vars) return s;
+  const wrap = (v: string) => (current === "ar" && v ? FSI + v + PDI : v);
   // One pass over the template, so a value that itself contains "{x}" is never expanded again.
-  return s.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k: string) => (Object.prototype.hasOwnProperty.call(vars, k) ? (typeof vars[k] === "number" ? num(vars[k] as number) : String(vars[k])) : m));
+  return s.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k: string) => (Object.prototype.hasOwnProperty.call(vars, k) ? wrap(typeof vars[k] === "number" ? num(vars[k] as number) : String(vars[k])) : m));
+}
+
+/** The language tag for dates and numbers: Arabic words with Latin digits (paths, sizes and dates in
+ *  this app are Latin; mixing digit systems in one line is harder to read than either). */
+export function dateLocale(): string | undefined {
+  return current === "ar" ? "ar-u-nu-latn" : undefined;
 }
 
 function lookup(key: string): string | PluralForms | undefined {
@@ -109,6 +126,29 @@ export function tp(key: string, n: number, vars?: Record<string, string | number
   }
   const [one, other] = key.split("|");
   return fill(n === 1 || !other ? one : other, all);
+}
+
+/** Translate a sentence written by the program's own core (an error, a reason, a rule's title). Known
+ *  sentences are translated, including ones with a value in them; anything else is shown exactly as
+ *  it came, never hidden or guessed at. A value inside a sentence (a folder, a number) is kept as is. */
+export function tb(text: string): string {
+  if (typeof text !== "string") return "";
+  if (current !== "ar" || text === "") return text;
+  if (Object.prototype.hasOwnProperty.call(catalogue, text)) return t(text);
+  for (const [re, template, names] of PATTERNS) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const vars: Record<string, string | number> = {};
+    let count: number | null = null;
+    names.forEach((raw, i) => {
+      const name = raw.replace("#", "");
+      const value = m[i + 1] ?? "";
+      // "n#" is the count that picks the plural form; "x#" is itself a sentence from the core
+      if (raw === "n#") { count = Number(value); vars.n = count; } else vars[name] = raw.endsWith("#") ? tb(value) : value;
+    });
+    return count !== null ? tp(template, count, vars) : t(template, vars);
+  }
+  return text;
 }
 
 const RICH = /<(b|code|i)>([\s\S]*?)<\/\1>/g;

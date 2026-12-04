@@ -1,3 +1,4 @@
+import { t, tp } from "./i18n";
 import { agoLabel, sortProjects, type ProjectCard } from "./hub";
 
 export interface HomeSummary {
@@ -40,21 +41,21 @@ export function humanBytes(n: number): string {
 
 /** The "rules" line. Says plainly when nothing is switched on, instead of "0 waiting". */
 export function rulesLine(h: HomeSummary): { text: string; action: boolean } {
-  if (h.problems.length > 0) return { text: "Your rules have a problem, so nothing is being checked.", action: true };
-  if (h.watching === 0) return { text: "No auto-organize rules are switched on.", action: true };
-  if (h.pending_files === 0) return { text: `Nothing is waiting. ${plural(h.watching, "folder")} watched.`, action: false };
-  return { text: `${plural(h.pending_files, "file")} (${humanBytes(h.pending_bytes)}) waiting to be organized.`, action: true };
+  if (h.problems.length > 0) return { text: t("Your rules have a problem, so nothing is being checked."), action: true };
+  if (h.watching === 0) return { text: t("No auto-organize rules are switched on."), action: true };
+  if (h.pending_files === 0) return { text: t("Nothing is waiting. {folders} watched.", { folders: tp("{n} folder|{n} folders", h.watching) }), action: false };
+  return { text: t("{files} ({size}) waiting to be organized.", { files: tp("{n} file|{n} files", h.pending_files), size: humanBytes(h.pending_bytes) }), action: true };
 }
 
 /** The "archive" line, from what the journals say is still in it. */
 export function archiveLine(h: HomeSummary, now: number): string {
   const a = h.archive;
-  if (a.batches === 0) return "Nothing archived yet.";
+  if (a.batches === 0) return t("Nothing archived yet.");
   const held = a.files_in_archive === 0
-    ? "Everything archived has been restored."
-    : `${plural(a.files_in_archive, "file")} (${humanBytes(a.bytes_in_archive)}) in the archive.`;
+    ? t("Everything archived has been restored.")
+    : t("{files} ({size}) in the archive.", { files: tp("{n} file|{n} files", a.files_in_archive), size: humanBytes(a.bytes_in_archive) });
   const last = a.last_batch_at != null
-    ? ` Last move ${agoLabel(a.last_batch_at, now)}${a.last_label ? `: ${a.last_label}` : ""}.`
+    ? " " + (a.last_label ? t("Last move {when}: {what}.", { when: agoLabel(a.last_batch_at, now), what: a.last_label }) : t("Last move {when}.", { when: agoLabel(a.last_batch_at, now) }))
     : "";
   return held + last;
 }

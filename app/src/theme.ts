@@ -1,3 +1,4 @@
+import { N_ } from "./i18n";
 /**
  * Theme: the user's choice is "system" (follow the OS), "light" or "dark". It is stored in
  * localStorage and applied as `data-theme` on <html> (see the inline script in index.html,
@@ -28,7 +29,8 @@ export function nextChoice(c: ThemeChoice): ThemeChoice {
 }
 
 export function choiceLabel(c: ThemeChoice): string {
-  return c === "system" ? "Match system" : c === "light" ? "Light" : "Dark";
+  // The English text is the translation key; callers draw it through t().
+  return c === "system" ? N_("Match system") : c === "light" ? N_("Light") : N_("Dark");
 }
 
 export function readChoice(storage: Pick<Storage, "getItem"> | undefined): ThemeChoice {

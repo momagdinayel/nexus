@@ -1,11 +1,12 @@
 import type { DupeGroup, Project } from "./types";
+import { N_ } from "./i18n";
 
 export type KeepRule = "oldest" | "shortest" | "project";
 
 export const KEEP_RULES: { id: KeepRule; label: string; hint: string }[] = [
-  { id: "oldest", label: "Keep the oldest copy", hint: "By modified time. Copying can reset dates, so check the preview." },
-  { id: "shortest", label: "Keep the shortest path", hint: "Usually the copy closest to the top of a folder tree." },
-  { id: "project", label: "Keep the copy inside a project", hint: "Only when exactly one copy sits inside a project folder." },
+  { id: "oldest", label: N_("Keep the oldest copy"), hint: N_("By modified time. Copying can reset dates, so check the preview.") },
+  { id: "shortest", label: N_("Keep the shortest path"), hint: N_("Usually the copy closest to the top of a folder tree.") },
+  { id: "project", label: N_("Keep the copy inside a project"), hint: N_("Only when exactly one copy sits inside a project folder.") },
 ];
 
 export interface KeepContext {

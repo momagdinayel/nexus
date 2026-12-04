@@ -8,6 +8,9 @@ const CAT: Catalogue = {
   "Compares the <b>content</b> only": "يقارن <b>المحتوى</b> فقط",
 };
 
+/** The text with the invisible direction marks removed, to compare the words themselves. */
+const plain = (x: string) => x.replace(/[\u2066-\u2069]/g, "");
+
 beforeEach(() => { __useCatalogue(CAT); setLang("en"); });
 afterEach(() => { __useCatalogue(null); setLang("en"); });
 
@@ -44,7 +47,7 @@ describe("t", () => {
     expect(t("Hello {name}", {})).toBe("Hello {name}");
     expect(t("Hello {name}")).toBe("Hello {name}");
     setLang("ar");
-    expect(t("Hello {name}", { name: "سامي" })).toBe("مرحبا سامي");
+    expect(plain(t("Hello {name}", { name: "سامي" }))).toBe("مرحبا سامي");
   });
   it("a value that looks like a placeholder is never expanded again", () => {
     expect(t("Hello {name}", { name: "{name}" })).toBe("Hello {name}");
@@ -59,7 +62,7 @@ describe("t", () => {
     setLang("ar");
     expect(num(1234567)).toMatch(/^1[,٬.]234[,٬.]567$/);
     expect(num(NaN)).toBe("NaN");
-    expect(t("{n} things", { n: 12000 })).toMatch(/12[,٬.]000 things/);
+    expect(plain(t("{n} things", { n: 12000 }))).toMatch(/12[,٬.]000 things/);
   });
 });
 
@@ -73,20 +76,20 @@ describe("tp (plurals)", () => {
   it("a one-form key never prints 'undefined'", () => { expect(tp("{n} item", 5)).toBe("5 item"); });
   it("Arabic has six forms and each count gets the right one", () => {
     setLang("ar");
-    expect(tp("{n} file|{n} files", 0)).toBe("لا ملفات");
-    expect(tp("{n} file|{n} files", 1)).toBe("ملف واحد");
-    expect(tp("{n} file|{n} files", 2)).toBe("ملفان");
-    expect(tp("{n} file|{n} files", 3)).toBe("3 ملفات");
-    expect(tp("{n} file|{n} files", 10)).toBe("10 ملفات");
-    expect(tp("{n} file|{n} files", 11)).toBe("11 ملفًا");
-    expect(tp("{n} file|{n} files", 99)).toBe("99 ملفًا");
-    expect(tp("{n} file|{n} files", 100)).toBe("100 ملف");
-    expect(tp("{n} file|{n} files", 102)).toBe("102 ملف");
+    expect(plain(tp("{n} file|{n} files", 0))).toBe("لا ملفات");
+    expect(plain(tp("{n} file|{n} files", 1))).toBe("ملف واحد");
+    expect(plain(tp("{n} file|{n} files", 2))).toBe("ملفان");
+    expect(plain(tp("{n} file|{n} files", 3))).toBe("3 ملفات");
+    expect(plain(tp("{n} file|{n} files", 10))).toBe("10 ملفات");
+    expect(plain(tp("{n} file|{n} files", 11))).toBe("11 ملفًا");
+    expect(plain(tp("{n} file|{n} files", 99))).toBe("99 ملفًا");
+    expect(plain(tp("{n} file|{n} files", 100))).toBe("100 ملف");
+    expect(plain(tp("{n} file|{n} files", 102))).toBe("102 ملف");
   });
   it("an untranslated plural falls back to the English forms", () => {
     setLang("ar");
-    expect(tp("{n} cat|{n} cats", 1)).toBe("1 cat");
-    expect(tp("{n} cat|{n} cats", 4)).toBe("4 cats");
+    expect(plain(tp("{n} cat|{n} cats", 1))).toBe("1 cat");
+    expect(plain(tp("{n} cat|{n} cats", 4))).toBe("4 cats");
   });
 });
 

@@ -11,6 +11,11 @@
       try {
         var c = localStorage.getItem("nexus.theme");
         document.documentElement.setAttribute("data-theme", c === "light" || c === "dark" ? c : "system");
+        // Same rule as detectLang() in src/i18n.tsx: a saved choice, else the system language, else English.
+        var l = localStorage.getItem("nexus.lang");
+        if (l !== "ar" && l !== "en") { var sys = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]); l = "en"; for (var i = 0; i < sys.length; i++) { var b = String(sys[i]).toLowerCase().split("-")[0]; if (b === "ar" || b === "en") { l = b; break; } } }
+        document.documentElement.setAttribute("lang", l);
+        document.documentElement.setAttribute("dir", l === "ar" ? "rtl" : "ltr");
       } catch (e) {
         document.documentElement.setAttribute("data-theme", "system");
       }

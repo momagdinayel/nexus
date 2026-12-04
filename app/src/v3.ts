@@ -1,4 +1,5 @@
-import { humanBytes, plural } from "./home";
+import { humanBytes } from "./home";
+import { N_, t, tp } from "./i18n";
 import { agoLabel } from "./hub";
 
 export type Risk = "at_risk" | "unknown" | "watch" | "ok";
@@ -13,10 +14,10 @@ export interface ProfileView { name: string; folders: string[]; schedule: Schedu
 export interface Settings { secret_scan_enabled: boolean; weekly_summary_enabled: boolean; last_summary_week: number | null }
 
 export const RISK_LABEL: Record<Risk, string> = {
-  at_risk: "Only on this computer",
-  unknown: "Could not check",
-  watch: "Worth a look",
-  ok: "Has another copy",
+  at_risk: N_("Only on this computer"),
+  unknown: N_("Could not check"),
+  watch: N_("Worth a look"),
+  ok: N_("Has another copy"),
 };
 
 /** Counts per verdict, for the headline. Always has every key. */
@@ -27,14 +28,14 @@ export function riskCounts(items: BackupItem[]): Record<Risk, number> {
 }
 
 export function backupHeadline(items: BackupItem[]): string {
-  if (items.length === 0) return "No projects in the last scan.";
+  if (items.length === 0) return t("No projects in the last scan.");
   const c = riskCounts(items);
-  if (c.at_risk === 0 && c.unknown === 0 && c.watch === 0) return "Every project has another copy and nothing waiting to be saved.";
+  if (c.at_risk === 0 && c.unknown === 0 && c.watch === 0) return t("Every project has another copy and nothing waiting to be saved.");
   const parts: string[] = [];
-  if (c.at_risk > 0) parts.push(`${plural(c.at_risk, "project")} may exist only on this computer`);
-  if (c.watch > 0) parts.push(`${c.watch} worth a look`);
-  if (c.unknown > 0) parts.push(`${c.unknown} could not be checked`);
-  return parts.join(", ") + ".";
+  if (c.at_risk > 0) parts.push(tp("{n} project may exist only on this computer|{n} projects may exist only on this computer", c.at_risk));
+  if (c.watch > 0) parts.push(t("{n} worth a look", { n: c.watch }));
+  if (c.unknown > 0) parts.push(t("{n} could not be checked", { n: c.unknown }));
+  return parts.join(t(", ")) + ".";
 }
 
 /** Pictures in a group that archiving would free, if all but the first (biggest) were archived. */
@@ -44,12 +45,12 @@ export function imageGroupSavings(g: ImageGroup): number {
 
 export function imageHeadline(r: ImageReport): string {
   if (r.groups.length === 0) {
-    const looked = `No look-alike pictures among ${plural(r.images_checked, "picture")}`;
+    const looked = t("No look-alike pictures among {pictures}", { pictures: tp("{n} picture|{n} pictures", r.images_checked) });
     // Never say "none found" about pictures that were not looked at.
-    return r.images_unsupported > 0 ? `${looked} that NEXUS can open. ${plural(r.images_unsupported, "photo")} in HEIC or camera RAW formats were not checked.` : `${looked}.`;
+    return r.images_unsupported > 0 ? t("{looked} that NEXUS can open.", { looked }) + " " + tp("{n} photo in HEIC or camera RAW formats was not checked.|{n} photos in HEIC or camera RAW formats were not checked.", r.images_unsupported) : `${looked}.`;
   }
   const total = r.groups.reduce((s, g) => s + imageGroupSavings(g), 0);
-  return `${plural(r.groups.length, "group")} of look-alike pictures; the extra copies take ${humanBytes(total)}.`;
+  return t("{groups} of look-alike pictures; the extra copies take {size}.", { groups: tp("{n} group|{n} groups", r.groups.length), size: humanBytes(total) });
 }
 
 /** "1920 × 1080" with a real multiplication sign. */
@@ -57,7 +58,7 @@ export const dims = (m: { width: number; height: number }) => `${m.width} × ${m
 
 /** Group label: how sure we are. Never claims more than the hash can say. */
 export function imageGroupLabel(g: ImageGroup): string {
-  return g.looks_identical ? "Look identical" : "Look alike (not exactly the same)";
+  return g.looks_identical ? t("Look identical") : t("Look alike (not exactly the same)");
 }
 
 /** Findings grouped by file, for display; stable order, empty-safe. */
@@ -73,18 +74,18 @@ export function groupFindings(findings: Finding[]): { path: string; items: Findi
 }
 
 export function leakHeadline(r: LeakReport): string {
-  if (r.findings.length === 0) return `No likely secrets in ${plural(r.files_checked, "file")}. This is a hint, not a guarantee.`;
+  if (r.findings.length === 0) return t("No likely secrets in {files}. This is a hint, not a guarantee.", { files: tp("{n} file|{n} files", r.files_checked) });
   const files = new Set(r.findings.map((f) => f.path)).size;
-  return `${plural(r.findings.length, "possible secret")} in ${plural(files, "file")}${r.truncated ? " (more exist than are shown)" : ""}. Values are never shown.`;
+  return t("{secrets} in {files}{more}. Values are never shown.", { secrets: tp("{n} possible secret|{n} possible secrets", r.findings.length), files: tp("{n} file|{n} files", files), more: r.truncated ? " " + t("(more exist than are shown)") : "" });
 }
 
-export const SCHEDULE_LABEL: Record<Schedule, string> = { off: "Manual only", daily: "Re-scan every day", weekly: "Re-scan every week" };
+export const SCHEDULE_LABEL: Record<Schedule, string> = { off: N_("Manual only"), daily: N_("Re-scan every day"), weekly: N_("Re-scan every week") };
 
 export function profileLine(p: ProfileView, now: number): string {
   const n = p.folders.length;
-  const base = `${plural(n, "folder")}`;
-  const last = p.last_scanned == null ? "never scanned" : `scanned ${agoLabel(p.last_scanned, now)}`;
-  const miss = p.missing.length > 0 ? ` · ${plural(p.missing.length, "folder")} not found` : "";
+  const base = `${tp("{n} folder|{n} folders", n)}`;
+  const last = p.last_scanned == null ? t("never scanned") : t("scanned {when}", { when: agoLabel(p.last_scanned, now) });
+  const miss = p.missing.length > 0 ? " · " + tp("{n} folder not found|{n} folders not found", p.missing.length) : "";
   return `${base} · ${last}${miss}`;
 }
 
@@ -93,8 +94,8 @@ export const cleanProfileName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/
 
 /** Can this profile be saved from what is in the form? Returns the reason it cannot. */
 export function profileProblem(name: string, folders: string[]): string | null {
-  if (cleanProfileName(name) === "") return "Give the profile a name.";
-  if (folders.length === 0) return "Add at least one folder first.";
+  if (cleanProfileName(name) === "") return t("Give the profile a name.");
+  if (folders.length === 0) return t("Add at least one folder first.");
   return null;
 }
 
@@ -174,11 +175,11 @@ export function undoFailureNote(failed: { reason: string }[]): string {
   const n = failed.length;
   const has = (re: RegExp) => failed.some((f) => re.test(f.reason));
   const causes: string[] = [];
-  if (has(/already exists/i)) causes.push("a file is already in the original place");
-  if (has(/missing/i)) causes.push("the archived copy is missing (removed outside NEXUS)");
-  if (has(/size NEXUS recorded|not a plain file/i)) causes.push("the archived file was changed, so it was left alone");
-  if (causes.length === 0) causes.push("see the reason shown for the file");
+  if (has(/already exists/i)) causes.push(t("a file is already in the original place"));
+  if (has(/missing/i)) causes.push(t("the archived copy is missing (removed outside NEXUS)"));
+  if (has(/size NEXUS recorded|not a plain file/i)) causes.push(t("the archived file was changed, so it was left alone"));
+  if (causes.length === 0) causes.push(t("see the reason shown for the file"));
   const first = causes.join("; ").replace(/^./, (c) => c.toUpperCase());
-  const keep = has(/missing/i) && failed.every((f) => /missing/i.test(f.reason)) ? "" : " They stay where they are.";
-  return `${n} could not be restored. ${first}.${keep}`;
+  const keep = has(/missing/i) && failed.every((f) => /missing/i.test(f.reason)) ? "" : " " + t("They stay where they are.");
+  return `${tp("{n} could not be restored.|{n} could not be restored.", n)} ${first}.${keep}`;
 }

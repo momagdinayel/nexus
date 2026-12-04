@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t } from "./i18n";
 import { moreLabel, nextShown, PAGE_SIZE, resetShown, revealShown, visibleSlice } from "./paging";
 
 /**
@@ -23,8 +24,8 @@ export function MoreBar({ shown, total, setShown, note }: { shown: number; total
     <div className="more row between">
       <span className="muted">{label}.{note ? ` ${note}` : ""}</span>
       <span className="row">
-        <button onClick={() => setShown(nextShown(shown, total))}>Show {Math.min(PAGE_SIZE, total - shown).toLocaleString()} more</button>
-        <button onClick={() => setShown(total)}>Show all</button>
+        <button onClick={() => setShown(nextShown(shown, total))}>{t("Show {n} more", { n: Math.min(PAGE_SIZE, total - shown) })}</button>
+        <button onClick={() => setShown(total)}>{t("Show all")}</button>
       </span>
     </div>
   );

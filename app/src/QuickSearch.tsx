@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useShort } from "./InfoContext";
 import { withLists } from "./v3";
 import { cleanQuery, moveIndex, searchable, searchRows, type SearchResult } from "./v2";
+import { t, tb } from "./i18n";
 import { humanBytes } from "./home";
 
 const nameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
@@ -36,12 +37,12 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
     if (!open) return;
     if (!searchable(q)) { setRes(null); setErr(null); return; }
     const mine = ++seq.current;
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       invoke<SearchResult>("search", { query: cleanQuery(q) })
         .then((r) => { if (mine === seq.current) { setRes(withLists<SearchResult>(r, ["files", "projects"])); setErr(null); setIdx(0); } })
-        .catch((e) => { if (mine === seq.current) { setRes(null); setErr(String(e).replace(/^Error:\s*/, "")); } });
+        .catch((e) => { if (mine === seq.current) { setRes(null); setErr(tb(String(e).replace(/^Error:\s*/, ""))); } });
     }, 120);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   }, [q, open]);
 
   const rows = useMemo(() => (res ? searchRows(res, nameOf) : []), [res]);
@@ -52,13 +53,13 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
     try {
       if (r.kind === "project") { onOpenProject(r.path); onClose(); }
       else { await invoke("reveal_known", { path: r.path }); onClose(); }
-    } catch (e) { setErr(String(e).replace(/^Error:\s*/, "")); }
+    } catch (e) { setErr(tb(String(e).replace(/^Error:\s*/, ""))); }
   }
 
   if (!open) return null;
   return (
     <div className="qs-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="qs" ref={box} role="dialog" aria-modal="true" aria-label="Quick search" onKeyDown={(e) => {
+      <div className="qs" ref={box} role="dialog" aria-modal="true" aria-label={t("Quick search")} onKeyDown={(e) => {
         // Keep Tab inside the dialog: the page behind it is not reachable while it is open.
         if (e.key !== "Tab") return;
         const items = box.current?.querySelectorAll<HTMLElement>("input, button, [tabindex]:not([tabindex='-1'])");
@@ -68,8 +69,8 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }}>
         <input
-          ref={input} className="qs-input" value={q} placeholder="Find a file or project from your last scan…"
-          aria-label="Search" aria-controls="qs-list" aria-activedescendant={rows[idx] ? `qs-${idx}` : undefined}
+          ref={input} className="qs-input" value={q} placeholder={t("Find a file or project from your last scan…")}
+          aria-label={t("Search")} aria-controls="qs-list" aria-activedescendant={rows[idx] ? `qs-${idx}` : undefined}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.preventDefault(); onClose(); }
@@ -78,14 +79,14 @@ export function QuickSearch({ open, onClose, onOpenProject }: {
             else if (e.key === "Enter") { e.preventDefault(); act(idx); }
           }}
         />
-        <div className="qs-hint muted">Enter: show in folder (a project opens its card) · Esc: close · searches names only</div>
+        <div className="qs-hint muted">{t("Enter: show in folder (a project opens its card) · Esc: close · searches names only")}</div>
         {err && <p className="warn" role="alert">{err}</p>}
-        {searchable(q) && !err && res && rows.length === 0 && <p className="muted">Nothing matches “{cleanQuery(q)}”.</p>}
+        {searchable(q) && !err && res && rows.length === 0 && <p className="muted">{t("Nothing matches “{q}”.", { q: cleanQuery(q) })}</p>}
         <ul id="qs-list" role="listbox" className="qs-list">
           {rows.map((r, i) => (
             <li key={r.kind + r.path} id={`qs-${i}`} role="option" aria-selected={i === idx}
                 className={i === idx ? "on" : ""} onMouseMove={() => setIdx(i)} onClick={() => act(i)}>
-              <span className="tag">{r.kind === "project" ? "project" : "file"}</span>
+              <span className="tag">{r.kind === "project" ? t("project") : t("file")}</span>
               <span className="qs-name">{r.label}</span>
               <span className="mono muted qs-path" title={r.path}>{short(r.path)}</span>
               {r.kind === "file" && <span className="muted">{humanBytes(r.size)}</span>}

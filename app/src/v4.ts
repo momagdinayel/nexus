@@ -1,3 +1,5 @@
+import { N_, t, tp } from "./i18n";
+
 // Helpers for the v0.4 screens: verify a copy, "where did my file go?", rebuildable folders.
 // Every reply is normalised first (the interface never trusts the shape of what it is given), and
 // every sentence is built here, where it is tested.
@@ -46,24 +48,25 @@ export function asVerify(v: unknown): VerifyReport | null {
 }
 
 export function verifyHeadline(r: VerifyReport): string {
-  if (r.identical) return `The copy matches: all ${r.same.toLocaleString()} ${r.same === 1 ? "file is" : "files are"} identical, nothing is missing and nothing extra.`;
+  if (r.identical) return t("The copy matches: all {files} identical, nothing is missing and nothing extra.", { files: tp("{n} file is|{n} files are", r.same) });
   const parts: string[] = [];
-  if (r.missing.length) parts.push(`${r.missing.length.toLocaleString()}${r.truncated ? "+" : ""} missing from the copy`);
-  if (r.different.length) parts.push(`${r.different.length.toLocaleString()} different`);
-  if (r.extra.length) parts.push(`${r.extra.length.toLocaleString()} only in the copy`);
-  if (r.unchecked.length) parts.push(`${r.unchecked.length.toLocaleString()} could not be checked`);
-  let s = parts.length ? `The copy does not match: ${parts.join(", ")}.` : "No differences were found.";
-  if (r.unreadable_folders.length) s += ` ${r.unreadable_folders.length} folder${r.unreadable_folders.length === 1 ? "" : "s"} could not be read, so this answer may be incomplete.`;
+  const more = r.truncated ? "+" : "";
+  if (r.missing.length) parts.push(t("{n} missing from the copy", { n: String(r.missing.length.toLocaleString()) + more }));
+  if (r.different.length) parts.push(t("{n} different", { n: r.different.length }));
+  if (r.extra.length) parts.push(t("{n} only in the copy", { n: r.extra.length }));
+  if (r.unchecked.length) parts.push(t("{n} could not be checked", { n: r.unchecked.length }));
+  let s = parts.length ? t("The copy does not match: {list}.", { list: parts.join(t(", ")) }) : t("No differences were found.");
+  if (r.unreadable_folders.length) s += " " + tp("{n} folder could not be read, so this answer may be incomplete.|{n} folders could not be read, so this answer may be incomplete.", r.unreadable_folders.length);
   return s;
 }
 
 /** The lists in the order a person wants to read them: what is wrong with the copy first. */
 export function verifySections(r: VerifyReport): { id: string; title: string; items: Difference[] }[] {
   return [
-    { id: "missing", title: "Missing from the copy", items: r.missing },
-    { id: "different", title: "Different content", items: r.different },
-    { id: "unchecked", title: "Could not be checked", items: r.unchecked },
-    { id: "extra", title: "Only in the copy", items: r.extra },
+    { id: "missing", title: N_("Missing from the copy"), items: r.missing },
+    { id: "different", title: N_("Different content"), items: r.different },
+    { id: "unchecked", title: N_("Could not be checked"), items: r.unchecked },
+    { id: "extra", title: N_("Only in the copy"), items: r.extra },
   ].filter((s) => s.items.length > 0);
 }
 
@@ -76,18 +79,18 @@ export const asArchivedHits = (v: unknown): ArchivedHit[] => list(v, hit);
 export function findHeadline(query: string, hits: ArchivedHit[]): string {
   const q = query.trim();
   if (!q) return "";
-  if (hits.length === 0) return `Nothing archived matches “${q.slice(0, 80)}”.`;
+  if (hits.length === 0) return t("Nothing archived matches “{q}”.", { q: q.slice(0, 80) });
   const gone = hits.filter((h) => h.missing).length;
-  const base = `${hits.length}${hits.length >= 200 ? "+" : ""} archived ${hits.length === 1 ? "file matches" : "files match"}.`;
-  return gone ? `${base} ${gone} ${gone === 1 ? "has" : "have"} no archived copy any more (removed outside NEXUS).` : base;
+  const base = tp("{n} archived file matches.|{n} archived files match.", hits.length).replace(/^(\S+)/, (m) => (hits.length >= 200 ? m + "+" : m));
+  return gone ? base + " " + tp("{n} has no archived copy any more (removed outside NEXUS).|{n} have no archived copy any more (removed outside NEXUS).", gone) : base;
 }
 
 const KINDS: Record<RebuildKind, string> = {
-  node_modules: "Node packages", rust_target: "Rust build", maven_target: "Maven build", python_venv: "Python environment",
-  gradle_build: "Gradle build", gradle_cache: "Gradle cache", js_build_output: "Web build output",
+  node_modules: N_("Node packages"), rust_target: N_("Rust build"), maven_target: N_("Maven build"), python_venv: N_("Python environment"),
+  gradle_build: N_("Gradle build"), gradle_cache: N_("Gradle cache"), js_build_output: N_("Web build output"),
 };
 // Own keys only: `"constructor" in KINDS` is true through the prototype chain.
-export const kindLabel = (k: string): string => (Object.prototype.hasOwnProperty.call(KINDS, k) ? KINDS[k as RebuildKind] : "Build folder");
+export const kindLabel = (k: string): string => t(Object.prototype.hasOwnProperty.call(KINDS, k) ? KINDS[k as RebuildKind] : N_("Build folder"));
 
 const item = (x: unknown): Rebuildable | null => {
   if (!isObj(x) || typeof x.path !== "string" || !x.path) return null;
@@ -103,15 +106,15 @@ export function asRebuildable(v: unknown): RebuildableReport | null {
 }
 
 export function idleLabel(days: number): string {
-  if (days < 1) return "touched today";
-  if (days < 60) return `idle ${days} day${days === 1 ? "" : "s"}`;
-  if (days < 730) return `idle ${Math.round(days / 30)} months`;
-  return `idle ${Math.round(days / 365)} years`;
+  if (days < 1) return t("touched today");
+  if (days < 60) return tp("idle {n} day|idle {n} days", days);
+  if (days < 730) return t("idle {n} months", { n: Math.round(days / 30) });
+  return t("idle {n} years", { n: Math.round(days / 365) });
 }
 
 export function rebuildableHeadline(r: RebuildableReport, bytesLabel: (n: number) => string): string {
-  if (r.items.length === 0) return "No rebuildable folders of that size in projects idle that long.";
-  return `${r.items.length}${r.truncated ? "+" : ""} folder${r.items.length === 1 ? "" : "s"}, ${bytesLabel(r.total_bytes)} that could be made again. NEXUS only lists them; it never deletes anything.`;
+  if (r.items.length === 0) return t("No rebuildable folders of that size in projects idle that long.");
+  return t("{folders}, {size} that could be made again. NEXUS only lists them; it never deletes anything.", { folders: tp("{n} folder|{n} folders", r.items.length).replace(/^(\S+)/, (m) => (r.truncated ? m + "+" : m)), size: bytesLabel(r.total_bytes) });
 }
 
 /** Bounds for the two filters: whole numbers, never negative, never absurd. */
