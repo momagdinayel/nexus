@@ -2246,7 +2246,8 @@ mod tests {
         // folders the scan did not cover, and odd text, are refused with a plain message
         for f in [json!(d.path()), json!("/"), json!(root.parent().unwrap().join("scan_other"))] {
             let e = call(&app, "disk_map_get", json!({ "folder": f })).unwrap_err().to_string();
-            assert!(e.contains("not part of the last scan"), "{f}: {e}");
+            // "/" is a root on Unix but not an absolute path on Windows, where it is refused earlier
+            assert!(e.contains("not part of the last scan") || (f == json!("/") && e.contains("not a folder NEXUS can show")), "{f}: {e}");
         }
         // text that is not even a plain absolute path is refused BEFORE it is looked up
         for f in [json!("relative"), json!("bad\u{0}path"), json!("line\nbreak"), json!("quote\"mark")] {
