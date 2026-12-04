@@ -1,12 +1,15 @@
 // Guards the translation: every sentence a person reads must go through t() / tp() / <T>, and every
 // such sentence must have an Arabic entry. A new English string with no Arabic entry fails the build.
 import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AR } from "./lang/ar";
 
-const SRC = new URL(".", import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows the pathname of a file URL is "/D:/a/..." and breaks.
+const SRC = fileURLToPath(new URL(".", import.meta.url));
 const files = (ext: RegExp) => readdirSync(SRC).filter((f) => ext.test(f) && !/\.test\./.test(f) && f !== "i18n.tsx" && f !== "main.tsx");
-const read = (f: string) => readFileSync(SRC + f, "utf8");
+const read = (f: string) => readFileSync(join(SRC, f), "utf8");
 
 /** Every string literal handed to t(...), tp(...), <T k="..."/>, in source order. */
 export function usedKeys(code: string): string[] {
