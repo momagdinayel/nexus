@@ -31,6 +31,7 @@ pub mod rebuildable;
 pub mod rules;
 pub mod secrets;
 pub mod similar;
+pub mod tidy;
 pub mod walk;
 
 pub use cache::HashCache;
@@ -57,6 +58,7 @@ pub use rules::{
 };
 pub use monitor::{check_now, Monitor, MonitorStatus};
 pub use rebuildable::{find_rebuildable, Kind as RebuildableKind, Rebuildable, RebuildableReport};
+pub use tidy::{find_tidy, tidy_headline, TidyItem, TidyKind, TidyReport, MAX_ITEMS as MAX_TIDY_ITEMS};
 pub use verify::{verify_copy, headline as verify_headline, Difference, VerifyReport, MAX_LISTED};
 
 #[doc(hidden)]
