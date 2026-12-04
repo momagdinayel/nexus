@@ -5964,10 +5964,10 @@ mod tidy_tests {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
         dir(&r, "a/b/c/d/e");
-        let rep = nexus_core::tidy::find_tidy_with_depth(&[r.clone()], &Arc::new(ScanControl::new()), 2).unwrap();
+        let rep = nexus_core::tidy::find_tidy_with_depth(std::slice::from_ref(&r), &Arc::new(ScanControl::new()), 2).unwrap();
         assert!(of(&rep, &r, TidyKind::EmptyFolder).is_empty(), "{rep:?}");
         assert!(!rep.unreadable_folders.is_empty(), "{rep:?}");
-        let ok = nexus_core::tidy::find_tidy_with_depth(&[r.clone()], &Arc::new(ScanControl::new()), 10).unwrap();
+        let ok = nexus_core::tidy::find_tidy_with_depth(std::slice::from_ref(&r), &Arc::new(ScanControl::new()), 10).unwrap();
         assert_eq!(of(&ok, &r, TidyKind::EmptyFolder), vec!["a"]);
     }
 
