@@ -83,9 +83,17 @@ struct Walked {
     empty_children: Vec<(PathBuf, Vec<String>, Option<i64>)>,
 }
 
-fn walk(dir: &Path, ctl: &ScanControl, rep: &mut TidyReport, found: &mut Vec<TidyItem>) -> Result<Walked, String> {
+/// Deepest folder nesting that is walked. Deeper than this is reported as unreadable (never as
+/// empty), so a pathological tree cannot overflow the stack.
+pub const MAX_DEPTH: usize = 256;
+
+fn walk(dir: &Path, ctl: &ScanControl, rep: &mut TidyReport, found: &mut Vec<TidyItem>, depth: usize, max_depth: usize) -> Result<Walked, String> {
     if ctl.is_cancelled() {
         return Err("cancelled".into());
+    }
+    if depth > max_depth {
+        rep.unreadable_folders.push(dir.to_string_lossy().into_owned());
+        return Ok(Walked { empty: false, litter: vec![], empty_children: vec![] });
     }
     let rd = match fs::read_dir(dir) {
         Ok(r) => r,
@@ -132,7 +140,7 @@ fn walk(dir: &Path, ctl: &ScanControl, rep: &mut TidyReport, found: &mut Vec<Tid
                 empty = false;
                 continue;
             }
-            let child = walk(&path, ctl, rep, found)?;
+            let child = walk(&path, ctl, rep, found, depth + 1, max_depth)?;
             if child.empty {
                 empty_children.push((path, child.litter, mtime(&md)));
             } else {
@@ -163,6 +171,11 @@ fn walk(dir: &Path, ctl: &ScanControl, rep: &mut TidyReport, found: &mut Vec<Tid
 
 /// Find empty folders, zero-byte files and broken links under `roots`. Cancel through `ctl`.
 pub fn find_tidy(roots: &[PathBuf], ctl: &Arc<ScanControl>) -> Result<TidyReport, String> {
+    find_tidy_with_depth(roots, ctl, MAX_DEPTH)
+}
+
+#[doc(hidden)]
+pub fn find_tidy_with_depth(roots: &[PathBuf], ctl: &Arc<ScanControl>, max_depth: usize) -> Result<TidyReport, String> {
     let mut rep = TidyReport::default();
     let mut found: Vec<TidyItem> = Vec::new();
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
@@ -181,7 +194,7 @@ pub fn find_tidy(roots: &[PathBuf], ctl: &Arc<ScanControl>) -> Result<TidyReport
     let mut roots_sorted: Vec<PathBuf> = seen.into_iter().collect();
     roots_sorted.sort();
     for root in &roots_sorted {
-        let w = walk(root, ctl, &mut rep, &mut found)?;
+        let w = walk(root, ctl, &mut rep, &mut found, 0, max_depth)?;
         // A chosen root is never itself offered as "empty": the user chose it, so deleting it is
         // not a tidy-up. Its empty sub-folders are listed.
         for (path, litter, modified) in w.empty_children {

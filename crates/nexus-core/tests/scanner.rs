@@ -5960,6 +5960,18 @@ mod tidy_tests {
     fn dir(root: &Path, rel: &str) { fs::create_dir_all(root.join(rel)).unwrap(); }
 
     #[test]
+    fn a_tree_deeper_than_the_cap_is_unreadable_never_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let r = canonicalize(d.path()).unwrap();
+        dir(&r, "a/b/c/d/e");
+        let rep = nexus_core::tidy::find_tidy_with_depth(&[r.clone()], &Arc::new(ScanControl::new()), 2).unwrap();
+        assert!(of(&rep, &r, TidyKind::EmptyFolder).is_empty(), "{rep:?}");
+        assert!(!rep.unreadable_folders.is_empty(), "{rep:?}");
+        let ok = nexus_core::tidy::find_tidy_with_depth(&[r.clone()], &Arc::new(ScanControl::new()), 10).unwrap();
+        assert_eq!(of(&ok, &r, TidyKind::EmptyFolder), vec!["a"]);
+    }
+
+    #[test]
     fn an_empty_folder_is_listed_but_a_folder_with_anything_real_in_it_is_not() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
