@@ -140,6 +140,19 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         min_mb: u64,
     },
+    /// Empty folders, empty files and broken links. Lists only; nothing is changed.
+    Tidy { paths: Vec<PathBuf> },
+    /// What is taking the space: the contents of one scanned folder, biggest first, sizes including
+    /// everything below. Give the folder to look at, and the scanned folder it is in (default: the same).
+    DiskMap {
+        folder: PathBuf,
+        /// The folder to scan (when it is not the same as the folder to look at).
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Most rows to show (default 25).
+        #[arg(long, default_value_t = 25)]
+        top: usize,
+    },
     /// Restore every file of a batch to its original location.
     Undo { archive: PathBuf, batch_id: String },
     /// Restore ONE file of a batch (give the path it had before it was moved).
@@ -571,6 +584,81 @@ fn run_tools(cli: &Cli) {
                 println!("warning: {} folder(s) could not be read, so the list may be incomplete.", rep.unreadable_folders.len());
             }
         }
+        Cmd::Tidy { paths } => {
+            let roots = check_paths(paths);
+            let ctl = Arc::new(ScanControl::new());
+            {
+                let c = Arc::clone(&ctl);
+                let _ = ctrlc::set_handler(move || {
+                    if c.is_cancelled() {
+                        std::process::exit(130);
+                    }
+                    c.cancel();
+                });
+            }
+            let rep = match find_tidy(&roots, &ctl) {
+                Ok(r) => r,
+                Err(e) if e == "cancelled" => {
+                    eprintln!("Cancelled. Nothing was changed.");
+                    std::process::exit(130);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                return;
+            }
+            println!("{}\n", tidy_headline(&rep));
+            for i in &rep.items {
+                let tag = match i.kind {
+                    TidyKind::BrokenLink => "broken link ",
+                    TidyKind::ZeroByteFile => "empty file  ",
+                    TidyKind::EmptyFolder => "empty folder",
+                };
+                println!("[{tag}] {}", i.path.display());
+                if let Some(t) = &i.target {
+                    println!("               points at: {t}");
+                }
+                if i.kind == TidyKind::EmptyFolder && i.note.starts_with("Holds") {
+                    println!("               {}", i.note);
+                }
+            }
+            if !rep.items.is_empty() {
+                println!("\nNothing was changed. To remove any of these, use your file manager; NEXUS only lists them.");
+            }
+            for f in rep.unreadable_folders.iter().take(10) {
+                println!("could not read folder: {f}");
+            }
+        }
+        Cmd::DiskMap { folder, root, top } => {
+            let look = root.clone().unwrap_or_else(|| folder.clone());
+            let roots = check_paths(std::slice::from_ref(&look));
+            let Scanned { walk: w, stop, .. } = scan_for(cli, &[look]);
+            stop();
+            let target = nexus_core::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+            let Some(m) = disk_map(&w.files, &roots, &target) else {
+                eprintln!("error: {} is not inside the scanned folder.", folder.display());
+                std::process::exit(2);
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&m).unwrap());
+                return;
+            }
+            println!("{}  ({} in {} files)\n", m.folder.display(), human(m.total_bytes), m.total_files);
+            if m.entries.is_empty() {
+                println!("Nothing in this folder.");
+            }
+            for e in m.entries.iter().take((*top).clamp(1, 200)) {
+                let pct = if m.total_bytes == 0 { 0.0 } else { e.bytes as f64 * 100.0 / m.total_bytes as f64 };
+                println!("{:>10} {:>5.1}%  {}{}", human(e.bytes), pct, e.name, if e.is_folder { format!("/  ({} files)", e.files) } else { String::new() });
+            }
+            if m.other_count > 0 {
+                println!("{:>10}         ... and {} smaller entries", human(m.other_bytes), m.other_count);
+            }
+        }
         Cmd::UndoFile { archive, batch_id, original } => match undo_file(archive, batch_id, original) {
             Ok(r) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&r).unwrap());
@@ -834,7 +922,7 @@ fn main() {
     if matches!(
         cli.cmd,
         Cmd::Search { .. } | Cmd::Recent { .. } | Cmd::Hygiene { .. } | Cmd::Backup { .. } | Cmd::Images { .. }
-            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. } | Cmd::Verify { .. } | Cmd::Find { .. } | Cmd::Rebuildable { .. }
+            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. } | Cmd::Verify { .. } | Cmd::Find { .. } | Cmd::Rebuildable { .. } | Cmd::Tidy { .. } | Cmd::DiskMap { .. }
     ) {
         return run_tools(&cli);
     }

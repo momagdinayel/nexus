@@ -512,7 +512,9 @@ fn walk_names(p: &Path) -> Vec<String> {
     while let Some(d) = st.pop() {
         for en in fs::read_dir(&d).unwrap().flatten() {
             let q = en.path();
-            if q.is_dir() { st.push(q) } else { let m = fs::metadata(&q).unwrap(); v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap())) }
+            // symlink_metadata: a link (even a dead one) is described, never followed
+            let m = fs::symlink_metadata(&q).unwrap();
+            if m.is_dir() { st.push(q) } else { v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap())) }
         }
     }
     v.sort();
@@ -527,4 +529,75 @@ fn the_new_scanning_commands_refuse_to_run_without_a_folder() {
     assert!(err(&o).contains("at least one folder"), "{}", err(&o));
     let o = run(&e, &["verify", "only-one"]);
     assert!(!o.status.success(), "verify needs two folders");
+}
+
+// ---------------------------------------------------------------- tidy / disk-map
+
+#[test]
+fn tidy_lists_empty_folders_empty_files_and_changes_nothing() {
+    let e = env();
+    fs::create_dir_all(e.root.join("scan/empty/inner")).unwrap();
+    w(&e.root, "scan/zero.txt", b"");
+    w(&e.root, "scan/keep/real.txt", b"data");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/not/there/at/all", e.root.join("scan/dead")).unwrap();
+    let before = walk_names(&e.root.join("scan"));
+    let o = run(&e, &["tidy", &scan_dir(&e)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o).replace('\\', "/");
+    assert!(t.contains("[empty folder] ") && t.contains("scan/empty"), "{t}");
+    assert!(!t.contains("empty/inner"), "a chain is one entry, the outermost: {t}");
+    assert!(t.contains("[empty file  ] ") && t.contains("scan/zero.txt"), "{t}");
+    assert!(!t.contains("real.txt") && !t.contains("scan/keep"), "{t}");
+    #[cfg(unix)]
+    assert!(t.contains("[broken link ] ") && t.contains("points at: /not/there/at/all"), "{t}");
+    assert!(t.contains("Nothing was changed"), "{t}");
+    assert_eq!(before, walk_names(&e.root.join("scan")), "nothing may change");
+    // an empty/clean folder says so
+    fs::create_dir_all(e.root.join("clean")).unwrap();
+    w(&e.root, "clean/a.txt", b"x");
+    let o = run(&e, &["tidy", e.root.join("clean").to_str().unwrap()]);
+    assert!(out(&o).contains("Nothing to tidy"), "{}", out(&o));
+}
+
+#[test]
+fn tidy_json_is_valid_and_the_command_needs_a_folder() {
+    let e = env();
+    fs::create_dir_all(e.root.join("scan/e")).unwrap();
+    let o = run(&e, &["--json", "tidy", &scan_dir(&e)]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
+    assert_eq!(v["empty_folders"], 1);
+    assert_eq!(v["items"][0]["kind"], "empty_folder");
+    let o = run(&e, &["tidy"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn disk_map_shows_a_folder_biggest_first_with_percentages_and_can_drill_in() {
+    let e = env();
+    w(&e.root, "scan/big/a.bin", &vec![1u8; 30_000]);
+    w(&e.root, "scan/big/deep/b.bin", &vec![1u8; 10_000]);
+    w(&e.root, "scan/small.txt", &vec![1u8; 1_000]);
+    let o = run(&e, &["disk-map", &scan_dir(&e)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    let big = t.find("big/").expect(&t);
+    let small = t.find("small.txt").expect(&t);
+    assert!(big < small, "biggest first: {t}");
+    assert!(t.contains("97.6%") || t.contains("97.5%"), "percentages: {t}");
+    assert!(t.contains("(2 files)"), "{t}");
+    // drill into a sub-folder of the scanned one
+    let sub = e.root.join("scan/big");
+    let o = run(&e, &["disk-map", sub.to_str().unwrap(), "--root", &scan_dir(&e)]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("a.bin") && out(&o).contains("deep/"), "{}", out(&o));
+    // a folder outside the scanned one is refused
+    let o = run(&e, &["disk-map", e.root.join("data").to_str().unwrap(), "--root", &scan_dir(&e)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("not inside the scanned folder"), "{}", err(&o));
+    // json
+    let o = run(&e, &["--json", "disk-map", &scan_dir(&e)]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
+    assert_eq!(v["total_files"], 3);
+    assert_eq!(v["entries"][0]["name"], "big");
 }

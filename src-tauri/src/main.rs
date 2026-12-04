@@ -912,6 +912,63 @@ async fn rebuildable_find(
     res.map_err(|e| e.to_string())?
 }
 
+
+// ---------- v0.5: tidy-up list and the disk map ----------
+
+/// Empty folders, empty files and broken links inside the folders of the LAST scan.
+#[tauri::command]
+async fn tidy_find(
+    last: tauri::State<'_, LastScan>,
+    extras: tauri::State<'_, Extras>,
+    scan_state: tauri::State<'_, ScanState>,
+) -> Result<TidyReport, String> {
+    let d = last_scan(&last)?;
+    let _busy = take_busy(&extras)?;
+    let ctl = Arc::new(ScanControl::new());
+    {
+        let mut slot = scan_state.0.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is running. Wait for it to finish.".into());
+        }
+        *slot = Some(Arc::clone(&ctl));
+    }
+    let ctl2 = Arc::clone(&ctl);
+    let res = tauri::async_runtime::spawn_blocking(move || find_tidy(&d.roots, &ctl2)).await;
+    *scan_state.0.lock().unwrap() = None;
+    res.map_err(|e| e.to_string())?
+}
+
+/// What is inside one folder of the last scan, biggest first, with the boxes of a treemap laid out
+/// (in percent of the drawing area). Answers only from the scan's file list: no disk is read, and a
+/// folder the scan did not cover is refused. With no folder given, the first scanned folder.
+#[derive(Serialize)]
+struct DiskMapView {
+    #[serde(flatten)]
+    map: DiskMap,
+    /// One rectangle per entry, in the same order, as percentages of the drawing area.
+    boxes: Vec<Rect>,
+    /// The scanned folders, so the interface can offer them as the starting points.
+    roots: Vec<PathBuf>,
+}
+
+#[tauri::command]
+fn disk_map_get(folder: Option<String>, last: tauri::State<'_, LastScan>) -> Result<DiskMapView, String> {
+    let d = last_scan(&last)?;
+    let target = match folder {
+        Some(f) if !f.is_empty() => {
+            if !is_plain_path(&f) {
+                return Err("That is not a folder NEXUS can show.".into());
+            }
+            PathBuf::from(f)
+        }
+        _ => d.roots.first().cloned().ok_or_else(|| "Scan some folders first.".to_string())?,
+    };
+    let map = disk_map(&d.files, &d.roots, &target).ok_or_else(|| "That folder is not part of the last scan.".to_string())?;
+    let sizes: Vec<u64> = map.entries.iter().map(|e| e.bytes).collect();
+    let boxes = treemap_layout(&sizes, Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 });
+    Ok(DiskMapView { map, boxes, roots: d.roots.clone() })
+}
+
 /// Restore one file of a batch (the original path must be one the batch's journal recorded).
 #[tauri::command(async)]
 fn archive_undo_file(batch_id: String, original: String) -> Result<UndoResult, String> {
@@ -1431,7 +1488,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
             monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
+            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, tidy_find, disk_map_get, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
             reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
         ])
 }
@@ -1519,7 +1576,7 @@ mod tests {
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
                 monitor_status, monitor_refresh, set_window_theme, app_info,
-                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
+                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, tidy_find, disk_map_get, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
                 archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
                 rules_add_examples, rules_preview, rules_apply
             ]);
@@ -2143,6 +2200,66 @@ mod tests {
     }
 
     #[test]
+    fn tidy_find_works_only_inside_the_last_scan_and_changes_nothing() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        std::fs::create_dir_all(root.join("empty/inner")).unwrap();
+        write(&root, "zero.txt", b""); write(&root, "ok/f.txt", b"data");
+        let app = app();
+        assert!(call(&app, "tidy_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        let r = call(&app, "tidy_find", json!({})).unwrap();
+        for k in ["items", "empty_folders", "zero_byte_files", "broken_links", "unreadable_folders", "truncated"] { assert!(r.get(k).is_some(), "missing `{k}`: {r}"); }
+        assert_eq!((r["empty_folders"].as_u64(), r["zero_byte_files"].as_u64()), (Some(1), Some(1)), "{r}");
+        for it in r["items"].as_array().unwrap() { for k in ["path", "kind", "note"] { assert!(it.get(k).is_some(), "{it}"); } }
+        assert!(root.join("empty/inner").is_dir() && root.join("zero.txt").exists(), "listing must never remove anything");
+        assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
+        // waits while a scan or another check runs
+        *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
+        assert!(call(&app, "tidy_find", json!({})).unwrap_err().to_string().contains("scan is running"));
+        *app.state::<ScanState>().0.lock().unwrap() = None;
+        let extras = app.state::<Extras>();
+        let held = take_busy(&extras).unwrap();
+        assert!(call(&app, "tidy_find", json!({})).unwrap_err().to_string().contains("still running"));
+        drop(held);
+        assert!(call(&app, "tidy_find", json!({})).is_ok());
+    }
+
+    #[test]
+    fn disk_map_get_answers_from_the_last_scan_lays_out_the_boxes_and_refuses_other_folders() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "big/a.bin", &[1u8; 30_000]); write(&root, "big/deep/b.bin", &[1u8; 10_000]); write(&root, "small.txt", &[1u8; 1000]);
+        let app = app();
+        assert!(call(&app, "disk_map_get", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        // no folder given: the first scanned folder
+        let m = call(&app, "disk_map_get", json!({})).unwrap();
+        for k in ["folder", "total_bytes", "total_files", "entries", "other_bytes", "other_count", "boxes", "roots"] { assert!(m.get(k).is_some(), "missing `{k}`: {m}"); }
+        assert_eq!(m["entries"][0]["name"], "big");
+        assert_eq!(m["boxes"].as_array().unwrap().len(), m["entries"].as_array().unwrap().len(), "one box per entry");
+        let area: f64 = m["boxes"].as_array().unwrap().iter().map(|b| b["w"].as_f64().unwrap() * b["h"].as_f64().unwrap()).sum();
+        assert!((area - 10_000.0).abs() < 0.01, "the boxes fill the 100 x 100 drawing area: {area}");
+        // drill in
+        let sub = call(&app, "disk_map_get", json!({ "folder": root.join("big") })).unwrap();
+        assert_eq!(sub["total_files"], 2);
+        // folders the scan did not cover, and odd text, are refused with a plain message
+        for f in [json!(d.path()), json!("/"), json!(root.parent().unwrap().join("scan_other"))] {
+            let e = call(&app, "disk_map_get", json!({ "folder": f })).unwrap_err().to_string();
+            assert!(e.contains("not part of the last scan"), "{f}: {e}");
+        }
+        // text that is not even a plain absolute path is refused BEFORE it is looked up
+        for f in [json!("relative"), json!("bad\u{0}path"), json!("line\nbreak"), json!("quote\"mark")] {
+            let e = call(&app, "disk_map_get", json!({ "folder": f })).unwrap_err().to_string();
+            assert!(e.contains("not a folder NEXUS can show"), "{f}: {e}");
+        }
+        // the interface cannot make it read the disk: an unscanned file created after the scan does not appear
+        write(&root, "created_after.bin", &[1u8; 99_999]);
+        let again = call(&app, "disk_map_get", json!({})).unwrap();
+        assert!(!again["entries"].as_array().unwrap().iter().any(|e| e["name"] == "created_after.bin"), "answers only from the scan");
+    }
+
+    #[test]
     fn pick_folder_only_accepts_the_two_known_purposes() {
         let (_g, _d, _r) = data_env();
         let app = app();
@@ -2465,6 +2582,8 @@ mod tests {
                 let _ = answers(&app, "archive_find", json!({ "query": v }));
                 let _ = answers(&app, "pick_folder", json!({ "purpose": v }));
             }
+            for v in &nasty { let _ = answers(&app, "disk_map_get", json!({ "folder": v })); }
+            let _ = answers(&app, "tidy_find", json!({}));
             for n in [json!(0), json!(u32::MAX), json!(-1), json!("x"), json!(u64::MAX)] {
                 let _ = answers(&app, "rebuildable_find", json!({ "days": n, "minMb": n }));
                 let _ = answers(&app, "archive_find", json!({ "query": "a", "limit": n }));
