@@ -71,7 +71,7 @@ pub use hub::{
     Opener, RepeatedProject,
 };
 pub use compare::{compare_files, Comparison, DiffLine, SideInfo};
-pub use disk::{biggest_folders, disk_level, disk_menu_text, disk_status, DiskLevel, DiskStatus, FolderSize};
+pub use disk::{biggest_folders, disk_map, treemap_layout, DiskMap, MapEntry, Rect, MAX_MAP_ENTRIES, disk_level, disk_menu_text, disk_status, DiskLevel, DiskStatus, FolderSize};
 pub use find::{recent_files, recent_files_in, search_files, search_projects, Hit};
 pub use packs::{add_pack, downloads_pack_ids, list_packs, PackInfo};
 pub use pins::{add_pin, load_pins, pins_file, remove_pin, save_pins, Pins, MAX_PINS};
