@@ -8,6 +8,7 @@ import { QuickSearch } from "./QuickSearch";
 import { ArchiveTab, CompareBox, HygieneTab, PacksBox, UpdateBox } from "./MoreTabs";
 import { BackupTab, ImagesTab, ProfilesBox, SettingsBox } from "./Tools3";
 import { FindArchivedTab, RebuildableTab, VerifyTab } from "./Tools4";
+import { DiskMapTab, TidyTab } from "./Tools5";
 import { asList, asStrings, countHidden, sanitizeScan, undoFailureNote } from "./v3";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useTheme } from "./useTheme";
@@ -21,7 +22,7 @@ import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 
-type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "tidy" | "diskmap" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -402,6 +403,8 @@ export function App() {
             {report && <TabBtn id="backup" tab={tab} set={pick}>Only here?</TabBtn>}
             {report && <TabBtn id="images" tab={tab} set={pick}>Pictures</TabBtn>}
             {report && <TabBtn id="rebuild" tab={tab} set={pick}>Rebuildable</TabBtn>}
+            {report && <TabBtn id="tidy" tab={tab} set={pick}>Tidy up</TabBtn>}
+            {report && <TabBtn id="diskmap" tab={tab} set={pick}>Disk map</TabBtn>}
             <TabBtn id="verify" tab={tab} set={pick}>Verify a copy</TabBtn>
             <TabBtn id="find" tab={tab} set={pick}>Find archived</TabBtn>
             <TabBtn id="rules" tab={tab} set={pick}>Rules</TabBtn>
@@ -537,6 +540,8 @@ export function App() {
             {tab === "backup" && report && <BackupTab />}
             {tab === "images" && report && <ImagesTab selected={selected} toggle={toggle} onArchive={previewArchive} onShown={setImagePaths} />}
             {tab === "rebuild" && report && <RebuildableTab />}
+            {tab === "tidy" && report && <TidyTab />}
+            {tab === "diskmap" && report && <DiskMapTab />}
             {tab === "verify" && <VerifyTab />}
             {tab === "find" && <FindArchivedTab onRestored={loadHistory} />}
             {tab === "archive" && <ArchiveTab onUndo={undo} />}
