@@ -3409,7 +3409,7 @@ fn undoing_a_whole_batch_will_not_move_a_folder_or_link_a_damaged_journal_points
     let res = undo_batch(&arch, &id).unwrap();
     assert!(precious.join("keep.txt").exists(), "the folder must not be moved");
     assert!(!scan.join("restored_folder").exists());
-    assert!(res.failed.iter().any(|f| f.reason.contains("not a plain file")), "{:?}", res.failed);
+    assert!(res.failed.iter().any(|f| f.reason.contains("outside the archive folder")), "{:?}", res.failed);
     // The honest entry is still restored.
     assert_eq!(res.restored, 1);
 }
@@ -3495,7 +3495,7 @@ fn restore_never_takes_a_file_from_outside_the_archive_even_if_the_journal_says_
     fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
     let res = undo_file(&arch, &id, &scan.join("a.txt")).unwrap();
     assert_eq!(res.restored, 0);
-    assert!(res.failed[0].reason.contains("size NEXUS recorded"), "{:?}", res.failed);
+    assert!(res.failed[0].reason.contains("outside the archive folder"), "{:?}", res.failed);
     assert_eq!(fs::read(&victim).unwrap(), b"precious", "the victim file was not moved");
 }
 
@@ -7350,5 +7350,114 @@ fn the_walk_and_the_monitor_do_not_use_a_panicking_lock() {
         let s = src(f);
         let prod = s.split("#[cfg(test)]").next().unwrap();
         assert!(!prod.contains(".lock().unwrap()"), "{f} still uses lock().unwrap() outside its tests");
+    }
+}
+
+// ============================== An edited undo journal cannot aim a restore somewhere else ==============================
+
+fn edit_journal(arch: &Path, id: &str, f: impl FnOnce(&mut serde_json::Value)) {
+    let jf = arch.join(".nexus-journal").join(format!("{id}.json"));
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&jf).unwrap()).unwrap();
+    f(&mut j);
+    fs::write(&jf, serde_json::to_vec(&j).unwrap()).unwrap();
+}
+
+#[test]
+fn an_edited_journal_cannot_make_undo_take_a_file_from_outside_the_archive() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"AAAA")]);
+    // a file of the user's that is NOT in the archive, with the size the journal records
+    let precious = r.join("elsewhere/precious.txt");
+    w(&r, "elsewhere/precious.txt", b"1234");
+    edit_journal(&arch, &id, |j| j["moves"][0]["to"] = serde_json::json!(precious));
+    for whole in [false, true] {
+        let res = if whole { undo_batch(&arch, &id) } else { undo_file(&arch, &id, &scan.join("a.txt")) }.unwrap();
+        assert_eq!(res.restored, 0, "whole={whole}: {res:?}");
+        assert!(precious.exists(), "the user's own file was taken");
+        assert!(!scan.join("a.txt").exists());
+    }
+}
+
+#[test]
+fn an_edited_journal_cannot_make_undo_put_a_file_somewhere_odd() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    for bad in ["relative/place.txt", "../escape.txt"] {
+        let (scan, arch, id) = archived_batch(&r.join(bad.replace('/', "_").replace("..", "up")), &[("a.txt", b"AAAA")]);
+        edit_journal(&arch, &id, |j| j["moves"][0]["from"] = serde_json::json!(bad));
+        let res = undo_batch(&arch, &id).unwrap();
+        let wrote = Path::new(bad).exists();
+        if wrote {
+            // never leave litter in the working folder if the guard is ever broken
+            let _ = fs::remove_file(bad);
+            let _ = fs::remove_dir("relative");
+        }
+        assert_eq!(res.restored, 0, "{bad}: {res:?}");
+        assert!(!wrote, "{bad}: a relative path was written to");
+        let _ = scan;
+    }
+    // a path with a ".." inside an absolute one is refused too: it could climb out of the folder it seems to name
+    let (scan, arch, id) = archived_batch(&r.join("dots"), &[("a.txt", b"AAAA")]);
+    let sneaky = scan.join("..").join("..").join("sneaky.txt");
+    edit_journal(&arch, &id, |j| j["moves"][0]["from"] = serde_json::json!(sneaky));
+    assert_eq!(undo_batch(&arch, &id).unwrap().restored, 0);
+    assert!(!r.join("sneaky.txt").exists() && !r.join("dots").join("sneaky.txt").exists());
+}
+
+#[test]
+fn an_honest_batch_still_restores_whole_and_one_by_one_and_a_rules_batch_may_live_outside_the_archive() {
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A"), ("sub/b.txt", b"B")]);
+    assert_eq!(undo_file(&arch, &id, &scan.join("a.txt")).unwrap().restored, 1);
+    assert_eq!(undo_batch(&arch, &id).unwrap().restored, 1);
+    assert!(scan.join("a.txt").exists() && scan.join("sub/b.txt").exists());
+    // a rules batch: the destination is a folder of the user's choosing, not the archive
+    let src = r.join("inbox");
+    w(&src, "x.pdf", b"PDF!");
+    let dest = r.join("Documents/PDFs/x.pdf");
+    let plan = ArchivePlan {
+        batch_id: "rules-1".into(),
+        moves: vec![PlannedMove { from: src.join("x.pdf"), to: dest.clone(), size: 4 }],
+        rejected: vec![],
+        total_bytes: 4,
+    };
+    let ex = execute_archive_labeled(&plan, &arch, Some("Rules: PDFs".into())).unwrap();
+    assert_eq!(ex.moved, 1, "{ex:?}");
+    assert!(dest.exists());
+    assert_eq!(undo_batch(&arch, "rules-1").unwrap().restored, 1);
+    assert!(src.join("x.pdf").exists() && !dest.exists());
+}
+
+#[test]
+fn a_folder_or_link_inside_the_archive_is_still_never_moved_as_if_it_were_the_file() {
+    // The new "must be inside the archive" rule passes for these, so the plain-file rule has to stand alone.
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    let (scan, arch, id) = archived_batch(&r, &[("a.txt", b"A")]);
+    let inside = arch.join("lookalike");
+    w(&inside, "keep.txt", b"keep");
+    let size = fs::symlink_metadata(&inside).unwrap().len();
+    edit_journal(&arch, &id, |j| {
+        j["moves"][0]["to"] = serde_json::json!(inside);
+        j["moves"][0]["size"] = serde_json::json!(size);
+    });
+    for whole in [false, true] {
+        let res = if whole { undo_batch(&arch, &id) } else { undo_file(&arch, &id, &scan.join("a.txt")) }.unwrap();
+        assert_eq!(res.restored, 0, "whole={whole}: {res:?}");
+        assert!(res.failed.iter().any(|f| f.reason.contains("not a plain file")), "{res:?}");
+        assert!(inside.join("keep.txt").exists() && !scan.join("a.txt").exists());
+    }
+    let target = arch.join("t.txt");
+    fs::write(&target, b"t").unwrap();
+    let link = arch.join("lnk.txt");
+    if make_symlink(&target, &link) {
+        edit_journal(&arch, &id, |j| {
+            j["moves"][0]["to"] = serde_json::json!(link);
+            j["moves"][0]["size"] = serde_json::json!(fs::symlink_metadata(&link).unwrap().len());
+        });
+        assert_eq!(undo_batch(&arch, &id).unwrap().restored, 0);
+        assert!(link.exists() && target.exists() && !scan.join("a.txt").exists());
     }
 }

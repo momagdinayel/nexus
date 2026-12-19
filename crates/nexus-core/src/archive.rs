@@ -428,6 +428,32 @@ fn archived_copy_is_as_recorded(m: &PlannedMove) -> Result<(), &'static str> {
     }
 }
 
+/// Is this journal entry one NEXUS could have written? The journal is a plain file on disk, so a
+/// damaged or hand-edited one must not be able to aim a restore at a file that was never archived
+/// or at a place the user never had a file. Two rules, on top of `archived_copy_is_as_recorded`:
+///
+/// * the place to restore to must be an absolute path with no `..` in it;
+/// * the archived copy must lie inside the archive folder. The one exception is a batch made by the
+///   auto-organize rules (its label starts with "Rules: "), whose files go to a folder the user chose.
+fn journal_move_is_plausible(archive_root: &Path, label: Option<&str>, m: &PlannedMove) -> Result<(), &'static str> {
+    use std::path::Component;
+    if !m.from.is_absolute() || m.from.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("the undo record names a place that is not a plain full path, so it was not moved");
+    }
+    if m.to.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("the undo record names an archived place that is not a plain full path, so it was not moved");
+    }
+    let is_rules_batch = label.is_some_and(|l| l.starts_with("Rules: "));
+    if !is_rules_batch {
+        let root = crate::platform::canonical_or_self(archive_root);
+        let to = crate::platform::canonical_or_self(&m.to);
+        if !crate::platform::path_starts_with(&to, &root) {
+            return Err("the undo record names an archived copy outside the archive folder, so it was not moved");
+        }
+    }
+    Ok(())
+}
+
 /// The most hits one search returns, whatever limit is asked for.
 pub const MAX_ARCHIVED_HITS: usize = 200;
 
@@ -505,7 +531,7 @@ pub fn undo_file(archive_root: &Path, batch_id: &str, original: &Path) -> Result
     let m = j.moves[idx].clone();
     let mut restored = 0;
     let mut failed = Vec::new();
-    match archived_copy_is_as_recorded(&m) {
+    match journal_move_is_plausible(archive_root, j.label.as_deref(), &m).and_then(|()| archived_copy_is_as_recorded(&m)) {
         Err(reason) => failed.push(Rejected { path: m.from.clone(), reason: reason.into() }),
         Ok(()) => match safe_move(&m.to, &m.from) {
             Ok(()) => {
@@ -534,8 +560,9 @@ pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, Str
     let mut restored = 0;
     let mut failed = Vec::new();
     let mut remaining = Vec::new();
+    let label = j.label.clone();
     for m in j.moves.drain(..) {
-        if let Err(reason) = archived_copy_is_as_recorded(&m) {
+        if let Err(reason) = journal_move_is_plausible(archive_root, label.as_deref(), &m).and_then(|()| archived_copy_is_as_recorded(&m)) {
             failed.push(Rejected { path: m.from.clone(), reason: reason.into() });
             // Left in the journal: nothing was moved, so it is still "in the archive".
             if reason != "archived copy is missing" {
