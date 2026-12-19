@@ -233,18 +233,10 @@ impl Index {
 ///
 /// `max_distance` is how many of the 64 hash bits may differ (default 6: clearly the same picture;
 /// larger values find more but are less sure).
-pub fn find_similar_images(
-    files: &[FileEntry],
-    cache: &mut HashCache,
-    max_distance: u32,
-    ctl: &ScanControl,
-) -> Result<ImageReport, Cancelled> {
+pub fn find_similar_images(files: &[FileEntry], cache: &mut HashCache, max_distance: u32, ctl: &ScanControl) -> Result<ImageReport, Cancelled> {
     let t = max_distance.min(MAX_ACCEPTED_DISTANCE);
     let mut candidates: Vec<&FileEntry> = files.iter().filter(|f| is_image_name(&f.path) && f.size > 0).collect();
-    let mut report = ImageReport {
-        images_unsupported: files.iter().filter(|f| f.size > 0 && is_unsupported_photo(&f.path)).count(),
-        ..Default::default()
-    };
+    let mut report = ImageReport { images_unsupported: files.iter().filter(|f| f.size > 0 && is_unsupported_photo(&f.path)).count(), ..Default::default() };
     if candidates.len() > MAX_IMAGES {
         candidates.truncate(MAX_IMAGES);
         report.truncated = true;
@@ -319,11 +311,7 @@ pub fn find_similar_images(
         if taken[seed] {
             continue;
         }
-        let near: Vec<usize> = index
-            .near(&items, seed, t)
-            .into_iter()
-            .filter(|&j| !taken[j] && aspect_ok(&items[seed], &items[j]))
-            .collect();
+        let near: Vec<usize> = index.near(&items, seed, t).into_iter().filter(|&j| !taken[j] && aspect_ok(&items[seed], &items[j])).collect();
         if near.is_empty() {
             continue;
         }

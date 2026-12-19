@@ -60,10 +60,7 @@ pub fn load_profiles(file: &Path) -> Profiles {
     if md.len() > 1024 * 1024 {
         return Profiles::default();
     }
-    std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Profiles>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok())
-        .unwrap_or_default()
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Profiles>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok()).unwrap_or_default()
 }
 
 pub fn save_profiles(file: &Path, p: &Profiles) -> std::io::Result<()> {
@@ -148,7 +145,11 @@ pub fn next_due(all: &Profiles, now: i64) -> Option<&Profile> {
                 Some(t) => {
                     // saturating: a damaged file with an absurd date must not be able to panic
                     let since = now.saturating_sub(t);
-                    if since >= every { since - every } else { return None }
+                    if since >= every {
+                        since - every
+                    } else {
+                        return None;
+                    }
                 }
             };
             Some((overdue, p))
@@ -195,11 +196,7 @@ pub fn summary_text(f: &SummaryFacts) -> Option<(String, String)> {
         parts.push("your disk is getting full".into());
     }
     if f.projects_at_risk > 0 {
-        parts.push(format!(
-            "{} project{} with work that exists only on this computer",
-            f.projects_at_risk,
-            if f.projects_at_risk == 1 { "" } else { "s" }
-        ));
+        parts.push(format!("{} project{} with work that exists only on this computer", f.projects_at_risk, if f.projects_at_risk == 1 { "" } else { "s" }));
     }
     if f.rules_waiting > 0 {
         parts.push(format!("{} file{} waiting for your rules", f.rules_waiting, if f.rules_waiting == 1 { "" } else { "s" }));

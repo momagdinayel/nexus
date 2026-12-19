@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use nexus_core::*;
-use std::path::PathBuf;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -218,7 +218,6 @@ fn check_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     }
     ok
 }
-
 
 fn data_root(cli: &Cli) -> PathBuf {
     cli.data_dir.clone().unwrap_or_else(data_dir)
@@ -788,7 +787,12 @@ fn show_dupes(d: &DupeReport, hide_noise: bool) {
     let wasted: u64 = groups.iter().map(|g| g.wasted_bytes).sum();
     println!(
         "== True duplicates: {} groups, {} reclaimable ==\n(stats: {} candidates, {} partial / {} full hashes computed, {} unreadable{})",
-        groups.len(), human(wasted), d.files_considered, d.partial_hashed, d.full_hashed, d.unreadable.len(),
+        groups.len(),
+        human(wasted),
+        d.files_considered,
+        d.partial_hashed,
+        d.full_hashed,
+        d.unreadable.len(),
         if hidden > 0 { format!("; {hidden} system/cache groups hidden, use --show-noise") } else { String::new() }
     );
     for g in groups.iter().take(50) {
@@ -865,11 +869,7 @@ fn start_progress(ctl: Arc<ScanControl>, enabled: bool) -> impl FnOnce() {
                 let line = match p.phase {
                     Phase::Walking => format!("Scanning folders... {} files found", p.files_found),
                     Phase::HashingQuick | Phase::HashingFull => {
-                        let pct = if p.bytes_total > 0 {
-                            (p.bytes_done as f64 / p.bytes_total as f64 * 100.0).min(100.0)
-                        } else {
-                            100.0
-                        };
+                        let pct = if p.bytes_total > 0 { (p.bytes_done as f64 / p.bytes_total as f64 * 100.0).min(100.0) } else { 100.0 };
                         let kind = if p.phase == Phase::HashingFull { "Verifying" } else { "Checking" };
                         format!("{kind} {}/{} files, {:.0}%  (Ctrl-C to cancel)", p.done, p.total, pct)
                     }
@@ -921,8 +921,19 @@ fn main() {
     // The newer read-only tools and the settings.
     if matches!(
         cli.cmd,
-        Cmd::Search { .. } | Cmd::Recent { .. } | Cmd::Hygiene { .. } | Cmd::Backup { .. } | Cmd::Images { .. }
-            | Cmd::Leaks { .. } | Cmd::Settings { .. } | Cmd::UndoFile { .. } | Cmd::Verify { .. } | Cmd::Find { .. } | Cmd::Rebuildable { .. } | Cmd::Tidy { .. } | Cmd::DiskMap { .. }
+        Cmd::Search { .. }
+            | Cmd::Recent { .. }
+            | Cmd::Hygiene { .. }
+            | Cmd::Backup { .. }
+            | Cmd::Images { .. }
+            | Cmd::Leaks { .. }
+            | Cmd::Settings { .. }
+            | Cmd::UndoFile { .. }
+            | Cmd::Verify { .. }
+            | Cmd::Find { .. }
+            | Cmd::Rebuildable { .. }
+            | Cmd::Tidy { .. }
+            | Cmd::DiskMap { .. }
     ) {
         return run_tools(&cli);
     }
@@ -969,11 +980,7 @@ fn main() {
     });
 
     let (paths, min_size) = match &cli.cmd {
-        Cmd::Scan { paths }
-        | Cmd::Similar { paths }
-        | Cmd::Projects { paths }
-        | Cmd::Secrets { paths }
-        | Cmd::Folders { paths, .. } => (paths.clone(), 1),
+        Cmd::Scan { paths } | Cmd::Similar { paths } | Cmd::Projects { paths } | Cmd::Secrets { paths } | Cmd::Folders { paths, .. } => (paths.clone(), 1),
         Cmd::Dupes { paths, min_size } => (paths.clone(), *min_size),
         _ => unreachable!(),
     };
@@ -1037,9 +1044,7 @@ fn main() {
     let hash_ms = t.elapsed().as_millis();
     stop_progress();
     let folders = match (&cli.cmd, &dupes) {
-        (Cmd::Folders { min_similarity, min_files, .. }, Some(d)) => {
-            Some(find_duplicate_folders(&w.files, d, &roots, *min_similarity, *min_files))
-        }
+        (Cmd::Folders { min_similarity, min_files, .. }, Some(d)) => Some(find_duplicate_folders(&w.files, d, &roots, *min_similarity, *min_files)),
         (Cmd::Scan { .. }, Some(d)) => Some(find_duplicate_folders(&w.files, d, &roots, 0.8, 3)),
         _ => None,
     };
@@ -1080,10 +1085,7 @@ fn main() {
     if let Some(f) = folders {
         println!("== Duplicate folders: {} pairs ==", f.len());
         for p in f.iter().take(30) {
-            println!(
-                "\n  {:.0}% identical, {} files match, {} shared",
-                p.similarity * 100.0, p.matched_files, human(p.shared_bytes)
-            );
+            println!("\n  {:.0}% identical, {} files match, {} shared", p.similarity * 100.0, p.matched_files, human(p.shared_bytes));
             println!("    A ({} files): {}", p.files_a, p.a.display());
             println!("    B ({} files): {}", p.files_b, p.b.display());
         }
@@ -1102,10 +1104,7 @@ fn main() {
     if let Some(p) = projects {
         println!("== Projects: {} ==", p.len());
         for pr in &p {
-            println!(
-                "  {:<32} {:<28} git:{}  {}",
-                pr.name, pr.stack.join(", "), if pr.has_git { "yes" } else { "no " }, pr.path.display()
-            );
+            println!("  {:<32} {:<28} git:{}  {}", pr.name, pr.stack.join(", "), if pr.has_git { "yes" } else { "no " }, pr.path.display());
         }
         println!();
     }

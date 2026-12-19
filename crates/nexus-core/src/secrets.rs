@@ -42,19 +42,13 @@ pub fn secret_reason(path: &std::path::Path) -> Option<&'static str> {
     if lower == ".env" || lower.starts_with(".env.") {
         Some("environment file")
     } else {
-        NAME_HINTS
-            .iter()
-            .find(|(h, _)| lower.contains(h))
-            .map(|(_, r)| *r)
-            .or_else(|| EXTENSIONS.iter().find(|(e, _)| *e == ext).map(|(_, r)| *r))
+        NAME_HINTS.iter().find(|(h, _)| lower.contains(h)).map(|(_, r)| *r).or_else(|| EXTENSIONS.iter().find(|(e, _)| *e == ext).map(|(_, r)| *r))
     }
 }
 
 pub fn find_secret_names(files: &[FileEntry]) -> Vec<SecretWarning> {
-    let mut out: Vec<SecretWarning> = files
-        .iter()
-        .filter_map(|f| secret_reason(&f.path).map(|reason| SecretWarning { path: f.path.clone(), reason }))
-        .collect();
+    let mut out: Vec<SecretWarning> =
+        files.iter().filter_map(|f| secret_reason(&f.path).map(|reason| SecretWarning { path: f.path.clone(), reason })).collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }

@@ -192,24 +192,30 @@ fn saving_the_rules_or_pins_from_many_threads_at_once_never_fails_and_never_corr
     let folder = r.join("F");
     fs::create_dir_all(&folder).unwrap();
     let start = std::sync::Arc::new(std::sync::Barrier::new(12));
-    let hs: Vec<_> = (0..12).map(|t| {
-        let (rf, pf, fo, st) = (rules_file.clone(), pins_file.clone(), folder.clone(), start.clone());
-        std::thread::spawn(move || {
-            st.wait();
-            let mut errors = Vec::new();
-            for i in 0..60 {
-                let mut set = RuleSet::default();
-                let mut rl = rule(&format!("r-{t}-{i}"), &fo, &fo.join("to"));
-                rl.extensions = vec!["pdf".into()];
-                set.rules.push(rl);
-                if let Err(e) = save_rules(&rf, &set) { errors.push(format!("rules: {e}")); }
-                let mut p = Pins::default();
-                p.paths.push(fo.clone());
-                if let Err(e) = save_pins(&pf, &p) { errors.push(format!("pins: {e}")); }
-            }
-            errors
+    let hs: Vec<_> = (0..12)
+        .map(|t| {
+            let (rf, pf, fo, st) = (rules_file.clone(), pins_file.clone(), folder.clone(), start.clone());
+            std::thread::spawn(move || {
+                st.wait();
+                let mut errors = Vec::new();
+                for i in 0..60 {
+                    let mut set = RuleSet::default();
+                    let mut rl = rule(&format!("r-{t}-{i}"), &fo, &fo.join("to"));
+                    rl.extensions = vec!["pdf".into()];
+                    set.rules.push(rl);
+                    if let Err(e) = save_rules(&rf, &set) {
+                        errors.push(format!("rules: {e}"));
+                    }
+                    let mut p = Pins::default();
+                    p.paths.push(fo.clone());
+                    if let Err(e) = save_pins(&pf, &p) {
+                        errors.push(format!("pins: {e}"));
+                    }
+                }
+                errors
+            })
         })
-    }).collect();
+        .collect();
     let errors: Vec<String> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
     assert!(errors.is_empty(), "{} saves failed, e.g. {:?}", errors.len(), &errors[..errors.len().min(3)]);
     // whatever won, the files are whole and valid
@@ -230,13 +236,15 @@ fn every_batch_id_is_unique_even_when_made_at_the_same_instant_from_many_threads
     let scan = r.join("scan");
     w(&scan, "a.txt", b"a");
     let start = std::sync::Arc::new(std::sync::Barrier::new(16));
-    let hs: Vec<_> = (0..16).map(|_| {
-        let (s, a, st) = (scan.clone(), r.join("arch"), start.clone());
-        std::thread::spawn(move || {
-            st.wait();
-            plan_archive(&[s.join("a.txt")], std::slice::from_ref(&s), &a).batch_id
+    let hs: Vec<_> = (0..16)
+        .map(|_| {
+            let (s, a, st) = (scan.clone(), r.join("arch"), start.clone());
+            std::thread::spawn(move || {
+                st.wait();
+                plan_archive(&[s.join("a.txt")], std::slice::from_ref(&s), &a).batch_id
+            })
         })
-    }).collect();
+        .collect();
     let ids: Vec<String> = hs.into_iter().map(|h| h.join().unwrap()).collect();
     let unique: std::collections::HashSet<&String> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "duplicate batch ids: {ids:?}");
@@ -256,7 +264,9 @@ fn racing_archives_of_the_same_files_and_undos_never_lose_or_duplicate_a_file() 
         let scan = r.join("scan");
         let arch = r.join("arch");
         let names: Vec<String> = (0..40).map(|i| format!("f{i}.txt")).collect();
-        for n in &names { w(&scan, n, n.as_bytes()); }
+        for n in &names {
+            w(&scan, n, n.as_bytes());
+        }
         let paths: Vec<PathBuf> = names.iter().map(|n| scan.join(n)).collect();
         let (scan_a, arch_a, paths_a) = (scan.clone(), arch.clone(), paths.clone());
         let (scan_b, arch_b, paths_b) = (scan.clone(), arch.clone(), paths.clone());
@@ -270,20 +280,37 @@ fn racing_archives_of_the_same_files_and_undos_never_lose_or_duplicate_a_file() 
         });
         let ids: Vec<String> = [t1.join().unwrap(), t2.join().unwrap()].into_iter().filter_map(Result::ok).collect();
         // undo whatever batches exist, at the same time as each other
-        let hs: Vec<_> = ids.iter().cloned().map(|id| { let a = arch.clone(); std::thread::spawn(move || undo_batch(&a, &id)) }).collect();
-        for h in hs { let _ = h.join().unwrap(); }
+        let hs: Vec<_> = ids
+            .iter()
+            .cloned()
+            .map(|id| {
+                let a = arch.clone();
+                std::thread::spawn(move || undo_batch(&a, &id))
+            })
+            .collect();
+        for h in hs {
+            let _ = h.join().unwrap();
+        }
         for n in &names {
             let in_place = scan.join(n).exists();
-            let in_archive = walk_files(&arch).iter().filter(|p| p.file_name().map(|x| x == n.as_str()).unwrap_or(false) && !p.to_string_lossy().contains(".nexus-journal")).count();
+            let in_archive = walk_files(&arch)
+                .iter()
+                .filter(|p| p.file_name().map(|x| x == n.as_str()).unwrap_or(false) && !p.to_string_lossy().contains(".nexus-journal"))
+                .count();
             let total = in_place as usize + in_archive;
             if total == 0 {
                 // Evidence for the report: what is on disk, and what each journal says.
                 let all: Vec<String> = walk_files(&r).iter().map(|p| p.strip_prefix(&r).unwrap().display().to_string()).collect();
-                let journals: Vec<String> = walk_files(&arch.join(".nexus-journal")).iter().map(|p| format!("{}: {}", p.file_name().unwrap().to_string_lossy(), fs::read_to_string(p).unwrap_or_default().lines().count())).collect();
+                let journals: Vec<String> = walk_files(&arch.join(".nexus-journal"))
+                    .iter()
+                    .map(|p| format!("{}: {}", p.file_name().unwrap().to_string_lossy(), fs::read_to_string(p).unwrap_or_default().lines().count()))
+                    .collect();
                 panic!("round {round}: {n} was LOST. ids={ids:?} files={all:?} journals={journals:?}");
             }
             assert!(total == 1, "round {round}: {n} exists {total} times (place={in_place}, archive={in_archive})");
-            if in_place { assert_eq!(fs::read(scan.join(n)).unwrap(), n.as_bytes(), "{n} content changed"); }
+            if in_place {
+                assert_eq!(fs::read(scan.join(n)).unwrap(), n.as_bytes(), "{n} content changed");
+            }
         }
     }
 }
@@ -295,7 +322,11 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() { stack.push(p) } else { out.push(p) }
+            if p.is_dir() {
+                stack.push(p)
+            } else {
+                out.push(p)
+            }
         }
     }
     out
@@ -553,11 +584,7 @@ fn a_partly_undone_batch_stays_undoable_and_history_keeps_the_whole_record() {
     let (_d, root, archive) = setup_archive();
     w(&root, "a.txt", b"alpha");
     w(&root, "b.txt", b"beta");
-    let plan = plan_archive(
-        &[root.join("a.txt"), root.join("b.txt")],
-        std::slice::from_ref(&root),
-        &archive,
-    );
+    let plan = plan_archive(&[root.join("a.txt"), root.join("b.txt")], std::slice::from_ref(&root), &archive);
     execute_archive(&plan, &archive).unwrap();
     // Something new took a.txt's place, so only b.txt can come back.
     w(&root, "a.txt", b"NEW WORK");
@@ -611,11 +638,8 @@ fn files_outside_chosen_folders_and_symlinks_are_rejected() {
     // Creating symlinks needs a privilege on Windows; if it is refused, skip only that part.
     let made_symlink = make_symlink(&root.join("ok.txt"), &root.join("link.txt"));
 
-    let plan = plan_archive(
-        &[outside.clone(), root.join("link.txt"), root.join("ok.txt"), PathBuf::from("relative.txt")],
-        std::slice::from_ref(&root),
-        &archive,
-    );
+    let plan =
+        plan_archive(&[outside.clone(), root.join("link.txt"), root.join("ok.txt"), PathBuf::from("relative.txt")], std::slice::from_ref(&root), &archive);
     assert_eq!(plan.moves.len(), 1);
     let reasons: Vec<_> = plan.rejected.iter().map(|r| r.reason.as_str()).collect();
     assert_eq!(plan.rejected.len(), if made_symlink { 3 } else { 2 });
@@ -863,7 +887,7 @@ fn rule_matches_by_extension_and_name_and_moves_only_those() {
     w(&watch, "other.json", b"{}");
     w(&watch, "notes.txt", b"x");
     let mut r = rule("Postman", &watch, &dest);
-    r.extensions = vec!["JSON".into()];            // case-insensitive
+    r.extensions = vec!["JSON".into()]; // case-insensitive
     r.name_contains = vec!["Postman".into()];
     let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
     assert_eq!(plan.moves.len(), 1, "{plan:?}");
@@ -922,9 +946,9 @@ fn subfolders_hidden_files_and_noise_are_never_touched() {
     let root = canonicalize(d.path()).unwrap();
     let watch = root.join("W");
     w(&watch, "top.pdf", b"1");
-    w(&watch, "sub/inner.pdf", b"2");       // direct children only
+    w(&watch, "sub/inner.pdf", b"2"); // direct children only
     w(&watch, ".hidden.pdf", b"3");
-    w(&watch, "x.pdf.lastUpdated", b"4");   // noise
+    w(&watch, "x.pdf.lastUpdated", b"4"); // noise
     let mut r = rule("PDF", &watch, &root.join("X"));
     r.name_contains = vec!["pdf".into()];
     let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&watch), now_unix());
@@ -1196,10 +1220,7 @@ fn a_burst_of_writes_is_debounced_into_few_checks() {
     // burst into roughly one group per 300 ms the burst lasted. The bound therefore scales with
     // how long the burst really took (plus a little slack), not with a fixed guess.
     let allowed = 5 + burst_ms / 300;
-    assert!(
-        (1..=allowed).contains(&extra) && extra < 100,
-        "200 writes over {burst_ms} ms caused {extra} re-checks (allowed up to {allowed})"
-    );
+    assert!((1..=allowed).contains(&extra) && extra < 100, "200 writes over {burst_ms} ms caused {extra} re-checks (allowed up to {allowed})");
     m.stop();
 }
 
@@ -1393,7 +1414,11 @@ mod windows_only {
         // a second time is an invalid name (os error 123), which is what made this fail on CI.
         let verbatim = |p: &Path| {
             let t = p.to_string_lossy();
-            if t.starts_with(r"\\?\") { p.to_path_buf() } else { PathBuf::from(format!(r"\\?\{t}")) }
+            if t.starts_with(r"\\?\") {
+                p.to_path_buf()
+            } else {
+                PathBuf::from(format!(r"\\?\{t}"))
+            }
         };
         fs::create_dir_all(verbatim(&deep)).unwrap();
         let file = deep.join("long.pdf");
@@ -1569,7 +1594,9 @@ mod move_failures {
 
     /// The user (or another program) keeps writing to the file while NEXUS moves it. The copy holds
     /// the old bytes; the original now holds more. Removing the original would lose the new bytes.
-    struct Grows { grow_after_copy: bool }
+    struct Grows {
+        grow_after_copy: bool,
+    }
     impl MoveIo for Grows {
         fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
             let n = fs::copy(from, to)?;
@@ -1579,9 +1606,15 @@ mod move_failures {
             }
             Ok(n)
         }
-        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { Ok(blake3::hash(&fs::read(p)?)) }
-        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
-        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> { fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())) }
+        fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
+            Ok(blake3::hash(&fs::read(p)?))
+        }
+        fn remove(&self, p: &Path) -> std::io::Result<()> {
+            fs::remove_file(p)
+        }
+        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+            fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()))
+        }
     }
 
     #[test]
@@ -1598,9 +1631,13 @@ mod move_failures {
 
     /// The user keeps typing while the COPY is being hashed (seconds, for a big file). The source
     /// must be read last, so that anything written up to that moment makes the two hashes differ.
-    struct GrowsWhileHashingTheCopy { appended: std::cell::Cell<bool> }
+    struct GrowsWhileHashingTheCopy {
+        appended: std::cell::Cell<bool>,
+    }
     impl MoveIo for GrowsWhileHashingTheCopy {
-        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+            fs::copy(from, to)
+        }
         fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
             let h = blake3::hash(&fs::read(p)?);
             if p.file_name().unwrap() == "copy.bin" && !self.appended.get() {
@@ -1610,7 +1647,9 @@ mod move_failures {
             }
             Ok(h)
         }
-        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+        fn remove(&self, p: &Path) -> std::io::Result<()> {
+            fs::remove_file(p)
+        }
     }
 
     #[test]
@@ -1626,9 +1665,13 @@ mod move_failures {
 
     /// A write that lands after the source was hashed (the hashes agree) and before removal: only the
     /// size/time check right before removing can see it.
-    struct GrowsAfterTheLastHash { done: std::cell::Cell<bool> }
+    struct GrowsAfterTheLastHash {
+        done: std::cell::Cell<bool>,
+    }
     impl MoveIo for GrowsAfterTheLastHash {
-        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> { fs::copy(from, to) }
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+            fs::copy(from, to)
+        }
         fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
             let h = blake3::hash(&fs::read(p)?);
             if p.file_name().unwrap() == "orig.bin" && !self.done.get() {
@@ -1638,8 +1681,12 @@ mod move_failures {
             }
             Ok(h)
         }
-        fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
-        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> { fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())) }
+        fn remove(&self, p: &Path) -> std::io::Result<()> {
+            fs::remove_file(p)
+        }
+        fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+            fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()))
+        }
     }
 
     #[test]
@@ -1662,7 +1709,10 @@ mod move_failures {
         let before = fs::metadata(&from).unwrap().modified().unwrap();
         nexus_core::__testing::copy_verify_remove(&from, &to).unwrap();
         let after = fs::metadata(&to).unwrap().modified().unwrap();
-        let drift = match after.duration_since(before) { Ok(d) => d, Err(e) => e.duration() };
+        let drift = match after.duration_since(before) {
+            Ok(d) => d,
+            Err(e) => e.duration(),
+        };
         assert!(drift < std::time::Duration::from_secs(2), "modified time changed by {drift:?}");
     }
 
@@ -1726,7 +1776,6 @@ fn windows_system_and_app_data_folders_are_not_scanned() {
     assert_eq!(names, vec!["keep.txt"], "{names:?}");
 }
 
-
 #[test]
 fn verbatim_prefix_is_stripped_for_comparison_on_any_os() {
     // Pure string behaviour, so it is checked on macOS and Linux too, not only on Windows.
@@ -1746,10 +1795,7 @@ fn a_verbatim_file_path_is_inside_a_plain_root_for_comparison() {
     // What a path over 260 characters looks like after canonicalize: dunce must keep \\?\.
     assert!(path_starts_with(Path::new(r"\\?\C:\Users\me\Downloads\deep\a.pdf"), Path::new(r"C:\Users\me\Downloads")));
     assert!(!path_starts_with(Path::new(r"\\?\C:\Users\other\a.pdf"), Path::new(r"C:\Users\me")));
-    assert_eq!(
-        path_strip_prefix(Path::new(r"\\?\C:\Users\me\Downloads\deep\a.pdf"), Path::new(r"C:\Users\me\Downloads")).unwrap(),
-        Path::new(r"deep\a.pdf")
-    );
+    assert_eq!(path_strip_prefix(Path::new(r"\\?\C:\Users\me\Downloads\deep\a.pdf"), Path::new(r"C:\Users\me\Downloads")).unwrap(), Path::new(r"deep\a.pdf"));
 }
 
 #[cfg(not(windows))]
@@ -1827,8 +1873,10 @@ fn rules_with_relative_folders_are_rejected_not_resolved_against_the_current_dir
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     w(&root, "W/a.pdf", b"1");
-    for (watch, to, what) in [("W", root.join("X").to_string_lossy().into_owned(), "watch"),
-                              (root.join("W").to_string_lossy().into_owned().as_str().to_owned().leak() as &str, "X".to_string(), "move_to")] {
+    for (watch, to, what) in [
+        ("W", root.join("X").to_string_lossy().into_owned(), "watch"),
+        (root.join("W").to_string_lossy().into_owned().as_str().to_owned().leak() as &str, "X".to_string(), "move_to"),
+    ] {
         let mut r = rule("Rel", Path::new(watch), Path::new(&to));
         r.extensions = vec!["pdf".into()];
         let plan = plan_rules(&RuleSet { rules: vec![r] }, &scan_files(&root.join("W")), now_unix());
@@ -1847,7 +1895,7 @@ fn rules_never_list_cloud_placeholders() {
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     w(&root, "W/real.pdf", b"here");
-    w(&root, "W/.far-away.pdf.icloud", b"stub");   // macOS iCloud "not downloaded" stub
+    w(&root, "W/.far-away.pdf.icloud", b"stub"); // macOS iCloud "not downloaded" stub
     let mut r = rule("PDF", &root.join("W"), &root.join("X"));
     r.name_contains = vec!["pdf".into()];
     let set = RuleSet { rules: vec![r] };
@@ -1929,23 +1977,46 @@ fn a_busy_file_is_retried_but_a_real_error_is_not() {
     use std::io::{Error, ErrorKind};
     let tries = Cell::new(0);
     // not busy (e.g. NotFound): returned at once, no retry
-    let r: std::io::Result<()> = retry_if_busy(5, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Err(Error::from(ErrorKind::NotFound)) });
+    let r: std::io::Result<()> = retry_if_busy(5, std::time::Duration::ZERO, || {
+        tries.set(tries.get() + 1);
+        Err(Error::from(ErrorKind::NotFound))
+    });
     assert!(r.is_err());
     assert_eq!(tries.get(), 1, "a real error must not be retried");
     // success on the first try
     tries.set(0);
-    assert!(retry_if_busy(5, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Ok(7) }).unwrap() == 7);
+    assert!(
+        retry_if_busy(5, std::time::Duration::ZERO, || {
+            tries.set(tries.get() + 1);
+            Ok(7)
+        })
+        .unwrap()
+            == 7
+    );
     assert_eq!(tries.get(), 1);
     // On Windows, "sharing violation" (32) clears after a few tries; elsewhere it is not treated as busy.
     tries.set(0);
     let r: std::io::Result<()> = retry_if_busy(5, std::time::Duration::ZERO, || {
         tries.set(tries.get() + 1);
-        if tries.get() < 3 { Err(Error::from_raw_os_error(32)) } else { Ok(()) }
+        if tries.get() < 3 {
+            Err(Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
     });
-    if cfg!(windows) { assert!(r.is_ok()); assert_eq!(tries.get(), 3); } else { assert!(r.is_err()); assert_eq!(tries.get(), 1); }
+    if cfg!(windows) {
+        assert!(r.is_ok());
+        assert_eq!(tries.get(), 3);
+    } else {
+        assert!(r.is_err());
+        assert_eq!(tries.get(), 1);
+    }
     // never loops forever
     tries.set(0);
-    let r: std::io::Result<()> = retry_if_busy(4, std::time::Duration::ZERO, || { tries.set(tries.get() + 1); Err(Error::from_raw_os_error(32)) });
+    let r: std::io::Result<()> = retry_if_busy(4, std::time::Duration::ZERO, || {
+        tries.set(tries.get() + 1);
+        Err(Error::from_raw_os_error(32))
+    });
     assert!(r.is_err());
     assert!(tries.get() <= 4);
 }
@@ -2006,24 +2077,40 @@ fn the_retry_loop_retries_until_success_gives_up_after_the_limit_and_never_on_ot
     let n = Cell::new(0);
 
     // transient: fails twice, then succeeds -> 3 calls, Ok
-    let r = retry_while(5, zero, busy, || { n.set(n.get() + 1); if n.get() < 3 { Err(Error::from(ErrorKind::WouldBlock)) } else { Ok(n.get()) } });
+    let r = retry_while(5, zero, busy, || {
+        n.set(n.get() + 1);
+        if n.get() < 3 {
+            Err(Error::from(ErrorKind::WouldBlock))
+        } else {
+            Ok(n.get())
+        }
+    });
     assert_eq!(r.unwrap(), 3);
 
     // permanent busy: gives up after exactly `attempts` calls with the LAST error
     n.set(0);
-    let r: std::io::Result<()> = retry_while(4, zero, busy, || { n.set(n.get() + 1); Err(Error::from(ErrorKind::WouldBlock)) });
+    let r: std::io::Result<()> = retry_while(4, zero, busy, || {
+        n.set(n.get() + 1);
+        Err(Error::from(ErrorKind::WouldBlock))
+    });
     assert_eq!(r.unwrap_err().kind(), ErrorKind::WouldBlock);
     assert_eq!(n.get(), 4);
 
     // a different error: no retry at all
     n.set(0);
-    let r: std::io::Result<()> = retry_while(4, zero, busy, || { n.set(n.get() + 1); Err(Error::from(ErrorKind::NotFound)) });
+    let r: std::io::Result<()> = retry_while(4, zero, busy, || {
+        n.set(n.get() + 1);
+        Err(Error::from(ErrorKind::NotFound))
+    });
     assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(n.get(), 1);
 
     // attempts = 0 still runs once (never zero calls, never an infinite loop)
     n.set(0);
-    let _ = retry_while(0, zero, busy, || { n.set(n.get() + 1); Err::<(), _>(Error::from(ErrorKind::WouldBlock)) });
+    let _ = retry_while(0, zero, busy, || {
+        n.set(n.get() + 1);
+        Err::<(), _>(Error::from(ErrorKind::WouldBlock))
+    });
     assert_eq!(n.get(), 1);
 }
 
@@ -2064,7 +2151,7 @@ fn hard_links_are_one_file_and_free_nothing_when_archived() {
     let root = canonicalize(d.path()).unwrap();
     w(&root, "orig.txt", b"twelve bytes");
     fs::hard_link(root.join("orig.txt"), root.join("link.txt")).unwrap(); // same inode
-    w(&root, "real_copy.txt", b"twelve bytes");                           // a genuine second copy
+    w(&root, "real_copy.txt", b"twelve bytes"); // a genuine second copy
     let r = walk(std::slice::from_ref(&root), &ScanOptions::default());
     let rep = find_duplicates(&r.files, &mut HashCache::memory(), 1);
     assert_eq!(rep.groups.len(), 1);
@@ -2138,7 +2225,11 @@ fn branch_and_remote_are_read_from_the_git_folder_without_running_git() {
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     w(&root, "p/.git/HEAD", b"ref: refs/heads/feature/login\n");
-    w(&root, "p/.git/config", b"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/me/p.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
+    w(
+        &root,
+        "p/.git/config",
+        b"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/me/p.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+    );
     let g = read_git_info(&root.join("p")).expect("a repo");
     assert_eq!(g.branch.as_deref(), Some("feature/login"));
     assert_eq!(g.remote.as_deref(), Some("https://github.com/me/p.git"));
@@ -2193,10 +2284,10 @@ fn an_oversized_or_garbage_git_config_does_not_break_or_blow_up() {
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
-    w(&root, "p/.git/config", &vec![b'x'; 5 * 1024 * 1024]);       // 5 MB of junk
+    w(&root, "p/.git/config", &vec![b'x'; 5 * 1024 * 1024]); // 5 MB of junk
     let g = read_git_info(&root.join("p")).unwrap();
     assert_eq!(g.branch.as_deref(), Some("main"));
-    w(&root, "q/.git/HEAD", &[0xff, 0xfe, 0x00, 0x01]);               // not text
+    w(&root, "q/.git/HEAD", &[0xff, 0xfe, 0x00, 0x01]); // not text
     assert!(read_git_info(&root.join("q")).is_some_and(|g| g.branch.is_none()));
 }
 
@@ -2207,7 +2298,7 @@ fn last_modified_is_the_newest_file_in_the_project_and_ignores_build_output() {
     w(&root, "p/src/a.java", b"1");
     w(&root, "p/node_modules/x/y.js", b"2");
     set_mtime(&root.join("p/src/a.java"), 10 * DAY);
-    set_mtime(&root.join("p/node_modules/x/y.js"), 1);                // very recent, but build junk
+    set_mtime(&root.join("p/node_modules/x/y.js"), 1); // very recent, but build junk
     let files = walk(std::slice::from_ref(&root), &ScanOptions { excludes: vec![] }).files;
     let p = proj(&root.join("p"), "p", false);
     let m = project_last_modified(&p, &files).expect("has files");
@@ -2254,11 +2345,17 @@ fn opening_a_project_builds_a_fixed_argument_list_with_the_path_as_one_argument(
         for os in ["macos", "windows", "linux"] {
             let cmd = plan_open(opener, nasty, os);
             assert!(!cmd.program.is_empty());
-            assert!(cmd.args.iter().any(|a| a == nasty.to_str().unwrap() || a.ends_with(nasty.to_str().unwrap())),
-                    "{opener:?}/{os}: the path must appear whole in one argument: {:?}", cmd.args);
+            assert!(
+                cmd.args.iter().any(|a| a == nasty.to_str().unwrap() || a.ends_with(nasty.to_str().unwrap())),
+                "{opener:?}/{os}: the path must appear whole in one argument: {:?}",
+                cmd.args
+            );
             for forbidden in ["sh", "bash", "zsh", "cmd", "powershell", "pwsh"] {
-                assert!(cmd.program != forbidden && !cmd.program.ends_with(&format!("/{forbidden}")),
-                        "{opener:?}/{os}: must not go through a shell ({})", cmd.program);
+                assert!(
+                    cmd.program != forbidden && !cmd.program.ends_with(&format!("/{forbidden}")),
+                    "{opener:?}/{os}: must not go through a shell ({})",
+                    cmd.program
+                );
             }
             assert!(!cmd.args.iter().any(|a| a == "-c" || a == "/c" || a == "-Command"), "no inline-command flags: {:?}", cmd.args);
         }
@@ -2278,8 +2375,7 @@ fn a_path_that_looks_like_a_flag_cannot_be_smuggled_in() {
 fn a_repo_whose_config_can_run_programs_is_not_asked_for_its_status() {
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
-    for risky in ["fsmonitor = /tmp/evil.sh", "sshCommand = /tmp/evil", "hooksPath = /tmp/hooks", "editor = /tmp/evil",
-                  "pager = /tmp/evil"] {
+    for risky in ["fsmonitor = /tmp/evil.sh", "sshCommand = /tmp/evil", "hooksPath = /tmp/hooks", "editor = /tmp/evil", "pager = /tmp/evil"] {
         w(&root, "p/.git/HEAD", b"ref: refs/heads/main\n");
         w(&root, "p/.git/config", format!("[core]\n\t{risky}\n").as_bytes());
         assert!(!repo_config_is_safe(&root.join("p")), "{risky} can run a program");
@@ -2292,18 +2388,24 @@ fn a_repo_whose_config_can_run_programs_is_not_asked_for_its_status() {
 
 #[test]
 fn git_status_counts_changes_and_never_modifies_the_repo() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     let repo = root.join("r");
     fs::create_dir_all(&repo).unwrap();
     let run = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "{args:?}");
     run(&["init", "-q", "-b", "main"]);
-    run(&["config", "user.email", "t@t"]); run(&["config", "user.name", "t"]);
-    w(&repo, "a.txt", b"1"); w(&repo, "b.txt", b"2");
-    run(&["add", "."]); run(&["commit", "-q", "-m", "init"]);
+    run(&["config", "user.email", "t@t"]);
+    run(&["config", "user.name", "t"]);
+    w(&repo, "a.txt", b"1");
+    w(&repo, "b.txt", b"2");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "init"]);
     assert_eq!(check_changes(&repo).unwrap().changed, 0, "clean");
-    w(&repo, "a.txt", b"changed"); w(&repo, "new.txt", b"untracked");
+    w(&repo, "a.txt", b"changed");
+    w(&repo, "new.txt", b"untracked");
     let c = check_changes(&repo).unwrap();
     assert_eq!(c.changed, 2, "{c:?}");
     // the check must not touch the index, refs or working tree
@@ -2332,11 +2434,8 @@ fn a_folder_that_is_not_a_repo_or_has_a_risky_config_gives_a_clear_refusal_not_a
 fn journal_with(archive: &Path, id: &str, created: i64, sizes: &[u64], undone: bool, label: Option<&str>) {
     let dir = archive.join(".nexus-journal");
     fs::create_dir_all(&dir).unwrap();
-    let moves: Vec<serde_json::Value> = sizes
-        .iter()
-        .enumerate()
-        .map(|(i, s)| serde_json::json!({"from": format!("/x/{i}"), "to": format!("/a/{i}"), "size": s}))
-        .collect();
+    let moves: Vec<serde_json::Value> =
+        sizes.iter().enumerate().map(|(i, s)| serde_json::json!({"from": format!("/x/{i}"), "to": format!("/a/{i}"), "size": s})).collect();
     let j = serde_json::json!({
         "batch_id": id, "created_at": created,
         "moves": if undone { vec![] } else { moves.clone() },
@@ -2418,21 +2517,33 @@ fn a_worktrees_real_config_lives_in_the_main_repo_and_is_checked_there() {
 #[cfg(unix)]
 #[test]
 fn status_is_asked_to_ignore_submodules_whose_own_config_is_not_checked() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let root = canonicalize(d.path()).unwrap();
     let run = |dir: &Path, args: &[&str]| {
-        let o = std::process::Command::new("git").args(args).current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
-            .output().unwrap();
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
     };
     // a repo whose "submodule" is a nested repo with a program-running config and a marker file
     let marker = root.join("RAN");
     let evil = root.join("evil.sh");
     fs::write(&evil, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap(); }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::create_dir_all(root.join("outer/sub")).unwrap();
     run(&root.join("outer"), &["init", "-q"]);
     run(&root.join("outer/sub"), &["init", "-q"]);
@@ -2529,7 +2640,7 @@ fn recent_files_are_newest_first_skip_build_output_hidden_and_future_dates() {
         fe("/p/target/debug/z", 1, now - 10),
         fe("/p/.hidden", 1, now - 10),
         fe("/p/.DS_Store", 1, now - 10),
-        fe("/p/future.txt", 1, now + 3600),      // a little ahead: clock skew, counts as now
+        fe("/p/future.txt", 1, now + 3600),        // a little ahead: clock skew, counts as now
         fe("/p/far_future.txt", 1, now + 400 * d), // nonsense date: ignored
     ];
     let r = recent_files(&files, now, 7, 50);
@@ -2575,11 +2686,11 @@ fn disk_status_of_a_real_folder_is_sane_and_of_a_missing_one_is_unknown() {
 fn biggest_folders_groups_by_first_level_and_does_not_double_count_nested_roots() {
     let roots = vec![PathBuf::from("/h/Code"), PathBuf::from("/h/Code/aca")];
     let files = vec![
-        fe("/h/Code/aca/a.bin", 100, 1),   // belongs to the deeper root, grouped directly in it
+        fe("/h/Code/aca/a.bin", 100, 1), // belongs to the deeper root, grouped directly in it
         fe("/h/Code/aca/sub/b.bin", 50, 1),
         fe("/h/Code/other/c.bin", 30, 1),
         fe("/h/Code/loose.bin", 5, 1),
-        fe("/elsewhere/d.bin", 999, 1),     // outside every root: ignored
+        fe("/elsewhere/d.bin", 999, 1), // outside every root: ignored
     ];
     let r = biggest_folders(&files, &roots, 10);
     let get = |p: &str| r.iter().find(|f| f.path.as_path() == Path::new(p)).map(|f| (f.bytes, f.files));
@@ -2656,8 +2767,11 @@ fn every_pack_is_added_switched_off_and_never_overwrites_edits() {
         assert_eq!(n, p.rules);
         assert!(!set.rules.is_empty() && set.rules.iter().all(|r| !r.enabled), "{}: packs ship switched off", p.id);
         for r in &set.rules {
-            assert!(!r.extensions.is_empty() || !r.name_contains.is_empty() || r.older_than_days.is_some() || r.min_size_mb.is_some(),
-                    "{}: a rule needs at least one condition", r.name);
+            assert!(
+                !r.extensions.is_empty() || !r.name_contains.is_empty() || r.older_than_days.is_some() || r.min_size_mb.is_some(),
+                "{}: a rule needs at least one condition",
+                r.name
+            );
             assert!(r.watch.starts_with("~/") && r.move_to.starts_with("~/"), "{}: full paths only", r.name);
         }
         // adding again changes nothing; an edited rule keeps the user's edit
@@ -2829,16 +2943,25 @@ fn pins_dedupe_cap_validate_and_survive_damage() {
 
 // ---- 7. git hygiene
 fn git_in(dir: &Path, args: &[&str]) {
-    let o = std::process::Command::new("git").args(args).current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
-        .output().unwrap();
+    let o = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
 fn hygiene_reports_uncommitted_and_unpushed_work_and_treats_no_upstream_as_unknown() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     // a "remote" and a clone of it
@@ -3041,8 +3164,10 @@ fn the_snapshot_never_balloons_and_ignores_files_outside_the_scanned_folders() {
     files.push(fe("/elsewhere/huge.iso", u64::MAX / 4, 1));
     let s = take_snapshot(&files, &roots, 0, 1);
     assert!(s.large.len() <= 5_000 && s.folders.len() <= 2_000, "bounded: {} {}", s.large.len(), s.folders.len());
-    assert!(s.large.iter().all(|(p, _)| p.starts_with("/h/Code")) || s.large.iter().any(|(p, _)| p.starts_with("/elsewhere")),
-            "large files are tracked wherever the scan found them");
+    assert!(
+        s.large.iter().all(|(p, _)| p.starts_with("/h/Code")) || s.large.iter().any(|(p, _)| p.starts_with("/elsewhere")),
+        "large files are tracked wherever the scan found them"
+    );
     assert!(s.folders.iter().all(|(p, _)| p.starts_with("/h/Code")), "folder totals only for scanned folders");
 }
 
@@ -3087,7 +3212,9 @@ fn hygiene_with_a_missing_folder_reports_a_problem_and_never_panics() {
 
 #[test]
 fn a_detached_head_has_no_upstream_and_is_reported_as_unknown_not_zero() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     fs::create_dir_all(r.join("p")).unwrap();
@@ -3101,7 +3228,9 @@ fn a_detached_head_has_no_upstream_and_is_reported_as_unknown_not_zero() {
 
 #[test]
 fn an_empty_repository_with_no_commits_is_handled() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     fs::create_dir_all(r.join("p")).unwrap();
@@ -3190,7 +3319,9 @@ fn an_incomplete_scan_is_neither_compared_nor_saved_as_the_baseline() {
 
 #[test]
 fn a_branch_whose_upstream_was_deleted_is_unknown_not_an_error() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     fs::create_dir_all(r.join("remote.git")).unwrap();
@@ -3377,8 +3508,18 @@ fn a_file_moved_by_a_rule_to_your_own_folder_can_be_restored_on_its_own() {
     let (watch, dest, arch) = (r.join("W"), r.join("Sorted"), r.join("arch"));
     w(&watch, "a.pdf", b"A");
     w(&watch, "b.pdf", b"B");
-    let set = RuleSet { rules: vec![Rule { name: "PDFs".into(), enabled: true, watch: watch.to_string_lossy().into(), extensions: vec!["pdf".into()],
-        name_contains: vec![], older_than_days: None, min_size_mb: None, move_to: dest.to_string_lossy().into() }] };
+    let set = RuleSet {
+        rules: vec![Rule {
+            name: "PDFs".into(),
+            enabled: true,
+            watch: watch.to_string_lossy().into(),
+            extensions: vec!["pdf".into()],
+            name_contains: vec![],
+            older_than_days: None,
+            min_size_mb: None,
+            move_to: dest.to_string_lossy().into(),
+        }],
+    };
     let plan = plan_rules(&set, &list_watched_files(&set), now_unix() + 10);
     assert_eq!(plan.moves.len(), 2, "{:?} {:?}", plan.rule_errors, plan.skipped);
     let ex = execute_rule_plan(&plan, &arch).unwrap();
@@ -3466,7 +3607,9 @@ fn a_batch_id_with_a_path_in_it_never_reads_outside_the_journal_folder() {
 
 // ---- the secret check (opt-in, reads contents). Fake secrets are built at run time so the repo
 // never holds a real-looking key.
-fn fake(parts: &[&str]) -> String { parts.concat() }
+fn fake(parts: &[&str]) -> String {
+    parts.concat()
+}
 fn consent() -> SecretScanConsent {
     Settings { secret_scan_enabled: true, ..Default::default() }.secret_scan_consent().unwrap()
 }
@@ -3564,13 +3707,15 @@ fn files_that_cannot_hold_secrets_or_would_be_slow_are_skipped_not_read() {
     let r = canonicalize(d.path()).unwrap();
     let aws = fake(&["AKIA", "ABCDEFGH", "IJKLMNOP"]);
     let line = format!("key={aws}\n");
-    w(&r, "p/image.png", line.as_bytes());                       // binary extension
-    w(&r, "p/package-lock.json", line.as_bytes());              // lock file
-    w(&r, "p/app.min.js", line.as_bytes());                     // minified
-    let mut bin = vec![0u8; 100]; bin.extend_from_slice(line.as_bytes());
-    w(&r, "p/noext", &bin);                                      // contains NUL: binary
-    let mut big = line.clone().into_bytes(); big.extend(vec![b'x'; 2 * 1024 * 1024]);
-    w(&r, "p/huge.txt", &big);                                   // over the size limit
+    w(&r, "p/image.png", line.as_bytes()); // binary extension
+    w(&r, "p/package-lock.json", line.as_bytes()); // lock file
+    w(&r, "p/app.min.js", line.as_bytes()); // minified
+    let mut bin = vec![0u8; 100];
+    bin.extend_from_slice(line.as_bytes());
+    w(&r, "p/noext", &bin); // contains NUL: binary
+    let mut big = line.clone().into_bytes();
+    big.extend(vec![b'x'; 2 * 1024 * 1024]);
+    w(&r, "p/huge.txt", &big); // over the size limit
     w(&r, "p/long.txt", format!("{}{aws}\n", "y".repeat(10_000)).as_bytes()); // one enormous line
     w(&r, "p/allowed.txt", format!("key={aws} # nexus-ignore\n").as_bytes()); // explicit opt-out
     let rep = leak_scan(&r);
@@ -3762,11 +3907,42 @@ fn the_backup_verdict_covers_every_combination_it_can_decide() {
     // fully pushed, clean
     assert_eq!(classify_backup(&facts(|_| {}), NOW).0, Risk::Ok);
     // no git
-    assert_eq!(classify_backup(&facts(|f| { f.has_git = false; f.has_remote = false; }), NOW).0, Risk::AtRisk);
-    assert_eq!(classify_backup(&facts(|f| { f.has_git = false; f.has_remote = false; f.synced_by = Some("OneDrive"); }), NOW).0, Risk::Watch);
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.has_git = false;
+                f.has_remote = false;
+            }),
+            NOW
+        )
+        .0,
+        Risk::AtRisk
+    );
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.has_git = false;
+                f.has_remote = false;
+                f.synced_by = Some("OneDrive");
+            }),
+            NOW
+        )
+        .0,
+        Risk::Watch
+    );
     // git but no remote
     assert_eq!(classify_backup(&facts(|f| f.has_remote = false), NOW).0, Risk::AtRisk);
-    assert_eq!(classify_backup(&facts(|f| { f.has_remote = false; f.synced_by = Some("Dropbox"); }), NOW).0, Risk::Watch);
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.has_remote = false;
+                f.synced_by = Some("Dropbox");
+            }),
+            NOW
+        )
+        .0,
+        Risk::Watch
+    );
     // unpushed commits
     let (r, why) = classify_backup(&facts(|f| f.unpushed = Some(3)), NOW);
     assert_eq!(r, Risk::AtRisk);
@@ -3774,22 +3950,80 @@ fn the_backup_verdict_covers_every_combination_it_can_decide() {
     assert!(classify_backup(&facts(|f| f.unpushed = Some(1)), NOW).1[0].contains("1 commit not pushed"));
     // uncommitted: fresh = watch, old = at risk
     assert_eq!(classify_backup(&facts(|f| f.changed = Some(2)), NOW).0, Risk::Watch);
-    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 20 * DAY); }), NOW).0, Risk::AtRisk);
-    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 14 * DAY); }), NOW).0, Risk::AtRisk, "exactly 14 days counts");
-    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(2); f.last_modified = Some(NOW - 13 * DAY); }), NOW).0, Risk::Watch);
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.changed = Some(2);
+                f.last_modified = Some(NOW - 20 * DAY);
+            }),
+            NOW
+        )
+        .0,
+        Risk::AtRisk
+    );
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.changed = Some(2);
+                f.last_modified = Some(NOW - 14 * DAY);
+            }),
+            NOW
+        )
+        .0,
+        Risk::AtRisk,
+        "exactly 14 days counts"
+    );
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.changed = Some(2);
+                f.last_modified = Some(NOW - 13 * DAY);
+            }),
+            NOW
+        )
+        .0,
+        Risk::Watch
+    );
     // both problems: the worse one wins, and BOTH reasons are listed
-    let (r, why) = classify_backup(&facts(|f| { f.unpushed = Some(2); f.changed = Some(1); }), NOW);
+    let (r, why) = classify_backup(
+        &facts(|f| {
+            f.unpushed = Some(2);
+            f.changed = Some(1);
+        }),
+        NOW,
+    );
     assert_eq!(r, Risk::AtRisk);
     assert_eq!(why.len(), 2);
     // a fresh uncommitted change must never LOWER an at-risk verdict from unpushed commits
-    assert_eq!(classify_backup(&facts(|f| { f.unpushed = Some(5); f.changed = Some(1); f.last_modified = Some(NOW); }), NOW).0, Risk::AtRisk);
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.unpushed = Some(5);
+                f.changed = Some(1);
+                f.last_modified = Some(NOW);
+            }),
+            NOW
+        )
+        .0,
+        Risk::AtRisk
+    );
     // no upstream: nothing to compare with, so "watch", never "ok"
     let (r, why) = classify_backup(&facts(|f| f.unpushed = None), NOW);
     assert_eq!(r, Risk::Watch);
     assert!(why[0].contains("no upstream"), "{why:?}");
     // unknown dates do not crash and do not make a clean project worse
     assert_eq!(classify_backup(&facts(|f| f.last_modified = None), NOW).0, Risk::Ok);
-    assert_eq!(classify_backup(&facts(|f| { f.changed = Some(1); f.last_modified = None; }), NOW).0, Risk::Watch);
+    assert_eq!(
+        classify_backup(
+            &facts(|f| {
+                f.changed = Some(1);
+                f.last_modified = None;
+            }),
+            NOW
+        )
+        .0,
+        Risk::Watch
+    );
 }
 
 #[test]
@@ -3798,9 +4032,22 @@ fn when_git_cannot_be_asked_the_verdict_says_so_and_still_uses_what_is_known() {
     assert_eq!(r, Risk::Unknown);
     assert!(why[0].contains("Not checked"));
     // with no remote and no sync, that is bad whatever git would have said
-    let (r, _) = classify_backup(&facts(|f| { f.problem = Some("x".into()); f.has_remote = false; }), NOW);
+    let (r, _) = classify_backup(
+        &facts(|f| {
+            f.problem = Some("x".into());
+            f.has_remote = false;
+        }),
+        NOW,
+    );
     assert_eq!(r, Risk::AtRisk);
-    let (r, _) = classify_backup(&facts(|f| { f.problem = Some("x".into()); f.has_remote = false; f.synced_by = Some("OneDrive"); }), NOW);
+    let (r, _) = classify_backup(
+        &facts(|f| {
+            f.problem = Some("x".into());
+            f.has_remote = false;
+            f.synced_by = Some("OneDrive");
+        }),
+        NOW,
+    );
     assert_eq!(r, Risk::Unknown);
 }
 
@@ -3808,7 +4055,15 @@ fn when_git_cannot_be_asked_the_verdict_says_so_and_still_uses_what_is_known() {
 fn the_verdict_never_says_backed_up_or_not_backed_up() {
     // It cannot see Time Machine or a company backup, so it must not claim either way.
     let mut all = String::new();
-    for f in [facts(|_| {}), facts(|f| f.has_remote = false), facts(|f| { f.has_git = false; f.has_remote = false; }), facts(|f| f.unpushed = None)] {
+    for f in [
+        facts(|_| {}),
+        facts(|f| f.has_remote = false),
+        facts(|f| {
+            f.has_git = false;
+            f.has_remote = false;
+        }),
+        facts(|f| f.unpushed = None),
+    ] {
         let (_, why) = classify_backup(&f, NOW);
         all.push_str(&why.join(" ").to_lowercase());
     }
@@ -3845,7 +4100,9 @@ fn synced_folders_are_recognised_by_where_they_are_not_by_a_name_anywhere() {
 
 #[test]
 fn the_check_runs_over_real_projects_and_sorts_the_worst_first() {
-    if !git_ok() { return; }
+    if !git_ok() {
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     // 1: a repo with commits and no remote; 2: a plain folder; 3: a clean repo with a pushed remote
@@ -3891,10 +4148,10 @@ mod pics {
             st ^= st << 17;
             (st >> 11) as f64 / (1u64 << 53) as f64
         };
-        for _ in 0..4 { rnd(); }
-        let blobs: Vec<(f64, f64, f64, [f64; 3])> = (0..5)
-            .map(|_| (rnd(), rnd(), 0.004 + 0.05 * rnd(), [rnd(), rnd(), rnd()]))
-            .collect();
+        for _ in 0..4 {
+            rnd();
+        }
+        let blobs: Vec<(f64, f64, f64, [f64; 3])> = (0..5).map(|_| (rnd(), rnd(), 0.004 + 0.05 * rnd(), [rnd(), rnd(), rnd()])).collect();
         let (gx, gy, base) = (rnd() * 2.0 - 1.0, rnd() * 2.0 - 1.0, [rnd(), rnd(), rnd()]);
         ImageBuffer::from_fn(w, h, |x, y| {
             let (fx, fy) = (f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
@@ -3902,18 +4159,24 @@ mod pics {
             let mut c = [base[0] * grad, base[1] * grad, base[2] * grad];
             for (cx, cy, r, col) in &blobs {
                 let k = (-(((fx - cx).powi(2) + (fy - cy).powi(2)) / r)).exp();
-                for i in 0..3 { c[i] = c[i] * (1.0 - k) + col[i] * k; }
+                for i in 0..3 {
+                    c[i] = c[i] * (1.0 - k) + col[i] * k;
+                }
             }
             Rgb([(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8])
         })
     }
-    pub fn save(img: &RgbImage, path: &Path) { img.save(path).unwrap(); }
+    pub fn save(img: &RgbImage, path: &Path) {
+        img.save(path).unwrap();
+    }
     pub fn save_jpeg(img: &RgbImage, path: &Path, quality: u8) {
         let f = std::fs::File::create(path).unwrap();
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(f, quality);
         enc.encode_image(&DynamicImage::ImageRgb8(img.clone())).unwrap();
     }
-    pub fn flat(w: u32, h: u32, v: u8) -> image::GrayImage { ImageBuffer::from_pixel(w, h, Luma([v])) }
+    pub fn flat(w: u32, h: u32, v: u8) -> image::GrayImage {
+        ImageBuffer::from_pixel(w, h, Luma([v]))
+    }
     pub fn resize(img: &RgbImage, w: u32, h: u32) -> RgbImage {
         image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3)
     }
@@ -3928,13 +4191,20 @@ fn find_images(root: &Path, dist: u32) -> ImageReport {
     let walked = scan(root);
     // If the walk itself comes back empty, say what it reported: that is a different problem from
     // the picture checker finding nothing, and the two must not look alike in a CI log.
-    assert!(!walked.files.is_empty() || fs::read_dir(root).map(|d| d.count()).unwrap_or(0) == 0,
-        "the folder walk returned no files although {:?} holds {:?}; skipped={:?}", root, fs::read_dir(root).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()), walked.skipped);
+    assert!(
+        !walked.files.is_empty() || fs::read_dir(root).map(|d| d.count()).unwrap_or(0) == 0,
+        "the folder walk returned no files although {:?} holds {:?}; skipped={:?}",
+        root,
+        fs::read_dir(root).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()),
+        walked.skipped
+    );
     let files = walked.files;
     let mut cache = HashCache::memory();
     find_similar_images(&files, &mut cache, dist, &ScanControl::new()).unwrap()
 }
-fn names(g: &ImageGroup) -> Vec<String> { g.members.iter().map(|m| m.path.file_name().unwrap().to_str().unwrap().to_string()).collect() }
+fn names(g: &ImageGroup) -> Vec<String> {
+    g.members.iter().map(|m| m.path.file_name().unwrap().to_str().unwrap().to_string()).collect()
+}
 
 #[test]
 fn a_busy_machine_never_makes_a_scan_silently_return_nothing() {
@@ -3944,7 +4214,9 @@ fn a_busy_machine_never_makes_a_scan_silently_return_nothing() {
     // Occupy every thread of the shared pool for longer than that second, then scan.
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
-    for i in 0..30 { w(&r, &format!("d{}/f{i}.txt", i % 5), b"content"); }
+    for i in 0..30 {
+        w(&r, &format!("d{}/f{i}.txt", i % 5), b"content");
+    }
     let threads = rayon::current_num_threads().max(2);
     let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3952,13 +4224,20 @@ fn a_busy_machine_never_makes_a_scan_silently_return_nothing() {
         let (rel, st) = (release.clone(), started.clone());
         rayon::spawn(move || {
             st.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            while !rel.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+            while !rel.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         });
     }
-    while started.load(std::sync::atomic::Ordering::SeqCst) < threads { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    while started.load(std::sync::atomic::Ordering::SeqCst) < threads {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // free the pool again after 2.5 s: longer than the old one-second give-up
     let rel2 = release.clone();
-    let freer = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(2500)); rel2.store(true, std::sync::atomic::Ordering::SeqCst); });
+    let freer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        rel2.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
     let walked = scan(&r);
     release.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = freer.join();
@@ -3977,11 +4256,19 @@ fn the_same_picture_saved_at_other_sizes_and_qualities_is_grouped() {
     let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
     // On failure, say what the checker saw: how many pictures it read, could not read, skipped as
     // flat or unsupported, and every file's size, so a machine-specific cause shows in the log.
-    let sizes: Vec<(String, u64)> = fs::read_dir(&r).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect();
+    let sizes: Vec<(String, u64)> =
+        fs::read_dir(&r).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect();
     assert_eq!(
-        rep.groups.len(), 1,
+        rep.groups.len(),
+        1,
         "groups={:?} checked={} unreadable={} flat={} unsupported={} truncated={} files={:?}",
-        rep.groups.iter().map(names).collect::<Vec<_>>(), rep.images_checked, rep.images_unreadable, rep.images_flat, rep.images_unsupported, rep.truncated, sizes
+        rep.groups.iter().map(names).collect::<Vec<_>>(),
+        rep.images_checked,
+        rep.images_unreadable,
+        rep.images_flat,
+        rep.images_unsupported,
+        rep.truncated,
+        sizes
     );
     assert_eq!(rep.groups[0].members.len(), 4);
     assert_eq!(names(&rep.groups[0])[0], "big_q90.jpeg".to_string().replace("big_q90.jpeg", &names(&rep.groups[0])[0]), "first member is the biggest file");
@@ -4043,7 +4330,9 @@ fn a_decompression_bomb_is_refused_not_decoded() {
         use image::ImageEncoder;
         let row = vec![0u8; 60_000];
         let mut raw = Vec::new();
-        for _ in 0..10 { raw.extend_from_slice(&row); }
+        for _ in 0..10 {
+            raw.extend_from_slice(&row);
+        }
         let _ = PngEncoder::new(&mut png).write_image(&raw[..60_000 * 10], 60_000, 10, image::ExtendedColorType::L8);
     }
     // patch the declared height in the IHDR chunk to something absurd (CRC is not checked first)
@@ -4066,7 +4355,11 @@ fn the_distance_setting_widens_and_narrows_what_counts_as_similar() {
     let base = pics::scene(40, 500, 400);
     pics::save(&base, &r.join("a.png"));
     let mut edited = base.clone();
-    for y in 40..200 { for x in 60..230 { edited.put_pixel(x, y, image::Rgb([240, 30, 30])); } }
+    for y in 40..200 {
+        for x in 60..230 {
+            edited.put_pixel(x, y, image::Rgb([240, 30, 30]));
+        }
+    }
     pics::save(&edited, &r.join("b.png"));
     let d = (hash_of(&r.join("a.png")) ^ hash_of(&r.join("b.png"))).count_ones();
     assert!(d > 0 && d < 24, "the edit should change a few bits, changed {d}");
@@ -4092,9 +4385,14 @@ fn a_second_run_decodes_nothing_and_a_changed_file_is_decoded_again() {
     };
     assert_eq!(first.groups.len(), 1);
     // damage the files on disk WITHOUT changing size or date: a cached answer proves nothing was decoded
-    let (sz_a, m_a) = { let md = fs::metadata(r.join("a.png")).unwrap(); (md.len(), md.modified().unwrap()) };
+    let (sz_a, m_a) = {
+        let md = fs::metadata(r.join("a.png")).unwrap();
+        (md.len(), md.modified().unwrap())
+    };
     let mut bytes = fs::read(r.join("a.png")).unwrap();
-    for b in bytes.iter_mut().skip(100) { *b = 0; }
+    for b in bytes.iter_mut().skip(100) {
+        *b = 0;
+    }
     fs::write(r.join("a.png"), &bytes).unwrap();
     let f = fs::OpenOptions::new().write(true).open(r.join("a.png")).unwrap();
     f.set_modified(m_a).unwrap();
@@ -4119,7 +4417,9 @@ fn a_second_run_decodes_nothing_and_a_changed_file_is_decoded_again() {
 #[test]
 fn cancelling_stops_the_image_pass_and_keeps_what_was_done() {
     let (_d, r) = image_dir();
-    for i in 0..30u32 { pics::save(&pics::scene(i * 13 + 1, 200, 200), &r.join(format!("p{i}.png"))); }
+    for i in 0..30u32 {
+        pics::save(&pics::scene(i * 13 + 1, 200, 200), &r.join(format!("p{i}.png")));
+    }
     let files = scan(&r).files;
     let ctl = ScanControl::new();
     ctl.cancel();
@@ -4132,10 +4432,21 @@ fn the_bit_chunking_is_exact_so_no_near_pair_is_ever_missed() {
     // Compare the fast index against the obvious all-pairs answer on random hashes.
     use nexus_core::images::__testing::{brute_force_pairs, indexed_pairs};
     let mut x: u64 = 0x9E3779B97F4A7C15;
-    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
     let mut hashes: Vec<u64> = (0..400).map(|_| next()).collect();
     // plant near-duplicates at known distances
-    for i in 0..60 { let mut h = hashes[i]; for b in 0..(i % 9) { h ^= 1 << ((b * 7 + i) % 64); } hashes.push(h); }
+    for i in 0..60 {
+        let mut h = hashes[i];
+        for b in 0..(i % 9) {
+            h ^= 1 << ((b * 7 + i) % 64);
+        }
+        hashes.push(h);
+    }
     for t in [0u32, 1, 3, 6, 10, 16, 24] {
         assert_eq!(indexed_pairs(&hashes, t), brute_force_pairs(&hashes, t), "distance {t}");
     }
@@ -4146,7 +4457,12 @@ fn a_big_folder_of_unrelated_pictures_does_not_blow_up_the_matching() {
     // 2,000 unrelated hashes must not be compared 2,000 x 2,000 times: the index narrows it.
     use nexus_core::images::__testing::indexed_pairs;
     let mut x: u64 = 0x1234567;
-    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
     let hashes: Vec<u64> = (0..20_000).map(|_| next()).collect();
     let t0 = std::time::Instant::now();
     let pairs = indexed_pairs(&hashes, 6);
@@ -4167,7 +4483,11 @@ fn unrelated_pictures_are_far_apart_in_hash_and_copies_are_close_by_a_wide_margi
         hs.push(hash_of(&p));
     }
     let mut closest = 64;
-    for i in 0..hs.len() { for j in (i + 1)..hs.len() { closest = closest.min((hs[i] ^ hs[j]).count_ones()); } }
+    for i in 0..hs.len() {
+        for j in (i + 1)..hs.len() {
+            closest = closest.min((hs[i] ^ hs[j]).count_ones());
+        }
+    }
     assert!(closest >= 12, "two different scenes came within {closest} bits");
     let base = pics::scene(99, 640, 480);
     pics::save(&base, &r.join("c0.png"));
@@ -4198,7 +4518,11 @@ fn a_crop_with_a_close_hash_still_does_not_join_when_the_shape_differs() {
     // and the same shape at another size always joins
     pics::save(&pics::resize(&base, 300, 200), &r.join("same_shape_small.png"));
     let rep = find_images(&r, 24);
-    assert!(rep.groups.iter().any(|g| names(g).contains(&"same_shape_small.png".to_string()) && names(g).contains(&"wide.png".to_string())), "{:?}", rep.groups.iter().map(names).collect::<Vec<_>>());
+    assert!(
+        rep.groups.iter().any(|g| names(g).contains(&"same_shape_small.png".to_string()) && names(g).contains(&"wide.png".to_string())),
+        "{:?}",
+        rep.groups.iter().map(names).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -4295,7 +4619,9 @@ const T0: i64 = 1_800_000_000;
 fn profiles_are_created_replaced_deduped_and_limited() {
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
-    for n in ["a", "b", "c"] { fs::create_dir_all(r.join(n)).unwrap(); }
+    for n in ["a", "b", "c"] {
+        fs::create_dir_all(r.join(n)).unwrap();
+    }
     w(&r, "file.txt", b"x");
     let mut p = Profiles::default();
     assert!(upsert_profile(&mut p, "  Work  ", &[r.join("a"), r.join("a/../a"), r.join("b")], Schedule::Daily).is_ok());
@@ -4317,11 +4643,19 @@ fn profiles_are_created_replaced_deduped_and_limited() {
     assert!(evil.name.chars().count() <= MAX_NAME_CHARS_FOR_TEST && !evil.name.chars().any(|c| c.is_control()), "{:?}", evil.name);
     // too many profiles
     let mut p = Profiles::default();
-    for i in 0..MAX_PROFILES { upsert_profile(&mut p, &format!("p{i}"), &[r.join("a")], Schedule::Off).unwrap(); }
+    for i in 0..MAX_PROFILES {
+        upsert_profile(&mut p, &format!("p{i}"), &[r.join("a")], Schedule::Off).unwrap();
+    }
     assert!(upsert_profile(&mut p, "one-too-many", &[r.join("a")], Schedule::Off).unwrap_err().contains("up to"));
     assert!(upsert_profile(&mut p, "P0", &[r.join("b")], Schedule::Off).is_ok(), "replacing an existing one is allowed at the limit");
     // too many folders in one profile
-    let many: Vec<PathBuf> = (0..30).map(|i| { let f = r.join(format!("m{i}")); fs::create_dir_all(&f).unwrap(); f }).collect();
+    let many: Vec<PathBuf> = (0..30)
+        .map(|i| {
+            let f = r.join(format!("m{i}"));
+            fs::create_dir_all(&f).unwrap();
+            f
+        })
+        .collect();
     assert!(upsert_profile(&mut Profiles::default(), "big", &many, Schedule::Off).unwrap_err().contains("up to"));
     // delete
     assert!(delete_profile(&mut p, "p1") && !delete_profile(&mut p, "p1"));
@@ -4353,12 +4687,14 @@ fn profile_files_survive_damage_and_never_run_anything() {
 #[test]
 fn the_schedule_picks_the_most_overdue_profile_and_never_more_than_one() {
     let day = 86_400;
-    let p = Profiles { profiles: vec![
-        prof("off", Schedule::Off, None),
-        prof("daily-fresh", Schedule::Daily, Some(T0 - day / 2)),
-        prof("daily-late", Schedule::Daily, Some(T0 - 3 * day)),
-        prof("weekly-late", Schedule::Weekly, Some(T0 - 8 * day)),
-    ]};
+    let p = Profiles {
+        profiles: vec![
+            prof("off", Schedule::Off, None),
+            prof("daily-fresh", Schedule::Daily, Some(T0 - day / 2)),
+            prof("daily-late", Schedule::Daily, Some(T0 - 3 * day)),
+            prof("weekly-late", Schedule::Weekly, Some(T0 - 8 * day)),
+        ],
+    };
     assert_eq!(next_due(&p, T0).unwrap().name, "daily-late", "overdue by 2 days vs 1 day");
     // exactly at the interval is due; one second before is not
     let q = Profiles { profiles: vec![prof("d", Schedule::Daily, Some(T0 - day))] };
@@ -4403,10 +4739,12 @@ fn the_summary_text_says_only_true_things_and_nothing_when_all_is_quiet() {
     let mb = 1024 * 1024u64;
     assert_eq!(summary_text(&SummaryFacts::default()), None, "nothing to say, no notification");
     assert_eq!(summary_text(&SummaryFacts { reclaimable_bytes: 99 * mb, ..Default::default() }), None, "under 100 MB is not worth a message");
-    let (t, b) = summary_text(&SummaryFacts { projects_at_risk: 3, reclaimable_bytes: 1500 * mb, new_large_files: 1, rules_waiting: 40, disk_low: true }).unwrap();
+    let (t, b) =
+        summary_text(&SummaryFacts { projects_at_risk: 3, reclaimable_bytes: 1500 * mb, new_large_files: 1, rules_waiting: 40, disk_low: true }).unwrap();
     assert_eq!(t, "NEXUS weekly summary");
     assert!(b.starts_with("Your disk is getting full"), "{b}");
-    for part in ["3 projects with work that exists only on this computer", "40 files waiting for your rules", "1.5 GB in duplicate copies", "1 new large file"] {
+    for part in ["3 projects with work that exists only on this computer", "40 files waiting for your rules", "1.5 GB in duplicate copies", "1 new large file"]
+    {
         assert!(b.contains(part), "missing `{part}` in `{b}`");
     }
     assert!(b.ends_with('.'));
@@ -4423,11 +4761,18 @@ fn picture_decoding_memory_is_bounded_whatever_the_number_of_cores() {
     assert!(worst_case <= 1024 * 1024 * 1024, "worst case {} MB", worst_case / (1024 * 1024));
     // and the work really does run on that few threads
     let (_d, r) = image_dir();
-    for i in 0..24u32 { pics::save(&pics::scene(i * 7 + 1, 160, 120), &r.join(format!("p{i}.png"))); }
+    for i in 0..24u32 {
+        pics::save(&pics::scene(i * 7 + 1, 160, 120), &r.join(format!("p{i}.png")));
+    }
     let files = scan(&r).files;
     let seen = std::sync::Mutex::new(std::collections::HashSet::new());
     let pool = rayon::ThreadPoolBuilder::new().num_threads(MAX_PARALLEL_DECODES).build().unwrap();
-    pool.install(|| { use rayon::prelude::*; files.par_iter().for_each(|_| { seen.lock().unwrap().insert(std::thread::current().id()); }); });
+    pool.install(|| {
+        use rayon::prelude::*;
+        files.par_iter().for_each(|_| {
+            seen.lock().unwrap().insert(std::thread::current().id());
+        });
+    });
     assert!(seen.lock().unwrap().len() <= MAX_PARALLEL_DECODES);
     let mut c = HashCache::memory();
     assert!(find_similar_images(&files, &mut c, 6, &ScanControl::new()).is_ok());
@@ -4463,21 +4808,46 @@ fn real_looking_passwords_that_start_or_end_with_symbols_are_still_found() {
     ];
     let found = leak_lines(&real);
     let missed: Vec<usize> = (1..=real.len()).filter(|i| !found.contains(i)).collect();
-    assert!(missed.is_empty(), "real-looking passwords were not found on lines {missed:?}: {:?}", missed.iter().map(|i| real[*i - 1].split('=').next().unwrap_or("")).collect::<Vec<_>>());
+    assert!(
+        missed.is_empty(),
+        "real-looking passwords were not found on lines {missed:?}: {:?}",
+        missed.iter().map(|i| real[*i - 1].split('=').next().unwrap_or("")).collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn references_tags_and_templates_are_still_not_flagged_after_that_fix() {
     let refs: Vec<String> = [
-        "password = $DB_PASS_FROM_ENV_X1", "password = ${DB_PASS_FROM_ENV}", "secret: %SECRET_VALUE_FROM_ENV%",
-        "token = {{ vault_token_value_9 }}", "api_key = @Value(\"${api.key.prop}\")", "secret = <REPLACE_WITH_REAL_SECRET_1>",
-        "password: [REDACTED_PASSWORD_VALUE_1]", "password: !secret db_password_value", "password: !vault encrypted_value_x",
-        "password: !Ref DatabasePasswordParam", "password: *default_password_anchor", "password: &default_password_anchor",
-        "password = os.environ.get('DB_PASSWORD')", "password = process.env.DB_PASSWORD_V2", "password = config.database.password2",
-        "password = getenv(\"DB_PASSWORD\")", "password = settings.DB_PASSWORD", "password = secrets.token_hex(16)",
-        "password = form.password.value", "secret = your_secret_goes_here", "password = YOUR_PASSWORD_HERE",
-        "password = changeme", "password = placeholder_value", "token = example_token_value", "password = None", "secret = null_value_x",
-    ].iter().map(|s| s.to_string()).collect();
+        "password = $DB_PASS_FROM_ENV_X1",
+        "password = ${DB_PASS_FROM_ENV}",
+        "secret: %SECRET_VALUE_FROM_ENV%",
+        "token = {{ vault_token_value_9 }}",
+        "api_key = @Value(\"${api.key.prop}\")",
+        "secret = <REPLACE_WITH_REAL_SECRET_1>",
+        "password: [REDACTED_PASSWORD_VALUE_1]",
+        "password: !secret db_password_value",
+        "password: !vault encrypted_value_x",
+        "password: !Ref DatabasePasswordParam",
+        "password: *default_password_anchor",
+        "password: &default_password_anchor",
+        "password = os.environ.get('DB_PASSWORD')",
+        "password = process.env.DB_PASSWORD_V2",
+        "password = config.database.password2",
+        "password = getenv(\"DB_PASSWORD\")",
+        "password = settings.DB_PASSWORD",
+        "password = secrets.token_hex(16)",
+        "password = form.password.value",
+        "secret = your_secret_goes_here",
+        "password = YOUR_PASSWORD_HERE",
+        "password = changeme",
+        "password = placeholder_value",
+        "token = example_token_value",
+        "password = None",
+        "secret = null_value_x",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let found = leak_lines(&refs);
     assert!(found.is_empty(), "false alarms on lines {found:?}: {:?}", found.iter().map(|i| &refs[*i - 1]).collect::<Vec<_>>());
 }
@@ -4529,11 +4899,18 @@ fn concurrent_updates_to_different_settings_all_land() {
         let f = f.clone();
         hs.push(std::thread::spawn(move || {
             for _ in 0..25 {
-                update_settings(&f, |s| match i % 3 { 0 => s.weekly_summary_enabled = true, 1 => s.last_summary_week = Some(i as i64), _ => s.secret_scan_enabled = true }).unwrap();
+                update_settings(&f, |s| match i % 3 {
+                    0 => s.weekly_summary_enabled = true,
+                    1 => s.last_summary_week = Some(i as i64),
+                    _ => s.secret_scan_enabled = true,
+                })
+                .unwrap();
             }
         }));
     }
-    for h in hs { h.join().unwrap(); }
+    for h in hs {
+        h.join().unwrap();
+    }
     let s = load_settings(&f);
     assert!(s.weekly_summary_enabled && s.secret_scan_enabled && s.last_summary_week.is_some(), "{s:?}");
 }
@@ -4550,7 +4927,8 @@ fn updating_a_damaged_settings_file_starts_from_all_off_and_keeps_the_rest_safe(
 
 #[test]
 fn zz_measure_search_on_a_million_files() {
-    let files: Vec<FileEntry> = (0..1_000_000).map(|i| fe(&format!("/Users/me/Code/project{}/src/module{}/file{i}.txt", i % 900, i % 77), 1, i as i64)).collect();
+    let files: Vec<FileEntry> =
+        (0..1_000_000).map(|i| fe(&format!("/Users/me/Code/project{}/src/module{}/file{i}.txt", i % 900, i % 77), 1, i as i64)).collect();
     let t = std::time::Instant::now();
     let r = search_files(&files, "file99999", 30);
     eprintln!("SEARCH 1M files, one word: {:?} ({} hits)", t.elapsed(), r.len());
@@ -4574,20 +4952,31 @@ fn concurrent_restores_of_different_files_in_one_batch_all_land_in_the_journal()
         let (arch, id, p) = (arch.clone(), id.clone(), scan.join(&n));
         hs.push(std::thread::spawn(move || undo_file(&arch, &id, &p)));
     }
-    for h in hs { let _ = h.join().unwrap(); }
+    for h in hs {
+        let _ = h.join().unwrap();
+    }
     // every file is back on disk ...
-    for n in &names { assert!(scan.join(n).exists(), "{n} was not restored"); }
+    for n in &names {
+        assert!(scan.join(n).exists(), "{n} was not restored");
+    }
     // ... so the journal must say NOTHING is left in the archive. A lost update would leave entries
     // that point at files which are no longer there.
     let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
-    assert!(b.moves.is_empty() && b.undone, "the journal still lists {} files that were restored: {:?}", b.moves.len(), b.moves.iter().map(|m| m.from.file_name().unwrap().to_owned()).collect::<Vec<_>>());
+    assert!(
+        b.moves.is_empty() && b.undone,
+        "the journal still lists {} files that were restored: {:?}",
+        b.moves.len(),
+        b.moves.iter().map(|m| m.from.file_name().unwrap().to_owned()).collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn a_profile_saved_while_the_scheduler_marks_another_scanned_is_never_lost() {
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
-    for n in ["a", "b"] { fs::create_dir_all(r.join(n)).unwrap(); }
+    for n in ["a", "b"] {
+        fs::create_dir_all(r.join(n)).unwrap();
+    }
     let f = std::sync::Arc::new(profiles_file(&r));
     let mut seed = Profiles::default();
     upsert_profile(&mut seed, "First", &[r.join("a")], Schedule::Daily).unwrap();
@@ -4601,14 +4990,21 @@ fn a_profile_saved_while_the_scheduler_marks_another_scanned_is_never_lost() {
                     update_profiles(&f, |p| mark_scanned(p, "First", 1000 + k)).unwrap();
                 } else {
                     let name = format!("P{i}");
-                    update_profiles(&f, |p| { let _ = upsert_profile(p, &name, &[r.join("b")], Schedule::Off); }).unwrap();
+                    update_profiles(&f, |p| {
+                        let _ = upsert_profile(p, &name, &[r.join("b")], Schedule::Off);
+                    })
+                    .unwrap();
                 }
             }
         }));
     }
-    for h in hs { h.join().unwrap(); }
+    for h in hs {
+        h.join().unwrap();
+    }
     let p = load_profiles(&f);
-    for n in ["First", "P1", "P3", "P5"] { assert!(find_profile(&p, n).is_some(), "profile {n} was lost: {:?}", p.profiles.iter().map(|x| &x.name).collect::<Vec<_>>()); }
+    for n in ["First", "P1", "P3", "P5"] {
+        assert!(find_profile(&p, n).is_some(), "profile {n} was lost: {:?}", p.profiles.iter().map(|x| &x.name).collect::<Vec<_>>());
+    }
     assert!(find_profile(&p, "First").unwrap().last_scanned.is_some());
 }
 
@@ -4637,8 +5033,12 @@ fn a_whole_batch_undo_racing_a_single_file_restore_leaves_a_correct_journal() {
         hs.push(std::thread::spawn(move || undo_file(&arch, &id, &p)));
     }
     let _ = whole.join().unwrap();
-    for h in hs { let _ = h.join().unwrap(); }
-    for n in &names { assert!(scan.join(n).exists(), "{n} is neither restored nor safe in the archive"); }
+    for h in hs {
+        let _ = h.join().unwrap();
+    }
+    for n in &names {
+        assert!(scan.join(n).exists(), "{n} is neither restored nor safe in the archive");
+    }
     let b = list_batches(&arch).into_iter().find(|b| b.batch_id == id).unwrap();
     assert!(b.moves.is_empty() && b.undone, "journal out of step with the disk: {:?}", b.moves.len());
 }
@@ -4662,10 +5062,22 @@ fn photos_in_formats_nexus_cannot_open_are_counted_not_silently_ignored() {
 
 struct Rng(u64);
 impl Rng {
-    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
-    fn bytes(&mut self, n: usize) -> Vec<u8> { (0..n).map(|_| self.next() as u8).collect() }
-    fn some_bytes(&mut self, max: usize) -> Vec<u8> { let n = self.below(max); self.bytes(n) }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next() as u8).collect()
+    }
+    fn some_bytes(&mut self, max: usize) -> Vec<u8> {
+        let n = self.below(max);
+        self.bytes(n)
+    }
 }
 
 #[test]
@@ -4673,7 +5085,11 @@ fn fuzz_schedule_math_never_panics_and_obeys_its_rules_for_any_clock_and_any_las
     let mut rng = Rng(0x5EED_5EED);
     let extremes: [i64; 8] = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX, 1_796_000_000];
     let pick = |rng: &mut Rng| -> i64 {
-        if rng.below(3) == 0 { extremes[rng.below(extremes.len())] } else { (rng.next() >> rng.below(40)) as i64 * if rng.below(2) == 0 { 1 } else { -1 } }
+        if rng.below(3) == 0 {
+            extremes[rng.below(extremes.len())]
+        } else {
+            (rng.next() >> rng.below(40)) as i64 * if rng.below(2) == 0 { 1 } else { -1 }
+        }
     };
     for _ in 0..20_000 {
         let now = pick(&mut rng);
@@ -4683,15 +5099,26 @@ fn fuzz_schedule_math_never_panics_and_obeys_its_rules_for_any_clock_and_any_las
         let last = if rng.below(4) == 0 { None } else { Some(pick(&mut rng)) };
         let enabled = rng.below(2) == 0;
         let due = summary_due(enabled, last, now);
-        if !enabled { assert!(!due, "disabled must never be due"); }
-        if enabled && last.is_none() { assert!(due, "never shown before: due"); }
-        if enabled { if let Some(l) = last { if l == w { assert!(!due, "already shown this week"); } } }
+        if !enabled {
+            assert!(!due, "disabled must never be due");
+        }
+        if enabled && last.is_none() {
+            assert!(due, "never shown before: due");
+        }
+        if enabled {
+            if let Some(l) = last {
+                if l == w {
+                    assert!(!due, "already shown this week");
+                }
+            }
+        }
 
         // next_due: no panic, at most one profile, never one that is switched off or not yet overdue
         let mut profiles = Vec::new();
         for i in 0..rng.below(6) {
             profiles.push(Profile {
-                name: format!("p{i}"), folders: vec![],
+                name: format!("p{i}"),
+                folders: vec![],
                 schedule: [Schedule::Off, Schedule::Daily, Schedule::Weekly][rng.below(3)],
                 last_scanned: if rng.below(4) == 0 { None } else { Some(pick(&mut rng)) },
             });
@@ -4713,16 +5140,44 @@ fn fuzz_text_the_secret_scanner_never_panics_on_random_bytes_and_mutated_real_li
     let mut rng = Rng(0xC0FFEE);
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
-    let seeds = ["password = 'hunter2hunter2'", "AKIAABCDEFGHIJKLMNOP", "-----BEGIN RSA PRIVATE KEY-----", "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "postgres://u:pw1234@h/db", "Authorization: Bearer abcdefgh12345678", "api_key=\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}", "secret=$(cat /x)"];
+    let seeds = [
+        "password = 'hunter2hunter2'",
+        "AKIAABCDEFGHIJKLMNOP",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "postgres://u:pw1234@h/db",
+        "Authorization: Bearer abcdefgh12345678",
+        "api_key=\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}",
+        "secret=$(cat /x)",
+    ];
     for i in 0..400 {
         let mut b: Vec<u8> = match i % 4 {
             0 => rng.some_bytes(5000),
             1 => seeds[rng.below(seeds.len())].as_bytes().to_vec(),
-            2 => { let mut v = seeds[rng.below(seeds.len())].as_bytes().to_vec(); for _ in 0..rng.below(6) { if !v.is_empty() { let p = rng.below(v.len()); v[p] = rng.next() as u8; } } v }
-            _ => { let mut v = Vec::new(); for _ in 0..rng.below(40) { v.extend_from_slice(seeds[rng.below(seeds.len())].as_bytes()); v.push([b'\n', b'\r', 0, b' '][rng.below(4)]); } v }
+            2 => {
+                let mut v = seeds[rng.below(seeds.len())].as_bytes().to_vec();
+                for _ in 0..rng.below(6) {
+                    if !v.is_empty() {
+                        let p = rng.below(v.len());
+                        v[p] = rng.next() as u8;
+                    }
+                }
+                v
+            }
+            _ => {
+                let mut v = Vec::new();
+                for _ in 0..rng.below(40) {
+                    v.extend_from_slice(seeds[rng.below(seeds.len())].as_bytes());
+                    v.push([b'\n', b'\r', 0, b' '][rng.below(4)]);
+                }
+                v
+            }
         };
-        if i % 7 == 0 { b.insert(0, 0xEF); b.insert(1, 0xBB); b.insert(2, 0xBF); }
+        if i % 7 == 0 {
+            b.insert(0, 0xEF);
+            b.insert(1, 0xBB);
+            b.insert(2, 0xBF);
+        }
         w(&r, &format!("p/f{i}.txt"), &b);
     }
     let rep = leak_scan(&r); // must simply return
@@ -4732,18 +5187,40 @@ fn fuzz_text_the_secret_scanner_never_panics_on_random_bytes_and_mutated_real_li
 #[test]
 fn fuzz_images_the_decoder_never_panics_on_truncated_flipped_and_random_files() {
     let (_d, r) = image_dir();
-    let good = { let p = r.join("seed.png"); pics::save(&pics::scene(9, 80, 60), &p); fs::read(&p).unwrap() };
-    let jpg = { let p = r.join("seed.jpg"); pics::save_jpeg(&pics::scene(9, 80, 60), &p, 70); fs::read(&p).unwrap() };
+    let good = {
+        let p = r.join("seed.png");
+        pics::save(&pics::scene(9, 80, 60), &p);
+        fs::read(&p).unwrap()
+    };
+    let jpg = {
+        let p = r.join("seed.jpg");
+        pics::save_jpeg(&pics::scene(9, 80, 60), &p, 70);
+        fs::read(&p).unwrap()
+    };
     let mut rng = Rng(0xBADF00D);
     for i in 0..300 {
         let src = if i % 2 == 0 { &good } else { &jpg };
         let mut b = src.clone();
         match i % 5 {
             0 => b.truncate(rng.below(b.len())),
-            1 => { for _ in 0..1 + rng.below(8) { let p = rng.below(b.len()); b[p] ^= 1 << rng.below(8); } }
-            2 => { let p = rng.below(b.len()); b.truncate(p); b.extend(rng.bytes(64)); }
+            1 => {
+                for _ in 0..1 + rng.below(8) {
+                    let p = rng.below(b.len());
+                    b[p] ^= 1 << rng.below(8);
+                }
+            }
+            2 => {
+                let p = rng.below(b.len());
+                b.truncate(p);
+                b.extend(rng.bytes(64));
+            }
             3 => b = rng.some_bytes(3000),
-            _ => { let n = rng.below(40).min(b.len()); for x in b.iter_mut().take(n) { *x = rng.next() as u8; } }
+            _ => {
+                let n = rng.below(40).min(b.len());
+                for x in b.iter_mut().take(n) {
+                    *x = rng.next() as u8;
+                }
+            }
         }
         let ext = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif"][i % 7];
         fs::write(r.join(format!("z{i}.{ext}")), &b).unwrap();
@@ -4760,7 +5237,15 @@ fn fuzz_journals_settings_profiles_pins_and_snapshots_never_panic_on_damaged_fil
     let good_j = journal_text();
     for i in 0..200 {
         let mut b = good_j.clone().into_bytes();
-        match i % 4 { 0 => b.truncate(rng.below(b.len())), 1 => { let p = rng.below(b.len()); b[p] = rng.next() as u8; } 2 => b = rng.some_bytes(500), _ => b.extend(rng.bytes(20)) }
+        match i % 4 {
+            0 => b.truncate(rng.below(b.len())),
+            1 => {
+                let p = rng.below(b.len());
+                b[p] = rng.next() as u8;
+            }
+            2 => b = rng.some_bytes(500),
+            _ => b.extend(rng.bytes(20)),
+        }
         let jf = r.join("arch/.nexus-journal/x.json");
         fs::create_dir_all(jf.parent().unwrap()).unwrap();
         fs::write(&jf, &b).unwrap();
@@ -4769,10 +5254,16 @@ fn fuzz_journals_settings_profiles_pins_and_snapshots_never_panic_on_damaged_fil
         let _ = archive_overview(&r.join("arch"));
         let _ = undo_batch(&r.join("arch"), "x");
         let _ = undo_file(&r.join("arch"), "x", Path::new("/a"));
-        fs::write(settings_file(&r), &b).unwrap(); let _ = load_settings(&settings_file(&r));
-        fs::write(profiles_file(&r), &b).unwrap(); let _ = load_profiles(&profiles_file(&r));
-        fs::write(pins_file(&r), &b).unwrap(); let _ = load_pins(&pins_file(&r));
-        let sf = snapshot_file(&r, &[PathBuf::from("/x")]); fs::create_dir_all(sf.parent().unwrap()).unwrap(); fs::write(&sf, &b).unwrap(); let _ = load_snapshot(&sf);
+        fs::write(settings_file(&r), &b).unwrap();
+        let _ = load_settings(&settings_file(&r));
+        fs::write(profiles_file(&r), &b).unwrap();
+        let _ = load_profiles(&profiles_file(&r));
+        fs::write(pins_file(&r), &b).unwrap();
+        let _ = load_pins(&pins_file(&r));
+        let sf = snapshot_file(&r, &[PathBuf::from("/x")]);
+        fs::create_dir_all(sf.parent().unwrap()).unwrap();
+        fs::write(&sf, &b).unwrap();
+        let _ = load_snapshot(&sf);
         let _ = parse_rules(std::str::from_utf8(&b).unwrap_or("{"));
     }
 }
@@ -4793,15 +5284,31 @@ fn fuzz_version_strings_and_update_replies_never_panic() {
         let _ = interpret("0.3.0", &format!("{{\"tag_name\":{s:?}}}"));
     }
     for s in ["", "v", "vv1", "1.2.3-", "-", "1..", "...", "9999999999999999999999.1", "1.2.3.4.5.6", "ｖ１．２", "\u{0}", "1.2.3-\u{202e}beta"] {
-        let _ = parse_version(s); let _ = is_newer(s, s);
+        let _ = parse_version(s);
+        let _ = is_newer(s, s);
     }
 }
 
 #[test]
 fn fuzz_search_and_compare_with_hostile_names_and_queries_never_panic() {
     let mut rng = Rng(0xFEEDFACE);
-    let weird = ["a b", "\u{202e}evil.txt", "ünï/cødé.txt", "", " ", ".", "..", "x".repeat(300).as_str().to_owned().leak() as &str, "\u{0}", "name\twith\ttabs", "😀😀.png", "C:\\x\\y.txt"];
-    let files: Vec<FileEntry> = (0..300).map(|i| fe(&format!("/h/{}/{}", weird[rng.below(weird.len())], weird[rng.below(weird.len())]), i, (rng.next() % 2_000_000_000) as i64)).collect();
+    let weird = [
+        "a b",
+        "\u{202e}evil.txt",
+        "ünï/cødé.txt",
+        "",
+        " ",
+        ".",
+        "..",
+        "x".repeat(300).as_str().to_owned().leak() as &str,
+        "\u{0}",
+        "name\twith\ttabs",
+        "😀😀.png",
+        "C:\\x\\y.txt",
+    ];
+    let files: Vec<FileEntry> = (0..300)
+        .map(|i| fe(&format!("/h/{}/{}", weird[rng.below(weird.len())], weird[rng.below(weird.len())]), i, (rng.next() % 2_000_000_000) as i64))
+        .collect();
     for _ in 0..500 {
         let q: String = (0..rng.below(30)).map(|_| char::from_u32(rng.next() as u32 % 0x2500).unwrap_or('q')).collect();
         let _ = search_files(&files, &q, rng.below(300));
@@ -4831,9 +5338,15 @@ fn many_projects_with_repeated_content(n: usize, variants: usize) -> (Vec<FileEn
 fn dupes_for(files: &[FileEntry]) -> DupeReport {
     // same size + same "content key" -> one group; built directly so the test needs no disk
     let mut by: std::collections::BTreeMap<u64, Vec<PathBuf>> = Default::default();
-    for f in files { by.entry(f.size).or_default().push(f.path.clone()); }
+    for f in files {
+        by.entry(f.size).or_default().push(f.path.clone());
+    }
     DupeReport {
-        groups: by.into_iter().filter(|(_, v)| v.len() > 1).map(|(size, paths)| DupeGroup { hash: format!("{size}"), size, wasted_bytes: size * (paths.len() as u64 - 1), paths, noise: false }).collect(),
+        groups: by
+            .into_iter()
+            .filter(|(_, v)| v.len() > 1)
+            .map(|(size, paths)| DupeGroup { hash: format!("{size}"), size, wasted_bytes: size * (paths.len() as u64 - 1), paths, noise: false })
+            .collect(),
         ..Default::default()
     }
 }
@@ -4848,14 +5361,24 @@ fn duplicate_folder_cost_grows_in_step_with_what_it_reports_not_with_the_square_
     fn cost(n: usize) -> (std::time::Duration, usize) {
         let (files, roots) = many_projects_with_repeated_content(n, 50);
         let rep = dupes_for(&files);
-        (0..3).map(|_| { let t = std::time::Instant::now(); let p = find_duplicate_folders(&files, &rep, &roots, 0.8, 3); (t.elapsed(), p.len()) }).min().unwrap()
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let p = find_duplicate_folders(&files, &rep, &roots, 0.8, 3);
+                (t.elapsed(), p.len())
+            })
+            .min()
+            .unwrap()
     }
     let (t200, p200) = cost(200);
     let (t400, p400) = cost(400);
     assert!(p400 > p200 * 3, "the data must produce growing output: {p200} -> {p400}");
     let growth = t400.as_secs_f64() / t200.as_secs_f64().max(0.001);
     let output_growth = p400 as f64 / p200 as f64;
-    assert!(growth < output_growth * 2.5 + 2.0, "doubling the projects multiplied the cost by {growth:.1} while the output grew {output_growth:.1}x: {t200:?} -> {t400:?}");
+    assert!(
+        growth < output_growth * 2.5 + 2.0,
+        "doubling the projects multiplied the cost by {growth:.1} while the output grew {output_growth:.1}x: {t200:?} -> {t400:?}"
+    );
     assert!(t400 < std::time::Duration::from_secs(60), "{t400:?}");
 }
 
@@ -4864,18 +5387,42 @@ fn the_fast_pruning_gives_exactly_the_same_pairs_as_the_simple_check() {
     use nexus_core::folders::__testing::{prune_fast, prune_naive};
     let mut rng = Rng(0xABCDEF);
     for round in 0..400 {
-        let dirs: Vec<String> = (0..12).map(|i| format!("/r/{}/{}/{}", i % 3, i % 4, i)).chain((0..6).map(|i| format!("/r/{i}"))).chain((0..6).map(|i| format!("/r/{}/{}", i % 3, i % 2))).collect();
+        let dirs: Vec<String> = (0..12)
+            .map(|i| format!("/r/{}/{}/{}", i % 3, i % 4, i))
+            .chain((0..6).map(|i| format!("/r/{i}")))
+            .chain((0..6).map(|i| format!("/r/{}/{}", i % 3, i % 2)))
+            .collect();
         let mut pairs: Vec<FolderPair> = Vec::new();
         for _ in 0..(5 + round % 40) {
             let (a, b) = (dirs[rng.below(dirs.len())].clone(), dirs[rng.below(dirs.len())].clone());
-            if a == b { continue; }
+            if a == b {
+                continue;
+            }
             // the real code always orders a pair (lo, hi), so the same two folders never appear twice
             let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-            pairs.push(FolderPair { a: PathBuf::from(lo), b: PathBuf::from(hi), matched_files: 3, files_a: 3, files_b: 3, similarity: 1.0, shared_bytes: rng.below(1000) as u64 });
+            pairs.push(FolderPair {
+                a: PathBuf::from(lo),
+                b: PathBuf::from(hi),
+                matched_files: 3,
+                files_a: 3,
+                files_b: 3,
+                similarity: 1.0,
+                shared_bytes: rng.below(1000) as u64,
+            });
         }
-        pairs.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b))); pairs.dedup_by(|x, y| x.a == y.a && x.b == y.b);
-        let key = |v: Vec<FolderPair>| { let mut k: Vec<_> = v.into_iter().map(|p| (p.a, p.b)).collect(); k.sort(); k };
-        assert_eq!(key(prune_fast(pairs.clone())), key(prune_naive(pairs.clone())), "round {round}: {:?}", pairs.iter().map(|p| (&p.a, &p.b)).collect::<Vec<_>>());
+        pairs.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
+        pairs.dedup_by(|x, y| x.a == y.a && x.b == y.b);
+        let key = |v: Vec<FolderPair>| {
+            let mut k: Vec<_> = v.into_iter().map(|p| (p.a, p.b)).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            key(prune_fast(pairs.clone())),
+            key(prune_naive(pairs.clone())),
+            "round {round}: {:?}",
+            pairs.iter().map(|p| (&p.a, &p.b)).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -4887,17 +5434,23 @@ fn a_thousand_near_identical_pictures_group_quickly_without_chaining() {
     let base = pics::scene(77, 160, 120);
     for i in 0..120u32 {
         let mut v = base.clone();
-        for k in 0..(i % 5) { v.put_pixel(10 + k, 10 + (i % 7), image::Rgb([(i * 9) as u8, 40, 200])); }
+        for k in 0..(i % 5) {
+            v.put_pixel(10 + k, 10 + (i % 7), image::Rgb([(i * 9) as u8, 40, 200]));
+        }
         pics::save(&v, &r.join(format!("burst{i:03}.png")));
     }
-    for i in 0..80u32 { pics::save(&pics::scene(1000 + i, 160, 120), &r.join(format!("other{i:03}.png"))); }
+    for i in 0..80u32 {
+        pics::save(&pics::scene(1000 + i, 160, 120), &r.join(format!("other{i:03}.png")));
+    }
     let t = std::time::Instant::now();
     let rep = find_images(&r, DEFAULT_MAX_DISTANCE);
     assert!(t.elapsed() < std::time::Duration::from_secs(20), "took {:?}", t.elapsed());
     let burst_group = rep.groups.iter().max_by_key(|g| g.members.len()).expect("a group");
     assert!(burst_group.members.len() >= 100, "burst shots should group: {}", burst_group.members.len());
     assert!(burst_group.max_distance <= DEFAULT_MAX_DISTANCE);
-    for g in &rep.groups { assert!(g.max_distance <= DEFAULT_MAX_DISTANCE, "a member drifted too far: {}", g.max_distance); }
+    for g in &rep.groups {
+        assert!(g.max_distance <= DEFAULT_MAX_DISTANCE, "a member drifted too far: {}", g.max_distance);
+    }
     let others_in_group = burst_group.members.iter().filter(|m| m.path.to_string_lossy().contains("other")).count();
     assert!(others_in_group <= 1, "unrelated pictures joined the burst group: {others_in_group}");
 }
@@ -4910,7 +5463,11 @@ fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
             let p = e.path();
             let md = fs::symlink_metadata(&p).unwrap();
             let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
-            if md.is_dir() { walk(&p, base, out); } else if md.is_file() { out.insert(rel, fs::read(&p).unwrap()); }
+            if md.is_dir() {
+                walk(&p, base, out);
+            } else if md.is_file() {
+                out.insert(rel, fs::read(&p).unwrap());
+            }
         }
     }
     let mut out = Default::default();
@@ -4925,17 +5482,48 @@ fn archive_then_undo_returns_every_file_byte_for_byte_whatever_the_names_are() {
     let scan = r.join("scan");
     let long_name = "x".repeat(200);
     let names = [
-        "plain.txt", "with space.txt", "ünï-cødé.txt", "файл.txt", "日本語.txt", "emoji-😀.txt", "UPPER.TXT", "a.b.c.d.txt", "no_extension",
-        ".hidden-but-archivable.txt", "trailing-dot.", "tab\tname.txt", "quote'name.txt", "semi;colon.txt", "amp&ersand.txt", "percent%20.txt",
-        "dollar$HOME.txt", "back`tick.txt", "paren(1).txt", "brace{1}.txt", "-leading-dash.txt", "--double-dash.txt", "~tilde.txt", long_name.as_str(),
+        "plain.txt",
+        "with space.txt",
+        "ünï-cødé.txt",
+        "файл.txt",
+        "日本語.txt",
+        "emoji-😀.txt",
+        "UPPER.TXT",
+        "a.b.c.d.txt",
+        "no_extension",
+        ".hidden-but-archivable.txt",
+        "trailing-dot.",
+        "tab\tname.txt",
+        "quote'name.txt",
+        "semi;colon.txt",
+        "amp&ersand.txt",
+        "percent%20.txt",
+        "dollar$HOME.txt",
+        "back`tick.txt",
+        "paren(1).txt",
+        "brace{1}.txt",
+        "-leading-dash.txt",
+        "--double-dash.txt",
+        "~tilde.txt",
+        long_name.as_str(),
     ];
     let mut files: Vec<PathBuf> = Vec::new();
     for (i, n) in names.iter().enumerate() {
-        let sub = if i % 3 == 0 { "" } else if i % 3 == 1 { "sub dir/" } else { "deep/er/est/" };
+        let sub = if i % 3 == 0 {
+            ""
+        } else if i % 3 == 1 {
+            "sub dir/"
+        } else {
+            "deep/er/est/"
+        };
         let rel = format!("{sub}{n}");
         let data = format!("content of {i} {n}").into_bytes();
-        if fs::create_dir_all(scan.join(&rel).parent().unwrap()).is_err() { continue; }
-        if fs::write(scan.join(&rel), &data).is_ok() { files.push(scan.join(&rel)); }
+        if fs::create_dir_all(scan.join(&rel).parent().unwrap()).is_err() {
+            continue;
+        }
+        if fs::write(scan.join(&rel), &data).is_ok() {
+            files.push(scan.join(&rel));
+        }
     }
     assert!(files.len() >= 20, "the file system must accept most of these names: {}", files.len());
     let before = tree_snapshot(&scan);
@@ -4971,7 +5559,9 @@ fn files_that_change_between_preview_and_move_are_handled_per_file() {
     let d = tempfile::tempdir().unwrap();
     let r = canonicalize(d.path()).unwrap();
     let scan = r.join("scan");
-    for n in ["a", "b", "c"] { w(&scan, &format!("{n}.txt"), n.as_bytes()); }
+    for n in ["a", "b", "c"] {
+        w(&scan, &format!("{n}.txt"), n.as_bytes());
+    }
     let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| scan.join(format!("{n}.txt"))).collect();
     let arch = r.join("arch");
     let plan = plan_archive(&files, std::slice::from_ref(&scan), &arch);
@@ -5021,8 +5611,18 @@ fn rules_skip_files_being_written_symlinks_and_files_inside_projects_and_never_o
     w(&dest, "clash.pdf", b"existing");
     w(&watch, "clash.pdf", b"incoming");
     let link_ok = make_symlink(&r.join("ok.pdf"), &watch.join("link.pdf"));
-    let set = RuleSet { rules: vec![Rule { name: "PDFs".into(), enabled: true, watch: watch.to_string_lossy().into(), extensions: vec!["pdf".into()],
-        name_contains: vec![], older_than_days: None, min_size_mb: None, move_to: dest.to_string_lossy().into() }] };
+    let set = RuleSet {
+        rules: vec![Rule {
+            name: "PDFs".into(),
+            enabled: true,
+            watch: watch.to_string_lossy().into(),
+            extensions: vec!["pdf".into()],
+            name_contains: vec![],
+            older_than_days: None,
+            min_size_mb: None,
+            move_to: dest.to_string_lossy().into(),
+        }],
+    };
     let plan = plan_rules(&set, &list_watched_files(&set), now_unix() + 10);
     let names: Vec<_> = plan.moves.iter().map(|m| m.from.file_name().unwrap().to_str().unwrap().to_string()).collect();
     assert!(names.contains(&"ok.pdf".to_string()));
@@ -5070,7 +5670,9 @@ fn a_folder_or_link_that_replaced_a_file_after_the_preview_is_never_moved() {
     let ex = execute_archive(&plan, &arch).unwrap();
     assert_eq!(ex.moved, 0, "neither is a plain file any more: {ex:?}");
     assert_eq!(fs::read(scan.join("a.txt/inside/precious.txt")).unwrap(), b"mine", "the folder and what is inside it stay");
-    if linked { assert!(scan.join("b.txt").exists() && target.exists()); }
+    if linked {
+        assert!(scan.join("b.txt").exists() && target.exists());
+    }
     assert_eq!(ex.failed.len(), 2);
     assert!(ex.failed.iter().all(|f| f.reason.contains("no longer a plain file")), "{:?}", ex.failed);
 }
@@ -5088,22 +5690,26 @@ fn archive_refuses_every_way_of_naming_a_file_outside_the_chosen_folders() {
     let arch = r.join("arch");
     let link_ok = make_symlink(&other, &scan.join("link-to-other"));
     let tries: Vec<PathBuf> = vec![
-        other.join("secret.txt"),                       // plainly outside
-        scan.join("../other/secret.txt"),               // dot-dot out and back
+        other.join("secret.txt"),         // plainly outside
+        scan.join("../other/secret.txt"), // dot-dot out and back
         scan.join("sub/../../other/secret.txt"),
-        r.join("scan-sibling/x.txt"),                   // shares the folder-name prefix
+        r.join("scan-sibling/x.txt"), // shares the folder-name prefix
         PathBuf::from("/etc/hosts"),
         PathBuf::from("relative/path.txt"),
         PathBuf::new(),
-        scan.clone(),                                   // the scanned folder itself
-        arch.clone(),                                   // the archive itself
+        scan.clone(), // the scanned folder itself
+        arch.clone(), // the archive itself
     ];
     let mut all = tries.clone();
-    if link_ok { all.push(scan.join("link-to-other/secret.txt")); }   // through a link
+    if link_ok {
+        all.push(scan.join("link-to-other/secret.txt"));
+    } // through a link
     let plan = plan_archive(&all, std::slice::from_ref(&scan), &arch);
     assert!(plan.moves.is_empty(), "these must all be refused, but planned: {:?}", plan.moves);
     assert_eq!(plan.rejected.len(), all.len().min(plan.rejected.len()).max(1));
-    for f in [other.join("secret.txt"), r.join("scan-sibling/x.txt")] { assert!(f.exists(), "{f:?} must be untouched"); }
+    for f in [other.join("secret.txt"), r.join("scan-sibling/x.txt")] {
+        assert!(f.exists(), "{f:?} must be untouched");
+    }
     // and the one legitimate file still works in the very same call
     let mut with_ok = all.clone();
     with_ok.push(scan.join("ok.txt"));
@@ -5118,7 +5724,19 @@ fn archive_never_writes_outside_its_own_folder_whatever_the_file_is_called() {
     let scan = r.join("scan");
     let nasty = ["..", "...", "..hidden", ". ", " .", "a/../../b", "con", "aux.txt", "nul", "COM1.txt", "file.", "file ", "-rf"];
     let mut files = Vec::new();
-    for n in nasty { if !n.contains('/') && n != ".." && fs::write(scan.join(n), b"x").or_else(|_| { fs::create_dir_all(&scan)?; fs::write(scan.join(n), b"x") }).is_ok() { files.push(scan.join(n)); } }
+    for n in nasty {
+        if !n.contains('/')
+            && n != ".."
+            && fs::write(scan.join(n), b"x")
+                .or_else(|_| {
+                    fs::create_dir_all(&scan)?;
+                    fs::write(scan.join(n), b"x")
+                })
+                .is_ok()
+        {
+            files.push(scan.join(n));
+        }
+    }
     let arch = r.join("arch");
     let plan = plan_archive(&files, std::slice::from_ref(&scan), &arch);
     for m in &plan.moves {
@@ -5126,17 +5744,30 @@ fn archive_never_writes_outside_its_own_folder_whatever_the_file_is_called() {
         assert!(!m.to.components().any(|c| matches!(c, std::path::Component::ParentDir)), "{:?}", m.to);
     }
     let _ = execute_archive(&plan, &arch);
-    let outside: Vec<_> = fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "scan" && n != "arch").collect();
+    let outside: Vec<_> =
+        fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "scan" && n != "arch").collect();
     assert!(outside.is_empty(), "files appeared next to the archive: {outside:?}");
 }
 
 #[test]
 fn the_rules_file_cannot_make_a_rule_watch_or_write_somewhere_dangerous() {
     let home = home_dir();
-    let mk = |watch: &str, to: &str| format!(r#"{{"rules":[{{"name":"x","enabled":true,"watch":"{}","extensions":["pdf"],"name_contains":[],"older_than_days":null,"min_size_mb":null,"move_to":"{}"}}]}}"#, watch.replace('\\', "\\\\"), to.replace('\\', "\\\\"));
+    let mk = |watch: &str, to: &str| {
+        format!(
+            r#"{{"rules":[{{"name":"x","enabled":true,"watch":"{}","extensions":["pdf"],"name_contains":[],"older_than_days":null,"min_size_mb":null,"move_to":"{}"}}]}}"#,
+            watch.replace('\\', "\\\\"),
+            to.replace('\\', "\\\\")
+        )
+    };
     let hostile = [
-        ("relative/folder", "~/Sorted"), ("~/Downloads", "relative/dest"), ("", "~/x"), ("~/Downloads", ""), ("~/Downloads", "~/Downloads"),
-        ("~/Downloads", "~/Downloads/sub/../.."), ("/", "~/x"), ("~/Downloads", "/"),
+        ("relative/folder", "~/Sorted"),
+        ("~/Downloads", "relative/dest"),
+        ("", "~/x"),
+        ("~/Downloads", ""),
+        ("~/Downloads", "~/Downloads"),
+        ("~/Downloads", "~/Downloads/sub/../.."),
+        ("/", "~/x"),
+        ("~/Downloads", "/"),
     ];
     for (watch, to) in hostile {
         let set = parse_rules(&mk(watch, to));
@@ -5207,12 +5838,16 @@ fn the_closed_pipe_check_recognises_every_wording_every_system_uses() {
         "failed printing to stdout: No space left on device (os error 28)",
         "index out of bounds: the len is 3 but the index is 5",
         "called `Result::unwrap()` on an `Err` value: PermissionDenied",
-        "os error 1090", "os error 3109", "os error 3232", "(os error ", "os error", "",
+        "os error 1090",
+        "os error 3109",
+        "os error 3232",
+        "(os error ",
+        "os error",
+        "",
     ] {
         assert!(!is_closed_pipe_message(text), "{text:?} must still be reported as a real failure");
     }
 }
-
 
 // ======================================================================= verify a copy
 mod verify_copy_tests {
@@ -5225,16 +5860,27 @@ mod verify_copy_tests {
         let (a, b) = (r.join("original"), r.join("copy"));
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
-        for (n, c) in files_a { w(&a, n, c); }
-        for (n, c) in files_b { w(&b, n, c); }
+        for (n, c) in files_a {
+            w(&a, n, c);
+        }
+        for (n, c) in files_b {
+            w(&b, n, c);
+        }
         (d, a, b)
     }
-    fn run(a: &Path, b: &Path) -> VerifyReport { verify_copy(a, b, &Arc::new(ScanControl::new())).unwrap() }
-    fn paths(v: &[Difference]) -> Vec<&str> { v.iter().map(|d| d.path.as_str()).collect() }
+    fn run(a: &Path, b: &Path) -> VerifyReport {
+        verify_copy(a, b, &Arc::new(ScanControl::new())).unwrap()
+    }
+    fn paths(v: &[Difference]) -> Vec<&str> {
+        v.iter().map(|d| d.path.as_str()).collect()
+    }
 
     #[test]
     fn an_exact_copy_is_identical_and_says_how_many_files_matched() {
-        let (_d, a, b) = two(&[("x.txt", b"one"), ("sub/y.txt", b"two"), ("sub/deep/z.bin", &[0u8, 1, 2])], &[("x.txt", b"one"), ("sub/y.txt", b"two"), ("sub/deep/z.bin", &[0u8, 1, 2])]);
+        let (_d, a, b) = two(
+            &[("x.txt", b"one"), ("sub/y.txt", b"two"), ("sub/deep/z.bin", &[0u8, 1, 2])],
+            &[("x.txt", b"one"), ("sub/y.txt", b"two"), ("sub/deep/z.bin", &[0u8, 1, 2])],
+        );
         let r = run(&a, &b);
         assert!(r.identical && !r.incomplete, "{r:?}");
         assert_eq!((r.same, r.files_in_original, r.files_in_copy), (3, 3, 3));
@@ -5288,7 +5934,8 @@ mod verify_copy_tests {
     #[test]
     fn files_inside_node_modules_and_hidden_folders_are_compared_too() {
         // A normal scan skips these. A backup that silently dropped them is exactly what this reveals.
-        let (_d, a, b) = two(&[("proj/node_modules/lib/i.js", b"1"), ("proj/.config/s.json", b"2"), ("proj/.git/HEAD", b"ref")], &[("proj/.config/s.json", b"2")]);
+        let (_d, a, b) =
+            two(&[("proj/node_modules/lib/i.js", b"1"), ("proj/.config/s.json", b"2"), ("proj/.git/HEAD", b"ref")], &[("proj/.config/s.json", b"2")]);
         let r = run(&a, &b);
         assert_eq!(paths(&r.missing), vec!["proj/.git/HEAD", "proj/node_modules/lib/i.js"]);
         assert_eq!(r.same, 1);
@@ -5315,10 +5962,13 @@ mod verify_copy_tests {
         let d = tempfile::tempdir().unwrap();
         let r0 = canonicalize(d.path()).unwrap();
         let (a, b) = (r0.join("o"), r0.join("c"));
-        fs::create_dir_all(&a).unwrap(); fs::create_dir_all(&b).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
         fs::write(a.join("x.txt"), b"lower").unwrap();
         fs::write(a.join("X.txt"), b"upper").unwrap();
-        if fs::read_dir(&a).unwrap().count() < 2 { return; }
+        if fs::read_dir(&a).unwrap().count() < 2 {
+            return;
+        }
         fs::write(b.join("x.txt"), b"lower").unwrap();
         fs::write(b.join("X.txt"), b"upper").unwrap();
         assert!(run(&a, &b).identical);
@@ -5362,7 +6012,9 @@ mod verify_copy_tests {
         use std::os::unix::fs::PermissionsExt;
         let (_d, a, b) = two(&[("ok.txt", b"1"), ("locked.txt", b"secret")], &[("ok.txt", b"1"), ("locked.txt", b"secret")]);
         fs::set_permissions(b.join("locked.txt"), fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read(b.join("locked.txt")).is_ok() { return; } // running as root: nothing is unreadable
+        if fs::read(b.join("locked.txt")).is_ok() {
+            return;
+        } // running as root: nothing is unreadable
         let r = run(&a, &b);
         fs::set_permissions(b.join("locked.txt"), fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(paths(&r.unchecked), vec!["locked.txt"]);
@@ -5377,7 +6029,9 @@ mod verify_copy_tests {
         use std::os::unix::fs::PermissionsExt;
         let (_d, a, b) = two(&[("ok.txt", b"1"), ("locked/inner.txt", b"2")], &[("ok.txt", b"1"), ("locked/inner.txt", b"2")]);
         fs::set_permissions(b.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read_dir(b.join("locked")).is_ok() { return; }
+        if fs::read_dir(b.join("locked")).is_ok() {
+            return;
+        }
         let r = run(&a, &b);
         fs::set_permissions(b.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!r.unreadable_folders.is_empty(), "{r:?}");
@@ -5391,9 +6045,12 @@ mod verify_copy_tests {
         let d = tempfile::tempdir().unwrap();
         let r0 = canonicalize(d.path()).unwrap();
         let (a, b, outside) = (r0.join("o"), r0.join("c"), r0.join("outside"));
-        for p in [&a, &b, &outside] { fs::create_dir_all(p).unwrap(); }
+        for p in [&a, &b, &outside] {
+            fs::create_dir_all(p).unwrap();
+        }
         w(&outside, "secret.txt", b"not part of either folder");
-        w(&a, "real.txt", b"1"); w(&b, "real.txt", b"1");
+        w(&a, "real.txt", b"1");
+        w(&b, "real.txt", b"1");
         std::os::unix::fs::symlink(&outside, a.join("link_to_outside")).unwrap();
         let r = run(&a, &b);
         assert!(r.identical, "a link must not pull outside files into the comparison: {r:?}");
@@ -5403,7 +6060,14 @@ mod verify_copy_tests {
     #[test]
     fn it_never_changes_either_folder() {
         let (_d, a, b) = two(&[("a.txt", b"1"), ("only_a.txt", b"x")], &[("a.txt", b"2"), ("only_b.txt", b"y")]);
-        let snap = |p: &Path| { let mut v: Vec<(String, Vec<u8>)> = Vec::new(); for e in fs::read_dir(p).unwrap().flatten() { v.push((e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())); } v.sort(); v };
+        let snap = |p: &Path| {
+            let mut v: Vec<(String, Vec<u8>)> = Vec::new();
+            for e in fs::read_dir(p).unwrap().flatten() {
+                v.push((e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap()));
+            }
+            v.sort();
+            v
+        };
         let (sa, sb) = (snap(&a), snap(&b));
         let _ = run(&a, &b);
         assert_eq!((snap(&a), snap(&b)), (sa, sb));
@@ -5422,8 +6086,11 @@ mod verify_copy_tests {
         let d = tempfile::tempdir().unwrap();
         let r0 = canonicalize(d.path()).unwrap();
         let (a, b) = (r0.join("o"), r0.join("c"));
-        fs::create_dir_all(&a).unwrap(); fs::create_dir_all(&b).unwrap();
-        for i in 0..(MAX_LISTED + 50) { fs::write(a.join(format!("f{i}.txt")), b"x").unwrap(); }
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        for i in 0..(MAX_LISTED + 50) {
+            fs::write(a.join(format!("f{i}.txt")), b"x").unwrap();
+        }
         let r = run(&a, &b);
         assert_eq!(r.missing.len(), MAX_LISTED);
         assert!(r.truncated && !r.identical);
@@ -5437,7 +6104,8 @@ mod verify_copy_tests {
         let d = tempfile::tempdir().unwrap();
         let r0 = canonicalize(d.path()).unwrap();
         let (a, b) = (r0.join("o"), r0.join("c"));
-        fs::create_dir_all(&a).unwrap(); fs::create_dir_all(&b).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
         fs::write(a.join("big.bin"), vec![1u8; 5_000_000]).unwrap();
         fs::write(b.join("big.bin"), vec![1u8; 4_999_999]).unwrap();
         let ctl = Arc::new(ScanControl::new());
@@ -5466,8 +6134,13 @@ mod verify_copy_tests {
         let d = tempfile::tempdir().unwrap();
         let r0 = canonicalize(d.path()).unwrap();
         let (a, b) = (r0.join("o"), r0.join("c"));
-        fs::create_dir_all(&a).unwrap(); fs::create_dir_all(&b).unwrap();
-        for i in 0..300 { for p in [&a, &b] { fs::write(p.join(format!("f{i:03}.bin")), vec![9u8; 400_000]).unwrap(); } }
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        for i in 0..300 {
+            for p in [&a, &b] {
+                fs::write(p.join(format!("f{i:03}.bin")), vec![9u8; 400_000]).unwrap();
+            }
+        }
         let ctl = Arc::new(ScanControl::new());
         let c = ctl.clone();
         let t = std::thread::spawn(move || loop {
@@ -5497,7 +6170,6 @@ mod verify_copy_tests {
     }
 }
 
-
 // ======================================================================= where did my file go?
 mod archived_search_tests {
     use super::*;
@@ -5506,14 +6178,18 @@ mod archived_search_tests {
     fn batch(root: &Path, tag: &str, files: &[(&str, &[u8])]) -> (PathBuf, PathBuf, String) {
         let scan = root.join(format!("scan_{tag}"));
         let arch = root.join("arch");
-        for (rel, data) in files { w(&scan, rel, data); }
+        for (rel, data) in files {
+            w(&scan, rel, data);
+        }
         let paths: Vec<PathBuf> = files.iter().map(|(rel, _)| scan.join(rel)).collect();
         let plan = plan_archive(&paths, std::slice::from_ref(&scan), &arch);
         assert_eq!(plan.moves.len(), files.len(), "{:?}", plan.rejected);
         let ex = execute_archive(&plan, &arch).unwrap();
         (scan, arch, ex.batch_id)
     }
-    fn names(v: &[ArchivedHit]) -> Vec<String> { v.iter().map(|h| h.original.file_name().unwrap().to_string_lossy().into_owned()).collect() }
+    fn names(v: &[ArchivedHit]) -> Vec<String> {
+        v.iter().map(|h| h.original.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
 
     #[test]
     fn finds_an_archived_file_by_part_of_its_name_across_batches_and_says_where_it_was_and_is() {
@@ -5620,7 +6296,11 @@ mod archived_search_tests {
         fs::write(arch.join(".nexus-journal/1-aaaa.json"), b"{ not json").unwrap();
         fs::write(arch.join(".nexus-journal/2-bbbb.json"), b"").unwrap();
         fs::write(arch.join(".nexus-journal/3-cccc.json"), vec![0xffu8; 4096]).unwrap();
-        fs::write(arch.join(".nexus-journal/4-dddd.json"), br#"{"batch_id":"4-dddd","created_at":1,"moves":[{"from":"/x/found.txt","to":"/y/found.txt","size":3}],"undone":false}"#).unwrap();
+        fs::write(
+            arch.join(".nexus-journal/4-dddd.json"),
+            br#"{"batch_id":"4-dddd","created_at":1,"moves":[{"from":"/x/found.txt","to":"/y/found.txt","size":3}],"undone":false}"#,
+        )
+        .unwrap();
         let hits = search_archived(&arch, "found", 10);
         assert_eq!(hits.len(), 1, "the good journal is still searched: {hits:?}");
         assert!(hits[0].missing);
@@ -5634,14 +6314,30 @@ mod archived_search_tests {
         let before: Vec<_> = walk_names(&arch);
         let _ = search_archived(&arch, "a", 10);
         assert_eq!(before, walk_names(&arch));
-        fn walk_names(p: &Path) -> Vec<String> { let mut v = Vec::new(); let mut st = vec![p.to_path_buf()]; while let Some(d) = st.pop() { for e in fs::read_dir(&d).unwrap().flatten() { let q = e.path(); if q.is_dir() { st.push(q) } else { v.push(format!("{}:{}", q.display(), fs::metadata(&q).unwrap().len())) } } } v.sort(); v }
+        fn walk_names(p: &Path) -> Vec<String> {
+            let mut v = Vec::new();
+            let mut st = vec![p.to_path_buf()];
+            while let Some(d) = st.pop() {
+                for e in fs::read_dir(&d).unwrap().flatten() {
+                    let q = e.path();
+                    if q.is_dir() {
+                        st.push(q)
+                    } else {
+                        v.push(format!("{}:{}", q.display(), fs::metadata(&q).unwrap().len()))
+                    }
+                }
+            }
+            v.sort();
+            v
+        }
     }
 
     #[test]
     fn the_hit_carries_when_it_was_archived_and_what_made_the_batch() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        let scan = r.join("w"); let arch = r.join("arch");
+        let scan = r.join("w");
+        let arch = r.join("arch");
         w(&scan, "inv.pdf", b"p");
         let plan = plan_archive(&[scan.join("inv.pdf")], std::slice::from_ref(&scan), &arch);
         execute_archive_labeled(&plan, &arch, Some("Rules: PDFs".into())).unwrap();
@@ -5657,14 +6353,14 @@ mod archived_search_tests {
         let arch = r.join("arch");
         fs::create_dir_all(arch.join(".nexus-journal")).unwrap();
         let moves: Vec<String> = (0..60_000).map(|i| format!(r#"{{"from":"/x/f{i}.txt","to":"/y/f{i}.txt","size":1}}"#)).collect();
-        fs::write(arch.join(".nexus-journal/9-big.json"), format!(r#"{{"batch_id":"9-big","created_at":5,"moves":[{}],"undone":false}}"#, moves.join(","))).unwrap();
+        fs::write(arch.join(".nexus-journal/9-big.json"), format!(r#"{{"batch_id":"9-big","created_at":5,"moves":[{}],"undone":false}}"#, moves.join(",")))
+            .unwrap();
         let t = std::time::Instant::now();
         let hits = search_archived(&arch, "f1", 100);
         assert!(hits.len() <= 100);
         assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
     }
 }
-
 
 // ======================================================================= rebuildable folders
 mod rebuildable_tests {
@@ -5680,13 +6376,24 @@ mod rebuildable_tests {
     /// Make every file under `p` look `days` old.
     fn age_all(p: &Path, days: i64) {
         let mut st = vec![p.to_path_buf()];
-        while let Some(d) = st.pop() { for e in fs::read_dir(&d).unwrap().flatten() { let q = e.path(); if q.is_dir() { st.push(q) } else { old(&q, days) } } }
+        while let Some(d) = st.pop() {
+            for e in fs::read_dir(&d).unwrap().flatten() {
+                let q = e.path();
+                if q.is_dir() {
+                    st.push(q)
+                } else {
+                    old(&q, days)
+                }
+            }
+        }
     }
     fn find(root: &Path, idle: u32, min: u64) -> RebuildableReport {
         find_rebuildable(&[root.to_path_buf()], now_unix(), idle, min, &Arc::new(ScanControl::new())).unwrap()
     }
     /// Relative paths, always written with `/` so one spelling is compared on every system.
-    fn rel(r: &RebuildableReport, root: &Path) -> Vec<String> { r.items.iter().map(|i| i.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect() }
+    fn rel(r: &RebuildableReport, root: &Path) -> Vec<String> {
+        r.items.iter().map(|i| i.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
+    }
 
     #[test]
     fn an_old_node_modules_next_to_a_package_json_is_listed_with_size_command_and_idle_days() {
@@ -5712,9 +6419,13 @@ mod rebuildable_tests {
     fn the_regenerate_command_follows_the_lock_file() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        for (proj, lock, want) in [("a", "pnpm-lock.yaml", "pnpm install"), ("b", "yarn.lock", "yarn install"), ("c", "package-lock.json", "npm ci"), ("d", "", "npm install")] {
+        for (proj, lock, want) in
+            [("a", "pnpm-lock.yaml", "pnpm install"), ("b", "yarn.lock", "yarn install"), ("c", "package-lock.json", "npm ci"), ("d", "", "npm install")]
+        {
             w(&r, &format!("{proj}/package.json"), b"{}");
-            if !lock.is_empty() { w(&r, &format!("{proj}/{lock}"), b"x"); }
+            if !lock.is_empty() {
+                w(&r, &format!("{proj}/{lock}"), b"x");
+            }
             w(&r, &format!("{proj}/node_modules/x.js"), b"1");
             age_all(&r.join(proj), 300);
             let rep = find(&r, 90, 0);
@@ -5741,16 +6452,20 @@ mod rebuildable_tests {
     fn a_name_alone_is_never_enough_a_folder_called_target_or_build_without_a_project_file_is_left_alone() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "photos/target/shoot1.jpg", &[1u8; 4000]);        // someone's folder named target
-        w(&r, "docs/build/chapter.docx", &[1u8; 4000]);         // named build, no gradle/package
+        w(&r, "photos/target/shoot1.jpg", &[1u8; 4000]); // someone's folder named target
+        w(&r, "docs/build/chapter.docx", &[1u8; 4000]); // named build, no gradle/package
         w(&r, "misc/dist/notes.txt", &[1u8; 4000]);
         w(&r, "misc/out/important.xlsx", &[1u8; 4000]);
-        w(&r, "x/node_modules/pkg/i.js", &[1u8; 4000]);         // node_modules with NO package.json
-        w(&r, "env/venv/readme.txt", &[1u8; 4000]);             // "venv" folder that is not a virtualenv
-        // Each of those folders also holds an ordinary old file, so the folder's age IS known and only
-        // the missing proof file stands between it and the list.
-        for p in ["photos", "docs", "misc", "x", "env"] { w(&r, &format!("{p}/own_file.txt"), b"mine"); }
-        for p in ["photos", "docs", "misc", "x", "env"] { age_all(&r.join(p), 500); }
+        w(&r, "x/node_modules/pkg/i.js", &[1u8; 4000]); // node_modules with NO package.json
+        w(&r, "env/venv/readme.txt", &[1u8; 4000]); // "venv" folder that is not a virtualenv
+                                                    // Each of those folders also holds an ordinary old file, so the folder's age IS known and only
+                                                    // the missing proof file stands between it and the list.
+        for p in ["photos", "docs", "misc", "x", "env"] {
+            w(&r, &format!("{p}/own_file.txt"), b"mine");
+        }
+        for p in ["photos", "docs", "misc", "x", "env"] {
+            age_all(&r.join(p), 500);
+        }
         let rep = find(&r, 30, 0);
         assert!(rep.items.is_empty(), "these are the user's own folders: {:?}", rel(&rep, &r));
     }
@@ -5762,14 +6477,14 @@ mod rebuildable_tests {
         // looked at the name, or at a project file somewhere else, all of them would be listed.
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "proj/package.json", br#"{"scripts":{"build":"x"}}"#);                // a real, old project
-        w(&r, "proj/sub/node_modules/pkg/i.js", &[1u8; 500]);                   // sub/ has no package.json
-        w(&r, "proj/sub/target/data.csv", &[1u8; 500]);                         // no Cargo.toml / pom.xml in sub/
-        w(&r, "proj/venv/notes.txt", &[1u8; 500]);                              // venv/ has no pyvenv.cfg
+        w(&r, "proj/package.json", br#"{"scripts":{"build":"x"}}"#); // a real, old project
+        w(&r, "proj/sub/node_modules/pkg/i.js", &[1u8; 500]); // sub/ has no package.json
+        w(&r, "proj/sub/target/data.csv", &[1u8; 500]); // no Cargo.toml / pom.xml in sub/
+        w(&r, "proj/venv/notes.txt", &[1u8; 500]); // venv/ has no pyvenv.cfg
         w(&r, "proj/.venv/notes.txt", &[1u8; 500]);
-        w(&r, "proj/sub/build/report.pdf", &[1u8; 500]);                        // no gradle file in sub/
-        w(&r, "proj/sub/.gradle/x", &[1u8; 500]);                               // no gradle file in sub/
-        w(&r, "proj/sub/own_file.txt", b"mine");                                    // sub/ has files of its own, so its age is known
+        w(&r, "proj/sub/build/report.pdf", &[1u8; 500]); // no gradle file in sub/
+        w(&r, "proj/sub/.gradle/x", &[1u8; 500]); // no gradle file in sub/
+        w(&r, "proj/sub/own_file.txt", b"mine"); // sub/ has files of its own, so its age is known
         w(&r, "proj/own_file.txt", b"mine");
         age_all(&r.join("proj"), 400);
         let rep = find(&r, 90, 0);
@@ -5782,13 +6497,22 @@ mod rebuildable_tests {
     fn rust_maven_python_and_gradle_folders_are_recognised_only_by_their_own_proof() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "rs/Cargo.toml", b"[package]"); w(&r, "rs/target/debug/x", &[1u8; 100]);
-        w(&r, "jv/pom.xml", b"<p/>");        w(&r, "jv/target/classes/A.class", &[1u8; 100]);
-        w(&r, "py/requirements.txt", b"requests"); w(&r, "py/.venv/pyvenv.cfg", b"home = /usr"); w(&r, "py/.venv/lib/x.py", &[1u8; 100]);
-        w(&r, "gr/build.gradle", b"plugins"); w(&r, "gr/build/out.jar", &[1u8; 100]); w(&r, "gr/.gradle/c.bin", &[1u8; 100]);
-        for p in ["rs", "jv", "py", "gr"] { age_all(&r.join(p), 365); }
+        w(&r, "rs/Cargo.toml", b"[package]");
+        w(&r, "rs/target/debug/x", &[1u8; 100]);
+        w(&r, "jv/pom.xml", b"<p/>");
+        w(&r, "jv/target/classes/A.class", &[1u8; 100]);
+        w(&r, "py/requirements.txt", b"requests");
+        w(&r, "py/.venv/pyvenv.cfg", b"home = /usr");
+        w(&r, "py/.venv/lib/x.py", &[1u8; 100]);
+        w(&r, "gr/build.gradle", b"plugins");
+        w(&r, "gr/build/out.jar", &[1u8; 100]);
+        w(&r, "gr/.gradle/c.bin", &[1u8; 100]);
+        for p in ["rs", "jv", "py", "gr"] {
+            age_all(&r.join(p), 365);
+        }
         let rep = find(&r, 90, 0);
-        let kinds: std::collections::HashMap<String, RebuildableKind> = rep.items.iter().map(|i| (rel(&rep, &r)[rep.items.iter().position(|x| x.path == i.path).unwrap()].clone(), i.kind)).collect();
+        let kinds: std::collections::HashMap<String, RebuildableKind> =
+            rep.items.iter().map(|i| (rel(&rep, &r)[rep.items.iter().position(|x| x.path == i.path).unwrap()].clone(), i.kind)).collect();
         assert_eq!(kinds["rs/target"], RebuildableKind::RustTarget);
         assert_eq!(kinds["jv/target"], RebuildableKind::MavenTarget);
         assert_eq!(kinds["py/.venv"], RebuildableKind::PythonVenv);
@@ -5803,10 +6527,15 @@ mod rebuildable_tests {
     fn dist_next_and_out_need_a_build_script_in_package_json() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "with/package.json", br#"{"scripts":{"build":"vite build"}}"#); w(&r, "with/dist/a.js", &[1u8; 100]);
-        w(&r, "without/package.json", br#"{"name":"x"}"#); w(&r, "without/dist/a.js", &[1u8; 100]);
-        w(&r, "broken/package.json", b"{ not json"); w(&r, "broken/dist/a.js", &[1u8; 100]);
-        for p in ["with", "without", "broken"] { age_all(&r.join(p), 400); }
+        w(&r, "with/package.json", br#"{"scripts":{"build":"vite build"}}"#);
+        w(&r, "with/dist/a.js", &[1u8; 100]);
+        w(&r, "without/package.json", br#"{"name":"x"}"#);
+        w(&r, "without/dist/a.js", &[1u8; 100]);
+        w(&r, "broken/package.json", b"{ not json");
+        w(&r, "broken/dist/a.js", &[1u8; 100]);
+        for p in ["with", "without", "broken"] {
+            age_all(&r.join(p), 400);
+        }
         let rep = find(&r, 90, 0);
         assert_eq!(rel(&rep, &r), vec!["with/dist"]);
         assert_eq!(rep.items[0].regenerate, "npm run build");
@@ -5819,8 +6548,10 @@ mod rebuildable_tests {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
         w(&r, "mono/.git/HEAD", b"ref");
-        w(&r, "mono/pkg/a/package.json", b"{}"); w(&r, "mono/pkg/a/node_modules/x/i.js", &[1u8; 100]);
-        w(&r, "mono/pkg/b/package.json", b"{}"); w(&r, "mono/pkg/b/src/work.js", b"edited yesterday");
+        w(&r, "mono/pkg/a/package.json", b"{}");
+        w(&r, "mono/pkg/a/node_modules/x/i.js", &[1u8; 100]);
+        w(&r, "mono/pkg/b/package.json", b"{}");
+        w(&r, "mono/pkg/b/src/work.js", b"edited yesterday");
         age_all(&r.join("mono/pkg/a"), 400);
         old(&r.join("mono/pkg/b/package.json"), 400);
         old(&r.join("mono/pkg/b/src/work.js"), 1);
@@ -5836,7 +6567,9 @@ mod rebuildable_tests {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
         for (p, bytes, days) in [("small", 100usize, 300i64), ("big", 9000, 300), ("mid", 4000, 300), ("recent_big", 9999, 5)] {
-            w(&r, &format!("{p}/package.json"), b"{}"); w(&r, &format!("{p}/node_modules/f.bin"), &vec![1u8; bytes]); age_all(&r.join(p), days);
+            w(&r, &format!("{p}/package.json"), b"{}");
+            w(&r, &format!("{p}/node_modules/f.bin"), &vec![1u8; bytes]);
+            age_all(&r.join(p), days);
         }
         let rep = find(&r, 90, 1000);
         assert_eq!(rel(&rep, &r), vec!["big/node_modules", "mid/node_modules"]);
@@ -5896,7 +6629,10 @@ mod rebuildable_tests {
         w(&r, "p/node_modules/locked/j.js", &[1u8; 100]);
         age_all(&r.join("p"), 300);
         fs::set_permissions(r.join("p/node_modules/locked"), fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read_dir(r.join("p/node_modules/locked")).is_ok() { fs::set_permissions(r.join("p/node_modules/locked"), fs::Permissions::from_mode(0o755)).unwrap(); return; }
+        if fs::read_dir(r.join("p/node_modules/locked")).is_ok() {
+            fs::set_permissions(r.join("p/node_modules/locked"), fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
         let rep = find(&r, 90, 0);
         fs::set_permissions(r.join("p/node_modules/locked"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(rep.items[0].size_is_lower_bound, "{:?}", rep.items[0]);
@@ -5914,9 +6650,26 @@ mod rebuildable_tests {
     fn it_never_changes_anything_on_disk() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "p/package.json", b"{}"); w(&r, "p/node_modules/x/i.js", &[1u8; 500]);
+        w(&r, "p/package.json", b"{}");
+        w(&r, "p/node_modules/x/i.js", &[1u8; 500]);
         age_all(&r.join("p"), 300);
-        let snap = |p: &Path| { let mut v = Vec::new(); let mut st = vec![p.to_path_buf()]; while let Some(d) = st.pop() { for e in fs::read_dir(&d).unwrap().flatten() { let q = e.path(); if q.is_dir() { st.push(q) } else { let m = fs::metadata(&q).unwrap(); v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap())) } } } v.sort(); v };
+        let snap = |p: &Path| {
+            let mut v = Vec::new();
+            let mut st = vec![p.to_path_buf()];
+            while let Some(d) = st.pop() {
+                for e in fs::read_dir(&d).unwrap().flatten() {
+                    let q = e.path();
+                    if q.is_dir() {
+                        st.push(q)
+                    } else {
+                        let m = fs::metadata(&q).unwrap();
+                        v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap()))
+                    }
+                }
+            }
+            v.sort();
+            v
+        };
         let before = snap(&r);
         let rep = find(&r, 90, 0);
         assert_eq!(rep.items.len(), 1);
@@ -5930,7 +6683,8 @@ mod rebuildable_tests {
         assert!(find_rebuildable(&[r.join("nope")], now_unix(), 90, 0, &Arc::new(ScanControl::new())).is_err());
         w(&r, "f.txt", b"x");
         assert!(find_rebuildable(&[r.join("f.txt")], now_unix(), 90, 0, &Arc::new(ScanControl::new())).unwrap_err().contains("Not a folder"));
-        let ctl = Arc::new(ScanControl::new()); ctl.cancel();
+        let ctl = Arc::new(ScanControl::new());
+        ctl.cancel();
         assert_eq!(find_rebuildable(std::slice::from_ref(&r), now_unix(), 90, 0, &ctl).unwrap_err(), "cancelled");
         assert!(find_rebuildable(&[], now_unix(), 90, 0, &Arc::new(ScanControl::new())).unwrap().items.is_empty());
     }
@@ -5939,25 +6693,29 @@ mod rebuildable_tests {
     fn the_same_folder_given_twice_or_overlapping_roots_lists_each_folder_once() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "a/p/package.json", b"{}"); w(&r, "a/p/node_modules/x.js", &[1u8; 100]);
+        w(&r, "a/p/package.json", b"{}");
+        w(&r, "a/p/node_modules/x.js", &[1u8; 100]);
         age_all(&r.join("a"), 300);
         let rep = find_rebuildable(&[r.clone(), r.join("a"), r.clone()], now_unix(), 90, 0, &Arc::new(ScanControl::new())).unwrap();
         assert_eq!(rep.items.len(), 1, "{:?}", rel(&rep, &r));
     }
 }
 
-
 // ======================================================================= tidy-up list
 mod tidy_tests {
     use super::*;
     use std::sync::Arc;
 
-    fn run(root: &Path) -> TidyReport { find_tidy(&[root.to_path_buf()], &Arc::new(ScanControl::new())).unwrap() }
+    fn run(root: &Path) -> TidyReport {
+        find_tidy(&[root.to_path_buf()], &Arc::new(ScanControl::new())).unwrap()
+    }
     /// Relative paths of one kind, written with `/` on every system.
     fn of(r: &TidyReport, root: &Path, k: TidyKind) -> Vec<String> {
         r.items.iter().filter(|i| i.kind == k).map(|i| i.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
     }
-    fn dir(root: &Path, rel: &str) { fs::create_dir_all(root.join(rel)).unwrap(); }
+    fn dir(root: &Path, rel: &str) {
+        fs::create_dir_all(root.join(rel)).unwrap();
+    }
 
     #[test]
     fn a_tree_deeper_than_the_cap_is_unreadable_never_empty() {
@@ -5975,7 +6733,10 @@ mod tidy_tests {
     fn an_empty_folder_is_listed_but_a_folder_with_anything_real_in_it_is_not() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "empty"); w(&r, "has_file/a.txt", b"x"); w(&r, "has_zero/z.txt", b""); dir(&r, "has_empty_child/inner");
+        dir(&r, "empty");
+        w(&r, "has_file/a.txt", b"x");
+        w(&r, "has_zero/z.txt", b"");
+        dir(&r, "has_empty_child/inner");
         let rep = run(&r);
         // "has_empty_child" holds only an empty folder, so the OUTERMOST one is the single entry
         assert_eq!(of(&rep, &r, TidyKind::EmptyFolder), vec!["empty", "has_empty_child"], "{rep:?}");
@@ -5986,7 +6747,8 @@ mod tidy_tests {
     fn a_chain_of_empty_folders_is_one_entry_the_outermost() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "a/b/c/d"); w(&r, "keep/file.txt", b"x");
+        dir(&r, "a/b/c/d");
+        w(&r, "keep/file.txt", b"x");
         assert_eq!(of(&run(&r), &r, TidyKind::EmptyFolder), vec!["a"]);
     }
 
@@ -5994,7 +6756,10 @@ mod tidy_tests {
     fn empty_folders_beside_real_content_are_found_at_the_right_level() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "proj/src/main.rs", b"fn main(){}"); dir(&r, "proj/src/empty_a"); dir(&r, "proj/docs/old/older"); w(&r, "proj/docs/readme.md", b"r");
+        w(&r, "proj/src/main.rs", b"fn main(){}");
+        dir(&r, "proj/src/empty_a");
+        dir(&r, "proj/docs/old/older");
+        w(&r, "proj/docs/readme.md", b"r");
         assert_eq!(of(&run(&r), &r, TidyKind::EmptyFolder), vec!["proj/docs/old", "proj/src/empty_a"]);
     }
 
@@ -6002,8 +6767,12 @@ mod tidy_tests {
     fn a_folder_holding_only_system_litter_is_empty_and_the_note_names_the_litter() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "mac/.DS_Store", b"x"); w(&r, "win/Thumbs.db", b"x"); w(&r, "win/desktop.ini", b"x"); w(&r, "res/._fork", b"x");
-        w(&r, "real/.DS_Store", b"x"); w(&r, "real/doc.txt", b"d");
+        w(&r, "mac/.DS_Store", b"x");
+        w(&r, "win/Thumbs.db", b"x");
+        w(&r, "win/desktop.ini", b"x");
+        w(&r, "res/._fork", b"x");
+        w(&r, "real/.DS_Store", b"x");
+        w(&r, "real/doc.txt", b"d");
         let rep = run(&r);
         assert_eq!(of(&rep, &r, TidyKind::EmptyFolder), vec!["mac", "res", "win"]);
         let win = rep.items.iter().find(|i| i.path.ends_with("win")).unwrap();
@@ -6023,8 +6792,13 @@ mod tidy_tests {
     fn zero_byte_files_are_listed_except_the_ones_that_exist_to_be_empty() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "a/empty.txt", b""); w(&r, "a/real.txt", b"x"); w(&r, "b/.gitkeep", b""); w(&r, "b/.keep", b"");
-        w(&r, "pkg/__init__.py", b""); w(&r, "pkg/notes.md", b""); w(&r, "site/.nojekyll", b"");
+        w(&r, "a/empty.txt", b"");
+        w(&r, "a/real.txt", b"x");
+        w(&r, "b/.gitkeep", b"");
+        w(&r, "b/.keep", b"");
+        w(&r, "pkg/__init__.py", b"");
+        w(&r, "pkg/notes.md", b"");
+        w(&r, "site/.nojekyll", b"");
         let rep = run(&r);
         assert_eq!(of(&rep, &r, TidyKind::ZeroByteFile), vec!["a/empty.txt", "pkg/notes.md"]);
         assert!(of(&rep, &r, TidyKind::EmptyFolder).is_empty(), "a folder kept by a .gitkeep is not empty: {rep:?}");
@@ -6035,7 +6809,8 @@ mod tidy_tests {
     fn a_broken_link_is_listed_with_its_target_and_a_working_link_is_not() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "real.txt", b"x"); w(&r, "dir/inner.txt", b"y");
+        w(&r, "real.txt", b"x");
+        w(&r, "dir/inner.txt", b"y");
         std::os::unix::fs::symlink(r.join("real.txt"), r.join("good_link")).unwrap();
         std::os::unix::fs::symlink(r.join("dir"), r.join("good_dir_link")).unwrap();
         std::os::unix::fs::symlink("/definitely/not/here", r.join("dead_link")).unwrap();
@@ -6056,7 +6831,7 @@ mod tidy_tests {
         let r = canonicalize(d.path()).unwrap();
         w(&r, "outside/secret_empty.txt", b"");
         dir(&r, "scan");
-        std::os::unix::fs::symlink(&r, r.join("scan/up_to_parent")).unwrap();   // a loop
+        std::os::unix::fs::symlink(&r, r.join("scan/up_to_parent")).unwrap(); // a loop
         std::os::unix::fs::symlink(r.join("outside"), r.join("scan/to_outside")).unwrap();
         let rep = run(&r.join("scan"));
         assert!(rep.items.is_empty(), "nothing outside the chosen folder may be listed, and the loop must end: {rep:?}");
@@ -6080,9 +6855,13 @@ mod tidy_tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        w(&r, "locked/secret.txt", b"has content"); dir(&r, "truly_empty");
+        w(&r, "locked/secret.txt", b"has content");
+        dir(&r, "truly_empty");
         fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read_dir(r.join("locked")).is_ok() { fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o755)).unwrap(); return; }
+        if fs::read_dir(r.join("locked")).is_ok() {
+            fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
         let rep = run(&r);
         fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(of(&rep, &r, TidyKind::EmptyFolder), vec!["truly_empty"], "an unreadable folder must not be offered as empty: {rep:?}");
@@ -6094,9 +6873,13 @@ mod tidy_tests {
     fn project_and_dependency_folders_are_never_walked_into_or_listed() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "proj/.git/refs/heads"); w(&r, "proj/.git/HEAD", b"ref"); w(&r, "proj/x.txt", b"x");
-        dir(&r, "proj2/.git");                       // a repository with nothing else: still a repository
-        w(&r, "app/package.json", b"{}"); dir(&r, "app/node_modules/pkg/empty_in_deps"); w(&r, "app/node_modules/pkg/zero.js", b"");
+        dir(&r, "proj/.git/refs/heads");
+        w(&r, "proj/.git/HEAD", b"ref");
+        w(&r, "proj/x.txt", b"x");
+        dir(&r, "proj2/.git"); // a repository with nothing else: still a repository
+        w(&r, "app/package.json", b"{}");
+        dir(&r, "app/node_modules/pkg/empty_in_deps");
+        w(&r, "app/node_modules/pkg/zero.js", b"");
         let rep = run(&r);
         assert!(rep.items.is_empty(), "nothing inside .git or node_modules is tidy-up material: {rep:?}");
     }
@@ -6112,7 +6895,10 @@ mod tidy_tests {
         w(&r, "vault/inside/target.txt", b"x");
         std::os::unix::fs::symlink(r.join("vault/inside/target.txt"), r.join("link_into_vault")).unwrap();
         fs::set_permissions(r.join("vault"), fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::metadata(r.join("link_into_vault")).is_ok() { fs::set_permissions(r.join("vault"), fs::Permissions::from_mode(0o755)).unwrap(); return; } // running as root
+        if fs::metadata(r.join("link_into_vault")).is_ok() {
+            fs::set_permissions(r.join("vault"), fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        } // running as root
         let rep = find_tidy(&[r.join("link_into_vault").parent().unwrap().to_path_buf()], &Arc::new(ScanControl::new())).unwrap();
         fs::set_permissions(r.join("vault"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(of(&rep, &r, TidyKind::BrokenLink).is_empty(), "an unreachable target is not a missing one: {rep:?}");
@@ -6125,7 +6911,9 @@ mod tidy_tests {
         // the answer right, so this checks the answer, not the number of walks.)
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        for i in 0..20 { w(&r, &format!("a/z{i}.txt"), b""); }
+        for i in 0..20 {
+            w(&r, &format!("a/z{i}.txt"), b"");
+        }
         let ctl = Arc::new(ScanControl::new());
         let rep = find_tidy(&[r.clone(), r.join("a"), r.join("a/../a")], &ctl).unwrap();
         assert_eq!(rep.zero_byte_files, 20, "counts must match one walk: {rep:?}");
@@ -6136,8 +6924,26 @@ mod tidy_tests {
     fn it_never_changes_anything_on_disk() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "empty/inner"); w(&r, "z.txt", b""); w(&r, "ok/f.txt", b"data");
-        let snap = |p: &Path| { let mut v = Vec::new(); let mut st = vec![p.to_path_buf()]; while let Some(d) = st.pop() { v.push(d.display().to_string()); for e in fs::read_dir(&d).unwrap().flatten() { let q = e.path(); if q.is_dir() { st.push(q) } else { v.push(format!("{}:{}", q.display(), fs::metadata(&q).unwrap().len())) } } } v.sort(); v };
+        dir(&r, "empty/inner");
+        w(&r, "z.txt", b"");
+        w(&r, "ok/f.txt", b"data");
+        let snap = |p: &Path| {
+            let mut v = Vec::new();
+            let mut st = vec![p.to_path_buf()];
+            while let Some(d) = st.pop() {
+                v.push(d.display().to_string());
+                for e in fs::read_dir(&d).unwrap().flatten() {
+                    let q = e.path();
+                    if q.is_dir() {
+                        st.push(q)
+                    } else {
+                        v.push(format!("{}:{}", q.display(), fs::metadata(&q).unwrap().len()))
+                    }
+                }
+            }
+            v.sort();
+            v
+        };
         let before = snap(&r);
         assert_eq!(run(&r).items.len(), 2);
         assert_eq!(before, snap(&r));
@@ -6147,7 +6953,8 @@ mod tidy_tests {
     fn overlapping_or_repeated_roots_list_each_item_once() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "a/empty"); w(&r, "a/zero.txt", b"");
+        dir(&r, "a/empty");
+        w(&r, "a/zero.txt", b"");
         let rep = find_tidy(&[r.clone(), r.join("a"), r.clone(), r.join("a/empty")], &Arc::new(ScanControl::new())).unwrap();
         assert_eq!(rep.items.len(), 2, "{:?}", rep.items.iter().map(|i| &i.path).collect::<Vec<_>>());
     }
@@ -6159,7 +6966,8 @@ mod tidy_tests {
         w(&r, "f.txt", b"x");
         assert!(find_tidy(&[r.join("nope")], &Arc::new(ScanControl::new())).is_err());
         assert!(find_tidy(&[r.join("f.txt")], &Arc::new(ScanControl::new())).unwrap_err().contains("Not a folder"));
-        let ctl = Arc::new(ScanControl::new()); ctl.cancel();
+        let ctl = Arc::new(ScanControl::new());
+        ctl.cancel();
         assert_eq!(find_tidy(std::slice::from_ref(&r), &ctl).unwrap_err(), "cancelled");
         assert!(find_tidy(&[], &Arc::new(ScanControl::new())).unwrap().items.is_empty());
     }
@@ -6168,7 +6976,9 @@ mod tidy_tests {
     fn a_huge_number_of_findings_is_capped_and_says_so() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        for i in 0..(MAX_TIDY_ITEMS + 30) { fs::write(r.join(format!("z{i}.txt")), b"").unwrap(); }
+        for i in 0..(MAX_TIDY_ITEMS + 30) {
+            fs::write(r.join(format!("z{i}.txt")), b"").unwrap();
+        }
         let rep = run(&r);
         assert_eq!(rep.items.len(), MAX_TIDY_ITEMS);
         assert!(rep.truncated);
@@ -6181,7 +6991,9 @@ mod tidy_tests {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
         assert!(tidy_headline(&run(&r)).starts_with("Nothing to tidy"));
-        dir(&r, "e1"); dir(&r, "e2"); w(&r, "z.txt", b"");
+        dir(&r, "e1");
+        dir(&r, "e2");
+        w(&r, "z.txt", b"");
         let h = tidy_headline(&run(&r));
         assert!(h.contains("2 empty folders") && h.contains("1 empty file") && !h.contains("1 empty files"), "{h}");
     }
@@ -6190,7 +7002,10 @@ mod tidy_tests {
     fn results_are_in_a_stable_order_broken_links_first() {
         let d = tempfile::tempdir().unwrap();
         let r = canonicalize(d.path()).unwrap();
-        dir(&r, "b_empty"); dir(&r, "a_empty"); w(&r, "z.txt", b""); w(&r, "y.txt", b"");
+        dir(&r, "b_empty");
+        dir(&r, "a_empty");
+        w(&r, "z.txt", b"");
+        w(&r, "y.txt", b"");
         let (a, b) = (run(&r), run(&r));
         assert_eq!(a, b);
         let kinds: Vec<_> = a.items.iter().map(|i| i.kind).collect();
@@ -6198,16 +7013,20 @@ mod tidy_tests {
     }
 }
 
-
 // ======================================================================= disk map + treemap
 mod disk_map_tests {
     use super::*;
 
-    fn fe(path: &Path, size: u64) -> FileEntry { FileEntry { path: path.to_path_buf(), size, mtime: 0, identity: None } }
+    fn fe(path: &Path, size: u64) -> FileEntry {
+        FileEntry { path: path.to_path_buf(), size, mtime: 0, identity: None }
+    }
     fn setup() -> (PathBuf, Vec<FileEntry>) {
         let r = PathBuf::from(if cfg!(windows) { r"C:\scan" } else { "/scan" });
         let f = |rel: &str, n: u64| fe(&r.join(rel), n);
-        (r.clone(), vec![f("a/big.bin", 1000), f("a/sub/x.txt", 200), f("a/sub/y.txt", 300), f("b/small.txt", 50), f("top.txt", 700), f("c/deep/er/z.dat", 400)])
+        (
+            r.clone(),
+            vec![f("a/big.bin", 1000), f("a/sub/x.txt", 200), f("a/sub/y.txt", 300), f("b/small.txt", 50), f("top.txt", 700), f("c/deep/er/z.dat", 400)],
+        )
     }
 
     #[test]
@@ -6215,9 +7034,7 @@ mod disk_map_tests {
         let (r, files) = setup();
         let m = disk_map(&files, std::slice::from_ref(&r), &r).unwrap();
         let rows: Vec<(String, u64, usize, bool)> = m.entries.iter().map(|e| (e.name.clone(), e.bytes, e.files, e.is_folder)).collect();
-        assert_eq!(rows, vec![
-            ("a".into(), 1500, 3, true), ("top.txt".into(), 700, 1, false), ("c".into(), 400, 1, true), ("b".into(), 50, 1, true),
-        ]);
+        assert_eq!(rows, vec![("a".into(), 1500, 3, true), ("top.txt".into(), 700, 1, false), ("c".into(), 400, 1, true), ("b".into(), 50, 1, true),]);
         assert_eq!((m.total_bytes, m.total_files), (2650, 6));
         assert_eq!(m.entries.iter().map(|e| e.bytes).sum::<u64>(), m.total_bytes, "the boxes add up to the folder");
     }
@@ -6269,7 +7086,10 @@ mod disk_map_tests {
         assert_eq!(m.entries.len(), MAX_MAP_ENTRIES);
         assert_eq!(m.other_count, 25);
         assert_eq!(m.entries.iter().map(|e| e.bytes).sum::<u64>() + m.other_bytes, m.total_bytes);
-        assert!(m.entries.last().unwrap().bytes >= files.iter().map(|f| f.size).filter(|&s| s < m.entries.last().unwrap().bytes).max().unwrap_or(0), "the biggest are the ones kept");
+        assert!(
+            m.entries.last().unwrap().bytes >= files.iter().map(|f| f.size).filter(|&s| s < m.entries.last().unwrap().bytes).max().unwrap_or(0),
+            "the biggest are the ones kept"
+        );
     }
 
     #[test]
@@ -6289,11 +7109,17 @@ mod disk_map_tests {
 
     // ---------------- treemap geometry
 
-    fn area(r: &Rect) -> f64 { r.w * r.h }
+    fn area(r: &Rect) -> f64 {
+        r.w * r.h
+    }
     fn overlap(a: &Rect, b: &Rect) -> f64 {
         let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
         let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
-        if w > 1e-9 && h > 1e-9 { w * h } else { 0.0 }
+        if w > 1e-9 && h > 1e-9 {
+            w * h
+        } else {
+            0.0
+        }
     }
     const B: Rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 60.0 };
 
@@ -6315,8 +7141,14 @@ mod disk_map_tests {
     fn boxes_stay_inside_the_space_and_never_overlap() {
         let sizes = [900u64, 500, 500, 300, 200, 120, 80, 40, 20, 10, 5, 1];
         let boxes = treemap_layout(&sizes, B);
-        for b in &boxes { assert!(b.x >= -1e-9 && b.y >= -1e-9 && b.x + b.w <= B.w + 1e-9 && b.y + b.h <= B.h + 1e-9, "{b:?} leaves the space"); }
-        for i in 0..boxes.len() { for j in (i + 1)..boxes.len() { assert!(overlap(&boxes[i], &boxes[j]) < 1e-6, "{i} and {j} overlap: {:?} {:?}", boxes[i], boxes[j]); } }
+        for b in &boxes {
+            assert!(b.x >= -1e-9 && b.y >= -1e-9 && b.x + b.w <= B.w + 1e-9 && b.y + b.h <= B.h + 1e-9, "{b:?} leaves the space");
+        }
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                assert!(overlap(&boxes[i], &boxes[j]) < 1e-6, "{i} and {j} overlap: {:?} {:?}", boxes[i], boxes[j]);
+            }
+        }
     }
 
     #[test]
@@ -6324,7 +7156,15 @@ mod disk_map_tests {
         let mut rng = Rng(0xD15C_0001);
         for _ in 0..2000 {
             let n = 1 + rng.below(40);
-            let mut sizes: Vec<u64> = (0..n).map(|_| match rng.below(5) { 0 => 0, 1 => 1, 2 => rng.next() % 1000, 3 => rng.next() % 1_000_000_000, _ => rng.next() >> rng.below(60) }).collect();
+            let mut sizes: Vec<u64> = (0..n)
+                .map(|_| match rng.below(5) {
+                    0 => 0,
+                    1 => 1,
+                    2 => rng.next() % 1000,
+                    3 => rng.next() % 1_000_000_000,
+                    _ => rng.next() >> rng.below(60),
+                })
+                .collect();
             sizes.sort_by(|a, b| b.cmp(a));
             let bounds = Rect { x: (rng.below(50)) as f64, y: (rng.below(50)) as f64, w: 1.0 + rng.below(2000) as f64, h: 1.0 + rng.below(2000) as f64 };
             let boxes = treemap_layout(&sizes, bounds);
@@ -6342,11 +7182,17 @@ mod disk_map_tests {
                 let inside = b.x >= bounds.x - tol && b.y >= bounds.y - tol && b.x + b.w <= right + tol && b.y + b.h <= bottom + tol;
                 // A box with no area (a zero size, or one squeezed out by enormous neighbours) sits at
                 // an edge and is allowed to lie ON it; only boxes you can see must be inside.
-                if area(b) > 1e-6 { assert!(inside, "{b:?} outside {bounds:?} by more than {tol}"); }
-                if *s == 0 { assert!(area(b) < 1e-9, "a zero size gets no area"); }
+                if area(b) > 1e-6 {
+                    assert!(inside, "{b:?} outside {bounds:?} by more than {tol}");
+                }
+                if *s == 0 {
+                    assert!(area(b) < 1e-9, "a zero size gets no area");
+                }
                 covered += area(b);
             }
-            if total > 0.0 { assert!((covered - bounds.w * bounds.h).abs() < 1e-3 * bounds.w * bounds.h + 1e-6, "coverage {covered} of {}", bounds.w * bounds.h); }
+            if total > 0.0 {
+                assert!((covered - bounds.w * bounds.h).abs() < 1e-3 * bounds.w * bounds.h + 1e-6, "coverage {covered} of {}", bounds.w * bounds.h);
+            }
         }
     }
 
@@ -6364,9 +7210,18 @@ mod disk_map_tests {
     #[test]
     fn degenerate_input_gives_zero_boxes_not_a_crash() {
         assert!(treemap_layout(&[], B).is_empty());
-        for b in treemap_layout(&[0, 0, 0], B) { assert_eq!(area(&b), 0.0); }
-        for bounds in [Rect { x: 0.0, y: 0.0, w: 0.0, h: 50.0 }, Rect { x: 0.0, y: 0.0, w: 50.0, h: -3.0 }, Rect { x: 0.0, y: 0.0, w: f64::NAN, h: 5.0 }, Rect { x: 0.0, y: 0.0, w: f64::INFINITY, h: 5.0 }] {
-            for b in treemap_layout(&[5, 3, 1], bounds) { assert_eq!(area(&b), 0.0, "{bounds:?}"); }
+        for b in treemap_layout(&[0, 0, 0], B) {
+            assert_eq!(area(&b), 0.0);
+        }
+        for bounds in [
+            Rect { x: 0.0, y: 0.0, w: 0.0, h: 50.0 },
+            Rect { x: 0.0, y: 0.0, w: 50.0, h: -3.0 },
+            Rect { x: 0.0, y: 0.0, w: f64::NAN, h: 5.0 },
+            Rect { x: 0.0, y: 0.0, w: f64::INFINITY, h: 5.0 },
+        ] {
+            for b in treemap_layout(&[5, 3, 1], bounds) {
+                assert_eq!(area(&b), 0.0, "{bounds:?}");
+            }
         }
         let one = treemap_layout(&[42], B);
         assert!((area(&one[0]) - area(&B)).abs() < 1e-9, "a single box takes everything");
@@ -6385,5 +7240,89 @@ mod disk_map_tests {
     fn the_same_input_always_gives_the_same_layout() {
         let sizes = [500u64, 400, 300, 200, 100];
         assert_eq!(treemap_layout(&sizes, B), treemap_layout(&sizes, B));
+    }
+}
+
+// ============================== Nothing outside the chosen folders is ever touched ==============================
+
+/// Every file under `dir` with its content hash and size, so two states can be compared exactly.
+fn snapshot_tree(dir: &Path) -> std::collections::BTreeMap<String, (u64, String)> {
+    let mut out = std::collections::BTreeMap::new();
+    fn go(base: &Path, d: &Path, out: &mut std::collections::BTreeMap<String, (u64, String)>) {
+        let Ok(rd) = fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let md = fs::symlink_metadata(&p).unwrap();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            if md.is_dir() {
+                out.insert(format!("{rel}/"), (0, String::new()));
+                go(base, &p, out);
+            } else if md.file_type().is_symlink() {
+                out.insert(rel, (0, format!("link:{}", fs::read_link(&p).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default())));
+            } else {
+                out.insert(rel, (md.len(), blake3::hash(&fs::read(&p).unwrap()).to_hex().to_string()));
+            }
+        }
+    }
+    go(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn no_archive_or_undo_ever_touches_a_file_outside_the_chosen_folders() {
+    let mut rng = Rng(0xC0FF_EE11);
+    for round in 0..40 {
+        let d = tempfile::tempdir().unwrap();
+        let base = canonicalize(d.path()).unwrap();
+        // the folder the user chose, a neighbour they did not, a sibling with a look-alike name, and the archive
+        for i in 0..6 {
+            w(&base, &format!("chosen/sub{}/f{i}.txt", i % 3), format!("chosen {round} {i}").as_bytes());
+            w(&base, &format!("other/o{i}.txt"), format!("other {round} {i}").as_bytes());
+            w(&base, &format!("chosen_twin/t{i}.txt"), format!("twin {round} {i}").as_bytes());
+        }
+        let link_ok = make_symlink(&base.join("other/o0.txt"), &base.join("chosen/link_to_other.txt"));
+        fs::create_dir_all(base.join("archive")).unwrap();
+        let chosen = base.join("chosen");
+        let archive = base.join("archive");
+
+        let outside_before: std::collections::BTreeMap<_, _> =
+            snapshot_tree(&base).into_iter().filter(|(k, _)| k.starts_with("other") || k.starts_with("chosen_twin")).collect();
+
+        // hostile list: real files from every folder, dot-dot detours, links, folders, the archive, junk text, relative paths
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for _ in 0..30 {
+            let pick = rng.below(10);
+            let name = format!("f{}.txt", rng.below(6));
+            candidates.push(match pick {
+                0 => chosen.join(format!("sub{}", rng.below(3))).join(&name),
+                1 => base.join("other").join(format!("o{}.txt", rng.below(6))),
+                2 => base.join("chosen_twin").join(format!("t{}.txt", rng.below(6))),
+                3 => chosen.join("..").join("other").join(format!("o{}.txt", rng.below(6))),
+                4 => chosen.join("sub0").join("..").join("..").join("chosen_twin").join(format!("t{}.txt", rng.below(6))),
+                5 => chosen.join("link_to_other.txt"),
+                6 => chosen.join("sub1"),
+                7 => archive.clone(),
+                8 => PathBuf::from(format!("relative/{name}")),
+                _ => base.join("does-not-exist").join(&name),
+            });
+        }
+        let _ = link_ok;
+        let plan = plan_archive(&candidates, std::slice::from_ref(&chosen), &archive);
+        for m in &plan.moves {
+            assert!(m.from.starts_with(&chosen), "round {round}: the plan reaches outside the chosen folder: {:?}", m.from);
+            assert!(m.to.starts_with(&archive), "round {round}: the plan writes outside the archive: {:?}", m.to);
+        }
+        let res = execute_archive(&plan, &archive).unwrap();
+        // restore in a random way: the whole batch, or file by file
+        if rng.below(2) == 0 {
+            let _ = undo_batch(&archive, &res.batch_id);
+        } else {
+            for m in &plan.moves {
+                let _ = undo_file(&archive, &res.batch_id, &m.from);
+            }
+        }
+        let outside_after: std::collections::BTreeMap<_, _> =
+            snapshot_tree(&base).into_iter().filter(|(k, _)| k.starts_with("other") || k.starts_with("chosen_twin")).collect();
+        assert_eq!(outside_before, outside_after, "round {round}: a file outside the chosen folder changed");
     }
 }

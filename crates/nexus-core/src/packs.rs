@@ -71,23 +71,23 @@ const PACKS: &[Pack] = &[
         id: "documents",
         title: "Documents in Downloads",
         about: "PDF, Word, Excel and PowerPoint files in Downloads that are a month old or more.",
-        make: || {
-            vec![rule(
-                "Pack: old documents",
-                "~/Downloads",
-                &["pdf", "docx", "xlsx", "pptx"],
-                &[],
-                Some(30),
-                None,
-                "~/Documents/_Review/From Downloads",
-            )]
-        },
+        make: || vec![rule("Pack: old documents", "~/Downloads", &["pdf", "docx", "xlsx", "pptx"], &[], Some(30), None, "~/Documents/_Review/From Downloads")],
     },
     Pack {
         id: "big-files",
         title: "Big files",
         about: "Anything of 500 MB or more in Downloads that is two weeks old or more.",
-        make: || vec![rule("Pack: big old files", "~/Downloads", &["zip", "iso", "mp4", "mov", "7z", "tar", "gz"], &[], Some(14), Some(500), "~/Downloads/_Review/Big files")],
+        make: || {
+            vec![rule(
+                "Pack: big old files",
+                "~/Downloads",
+                &["zip", "iso", "mp4", "mov", "7z", "tar", "gz"],
+                &[],
+                Some(14),
+                Some(500),
+                "~/Downloads/_Review/Big files",
+            )]
+        },
     },
 ];
 

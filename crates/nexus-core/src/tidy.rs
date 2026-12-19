@@ -154,13 +154,7 @@ fn walk(dir: &Path, ctl: &ScanControl, rep: &mut TidyReport, found: &mut Vec<Tid
             }
             empty = false;
             if md.len() == 0 && !INTENTIONALLY_EMPTY.contains(&name.as_str()) {
-                found.push(TidyItem {
-                    path,
-                    kind: TidyKind::ZeroByteFile,
-                    note: "A file with nothing in it.".into(),
-                    modified: mtime(&md),
-                    target: None,
-                });
+                found.push(TidyItem { path, kind: TidyKind::ZeroByteFile, note: "A file with nothing in it.".into(), modified: mtime(&md), target: None });
             }
         } else {
             empty = false; // sockets, devices and the like: never "empty"
@@ -243,12 +237,22 @@ pub fn tidy_headline(r: &TidyReport) -> String {
         return "Nothing to tidy: no empty folders, empty files or broken links were found.".into();
     }
     let mut parts = Vec::new();
-    if r.empty_folders > 0 { parts.push(format!("{} empty folder{}", r.empty_folders, if r.empty_folders == 1 { "" } else { "s" })); }
-    if r.zero_byte_files > 0 { parts.push(format!("{} empty file{}", r.zero_byte_files, if r.zero_byte_files == 1 { "" } else { "s" })); }
-    if r.broken_links > 0 { parts.push(format!("{} broken link{}", r.broken_links, if r.broken_links == 1 { "" } else { "s" })); }
+    if r.empty_folders > 0 {
+        parts.push(format!("{} empty folder{}", r.empty_folders, if r.empty_folders == 1 { "" } else { "s" }));
+    }
+    if r.zero_byte_files > 0 {
+        parts.push(format!("{} empty file{}", r.zero_byte_files, if r.zero_byte_files == 1 { "" } else { "s" }));
+    }
+    if r.broken_links > 0 {
+        parts.push(format!("{} broken link{}", r.broken_links, if r.broken_links == 1 { "" } else { "s" }));
+    }
     let mut s = format!("Found {}{}.", parts.join(", "), if r.truncated { " (more exist than are listed)" } else { "" });
     if !r.unreadable_folders.is_empty() {
-        s.push_str(&format!(" {} folder{} could not be read, so the list may be incomplete.", r.unreadable_folders.len(), if r.unreadable_folders.len() == 1 { "" } else { "s" }));
+        s.push_str(&format!(
+            " {} folder{} could not be read, so the list may be incomplete.",
+            r.unreadable_folders.len(),
+            if r.unreadable_folders.len() == 1 { "" } else { "s" }
+        ));
     }
     s
 }

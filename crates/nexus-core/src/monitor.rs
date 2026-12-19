@@ -12,7 +12,7 @@
 //! debounced so a download that writes a file 200 times triggers one re-check, and a re-check
 //! lists only the watched folders (no deep scan, no hashing).
 
-use crate::rules::{expand_home, list_watched_files, load_rules, plan_rules, now_unix};
+use crate::rules::{expand_home, list_watched_files, load_rules, now_unix, plan_rules};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -63,13 +63,8 @@ pub fn check_now(rules_file: &Path) -> MonitorStatus {
 }
 
 fn watched_dirs(set: &crate::rules::RuleSet) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = set
-        .rules
-        .iter()
-        .filter(|r| r.enabled)
-        .map(|r| crate::platform::canonical_or_self(&expand_home(&r.watch)))
-        .filter(|p| p.is_dir())
-        .collect();
+    let mut v: Vec<PathBuf> =
+        set.rules.iter().filter(|r| r.enabled).map(|r| crate::platform::canonical_or_self(&expand_home(&r.watch))).filter(|p| p.is_dir()).collect();
     v.sort();
     v.dedup();
     v
@@ -79,12 +74,7 @@ impl Monitor {
     /// Starts watching. `on_change` is called (from the monitor thread) with the new status
     /// whenever the pending count, folders or problems change. The first status is
     /// delivered right away.
-    pub fn start<F>(
-        rules_file: PathBuf,
-        debounce: Duration,
-        periodic: Duration,
-        on_change: F,
-    ) -> Monitor
+    pub fn start<F>(rules_file: PathBuf, debounce: Duration, periodic: Duration, on_change: F) -> Monitor
     where
         F: Fn(&MonitorStatus) + Send + 'static,
     {
@@ -137,10 +127,10 @@ impl Monitor {
                     *watched = s.watching.clone();
                 }
 
-                let changed = last.as_ref().map(|l| {
-                    (l.pending, l.pending_bytes, &l.watching, &l.problems)
-                        != (s.pending, s.pending_bytes, &s.watching, &s.problems)
-                }).unwrap_or(true);
+                let changed = last
+                    .as_ref()
+                    .map(|l| (l.pending, l.pending_bytes, &l.watching, &l.problems) != (s.pending, s.pending_bytes, &s.watching, &s.problems))
+                    .unwrap_or(true);
                 *st2.lock().unwrap() = s.clone();
                 if changed {
                     on_change(&s);

@@ -4,12 +4,44 @@ use nexus_core::*;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{Emitter, Manager};
-use std::time::{Duration, Instant};
 
 /// The scan currently running (at most one). Shared with the progress/cancel commands.
+/// Lock a mutex even if another thread panicked while holding it. The data behind these locks is
+/// plain state (a slot, a flag, a last result) that stays valid, and a long-running tray app must
+/// not become unusable because one worker panicked once.
+trait LockOk<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
+}
+impl<T> LockOk<T> for Mutex<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Holds the "a scan or check is running" slot and frees it when dropped, on every path
+/// (success, early return, panic of the worker).
+struct SlotGuard<'a>(&'a Mutex<Option<Arc<ScanControl>>>);
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock_ok() = None;
+    }
+}
+/// Claim the slot (one scan at a time), or say why not.
+fn claim_slot<'a>(slot: &'a Mutex<Option<Arc<ScanControl>>>, busy_msg: &str) -> Result<(SlotGuard<'a>, Arc<ScanControl>), String> {
+    let ctl = Arc::new(ScanControl::new());
+    let mut s = slot.lock_ok();
+    if s.is_some() {
+        return Err(busy_msg.to_string());
+    }
+    *s = Some(Arc::clone(&ctl));
+    drop(s);
+    Ok((SlotGuard(slot), ctl))
+}
+
 #[derive(Default)]
 struct ScanState(Mutex<Option<Arc<ScanControl>>>);
 
@@ -56,7 +88,7 @@ struct KnownProjects(Mutex<Vec<PathBuf>>);
 
 fn known_project(state: &KnownProjects, path: &str) -> Result<PathBuf, String> {
     let want = nexus_core::platform::comparable(&PathBuf::from(path));
-    let known = state.0.lock().unwrap();
+    let known = state.0.lock_ok();
     known
         .iter()
         .find(|k| nexus_core::platform::comparable(k) == want)
@@ -77,7 +109,7 @@ struct ScanData {
 }
 
 fn last_scan(state: &LastScan) -> Result<Arc<ScanData>, String> {
-    state.0.lock().unwrap().clone().ok_or_else(|| "Scan some folders first.".to_string())
+    state.0.lock_ok().clone().ok_or_else(|| "Scan some folders first.".to_string())
 }
 
 /// A file that the last scan found, matched by path (either spelling on Windows).
@@ -98,11 +130,11 @@ struct Extras {
 struct BusyGuard<'a>(&'a Mutex<bool>);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
-        *self.0.lock().unwrap() = false;
+        *self.0.lock_ok() = false;
     }
 }
 fn take_busy(e: &Extras) -> Result<BusyGuard<'_>, String> {
-    let mut b = e.busy.lock().unwrap();
+    let mut b = e.busy.lock_ok();
     if *b {
         return Err("Another check is still running. Wait for it to finish.".into());
     }
@@ -208,38 +240,20 @@ fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(ScanReport, 
         biggest_folders: biggest,
         disk,
     };
-    let data = ScanData {
-        projects: report.projects.iter().map(|p| p.project.clone()).collect(),
-        files: w.files,
-        roots,
-    };
+    let data = ScanData { projects: report.projects.iter().map(|p| p.project.clone()).collect(), files: w.files, roots };
     Ok((report, data))
 }
 
 /// Run one scan in the single scan slot and remember its result for search, recent files and the
 /// project checks. Used by the Scan button, a profile's scan and the scheduler.
-async fn scan_into_state(
-    roots: Vec<PathBuf>,
-    scan_state: &ScanState,
-    known: &KnownProjects,
-    last: &LastScan,
-) -> Result<ScanReport, String> {
+async fn scan_into_state(roots: Vec<PathBuf>, scan_state: &ScanState, known: &KnownProjects, last: &LastScan) -> Result<ScanReport, String> {
     // One scan at a time: a second click must not start a competing scan.
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is already running.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is already running.")?;
     let ctl2 = Arc::clone(&ctl);
     let result = tauri::async_runtime::spawn_blocking(move || run_scan(roots, &ctl2)).await;
-    // Always free the slot, even if the worker panicked.
-    *scan_state.0.lock().unwrap() = None;
     let (report, data) = result.map_err(|e| e.to_string())??;
-    *known.0.lock().unwrap() = report.projects.iter().map(|p| p.project.path.clone()).collect();
-    *last.0.lock().unwrap() = Some(Arc::new(data));
+    *known.0.lock_ok() = report.projects.iter().map(|p| p.project.path.clone()).collect();
+    *last.0.lock_ok() = Some(Arc::new(data));
     Ok(report)
 }
 
@@ -269,21 +283,19 @@ fn project_open(path: String, opener: String, known: tauri::State<'_, KnownProje
 #[tauri::command]
 async fn project_changes(path: String, known: tauri::State<'_, KnownProjects>) -> Result<Changes, String> {
     let project = known_project(&known, &path)?;
-    tauri::async_runtime::spawn_blocking(move || check_changes(&project))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || check_changes(&project)).await.map_err(|e| e.to_string())?
 }
 
 /// Latest counters of the running scan (cheap; the UI polls this).
 #[tauri::command]
 fn scan_progress(state: tauri::State<'_, ScanState>) -> Option<Progress> {
-    state.0.lock().unwrap().as_ref().map(|c| c.snapshot())
+    state.0.lock_ok().as_ref().map(|c| c.snapshot())
 }
 
 /// Ask the running scan to stop. Safe to call when nothing is running.
 #[tauri::command]
 fn scan_cancel(state: tauri::State<'_, ScanState>) {
-    if let Some(c) = state.0.lock().unwrap().as_ref() {
+    if let Some(c) = state.0.lock_ok().as_ref() {
         c.cancel();
     }
 }
@@ -305,10 +317,7 @@ fn to_paths(v: Vec<String>) -> Vec<PathBuf> {
 /// Preview only: touches nothing.
 #[tauri::command]
 fn archive_preview(files: Vec<String>, roots: Vec<String>) -> ArchivePlan {
-    let roots: Vec<PathBuf> = to_paths(roots)
-        .into_iter()
-        .filter_map(|r| nexus_core::canonicalize(&r).ok())
-        .collect();
+    let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
     plan_archive(&to_paths(files), &roots, &archive_root())
 }
 
@@ -316,10 +325,7 @@ fn archive_preview(files: Vec<String>, roots: Vec<String>) -> ArchivePlan {
 #[tauri::command]
 async fn archive_execute(files: Vec<String>, roots: Vec<String>) -> Result<ExecResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let roots: Vec<PathBuf> = to_paths(roots)
-            .into_iter()
-            .filter_map(|r| nexus_core::canonicalize(&r).ok())
-            .collect();
+        let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
         let archive = archive_root();
         let plan = plan_archive(&to_paths(files), &roots, &archive);
         if plan.moves.is_empty() {
@@ -347,20 +353,11 @@ struct HomeSummary {
 
 #[tauri::command]
 async fn home_summary(state: tauri::State<'_, MonitorState>) -> Result<HomeSummary, String> {
-    let m = state.monitor.lock().unwrap().as_ref().map(|m| m.status()).unwrap_or_default();
+    let m = state.monitor.lock_ok().as_ref().map(|m| m.status()).unwrap_or_default();
     let dir = archive_root();
     let d2 = dir.clone();
-    let archive = tauri::async_runtime::spawn_blocking(move || archive_summary(&d2))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(HomeSummary {
-        archive,
-        archive_dir: dir,
-        pending_files: m.pending,
-        pending_bytes: m.pending_bytes,
-        watching: m.watching.len(),
-        problems: m.problems,
-    })
+    let archive = tauri::async_runtime::spawn_blocking(move || archive_summary(&d2)).await.map_err(|e| e.to_string())?;
+    Ok(HomeSummary { archive, archive_dir: dir, pending_files: m.pending, pending_bytes: m.pending_bytes, watching: m.watching.len(), problems: m.problems })
 }
 
 #[tauri::command]
@@ -385,10 +382,7 @@ struct FileTime {
 #[tauri::command]
 async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTime>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let roots: Vec<PathBuf> = to_paths(roots)
-            .into_iter()
-            .filter_map(|r| nexus_core::canonicalize(&r).ok())
-            .collect();
+        let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
         files
             .into_iter()
             .map(|f| {
@@ -412,10 +406,7 @@ async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTi
 /// (On Windows the path goes into one Explorer argument inside quotes; a quote or a line break
 /// would let a crafted string add options. A name with a quote cannot exist on Windows anyway.)
 fn is_plain_path(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() < 32_768
-        && !s.chars().any(|c| c.is_control() || c == '"')
-        && std::path::Path::new(s).is_absolute()
+    !s.is_empty() && s.len() < 32_768 && !s.chars().any(|c| c.is_control() || c == '"') && std::path::Path::new(s).is_absolute()
 }
 
 /// Show a file in Finder (reveal, never open or run it).
@@ -505,7 +496,6 @@ async fn rules_apply() -> Result<ExecResult, String> {
     .map_err(|e| e.to_string())?
 }
 
-
 // ---------- v0.2: search, recent, pins, hygiene, compare, packs, updates ----------
 
 #[derive(Serialize)]
@@ -518,10 +508,7 @@ struct SearchResult {
 #[tauri::command(async)]
 fn search(query: String, last: tauri::State<'_, LastScan>) -> Result<SearchResult, String> {
     let d = last_scan(&last)?;
-    Ok(SearchResult {
-        files: search_files(&d.files, &query, 30),
-        projects: search_projects(&d.projects, &query, 8).into_iter().cloned().collect(),
-    })
+    Ok(SearchResult { files: search_files(&d.files, &query, 30), projects: search_projects(&d.projects, &query, 8).into_iter().cloned().collect() })
 }
 
 #[tauri::command(async)]
@@ -600,11 +587,7 @@ fn pins_remove(path: String) -> Result<Vec<PinView>, String> {
 fn pins_open(path: String) -> Result<(), String> {
     let p = load_pins(&pins_path());
     let want = nexus_core::platform::comparable(&PathBuf::from(&path));
-    let found = p
-        .paths
-        .iter()
-        .find(|x| nexus_core::platform::comparable(x) == want)
-        .ok_or_else(|| "That folder is not pinned.".to_string())?;
+    let found = p.paths.iter().find(|x| nexus_core::platform::comparable(x) == want).ok_or_else(|| "That folder is not pinned.".to_string())?;
     if !found.is_dir() {
         return Err("That folder no longer exists. It may have been moved, renamed or unplugged.".into());
     }
@@ -632,10 +615,7 @@ async fn hygiene(last: tauri::State<'_, LastScan>) -> Result<HygieneReport, Stri
         let git: Vec<&std::path::Path> = d.projects.iter().filter(|p| p.has_git).map(|p| p.path.as_path()).collect();
         HygieneReport {
             items: hygiene_all(&git),
-            unusual: unusual_repos(&d.projects, &home_dir())
-                .into_iter()
-                .map(|(path, why)| UnusualRepo { path, why })
-                .collect(),
+            unusual: unusual_repos(&d.projects, &home_dir()).into_iter().map(|(path, why)| UnusualRepo { path, why }).collect(),
         }
     })
     .await
@@ -710,7 +690,6 @@ fn disk_now() -> DiskStatus {
     disk_status(&home_dir())
 }
 
-
 // ---------- v0.3: settings, secret check, backup, images, restore, profiles ----------
 
 fn settings_path() -> PathBuf {
@@ -775,24 +754,15 @@ async fn secret_check(
     scan_state: tauri::State<'_, ScanState>,
 ) -> Result<LeakReport, String> {
     let settings = load_settings(&settings_path());
-    let consent = settings
-        .secret_scan_consent()
-        .ok_or_else(|| "The secret check is switched off. Turn it on first; it needs your confirmation.".to_string())?;
+    let consent =
+        settings.secret_scan_consent().ok_or_else(|| "The secret check is switched off. Turn it on first; it needs your confirmation.".to_string())?;
     let project = known_project(&known, &path)?;
     let d = last_scan(&last)?;
     let _busy = take_busy(&extras)?;
     // reuse the scan slot's cancel button for this check
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is running. Wait for it to finish.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let res = tauri::async_runtime::spawn_blocking(move || scan_project_for_secrets(&consent, &project, &d.files, &ctl2)).await;
-    *scan_state.0.lock().unwrap() = None;
     res.map_err(|e| e.to_string())?.map_err(|_| "cancelled".to_string())
 }
 
@@ -800,9 +770,7 @@ async fn secret_check(
 async fn backup_check_run(last: tauri::State<'_, LastScan>, extras: tauri::State<'_, Extras>) -> Result<Vec<BackupItem>, String> {
     let d = last_scan(&last)?;
     let _busy = take_busy(&extras)?;
-    tauri::async_runtime::spawn_blocking(move || backup_check(&d.projects, &d.files, &home_dir(), now_unix()))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || backup_check(&d.projects, &d.files, &home_dir(), now_unix())).await.map_err(|e| e.to_string())
 }
 
 /// Look for similar pictures among the last scan's files.
@@ -815,14 +783,7 @@ async fn images_find(
 ) -> Result<ImageReport, String> {
     let d = last_scan(&last)?;
     let _busy = take_busy(&extras)?;
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is running. Wait for it to finish.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let dist = max_distance.unwrap_or(DEFAULT_MAX_DISTANCE);
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -832,10 +793,8 @@ async fn images_find(
         r
     })
     .await;
-    *scan_state.0.lock().unwrap() = None;
     res.map_err(|e| e.to_string())?.map_err(|_| "cancelled".to_string())
 }
-
 
 // ---------- v0.4: verify a copy, where did my file go, rebuildable folders ----------
 
@@ -865,17 +824,9 @@ async fn verify_folders(
         return Err("Choose both folders with the Choose buttons.".into());
     }
     let _busy = take_busy(&extras)?;
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is running. Wait for it to finish.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let res = tauri::async_runtime::spawn_blocking(move || verify_copy(&PathBuf::from(original), &PathBuf::from(copy), &ctl2)).await;
-    *scan_state.0.lock().unwrap() = None;
     res.map_err(|e| e.to_string())?
 }
 
@@ -897,44 +848,23 @@ async fn rebuildable_find(
 ) -> Result<RebuildableReport, String> {
     let d = last_scan(&last)?;
     let _busy = take_busy(&extras)?;
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is running. Wait for it to finish.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let (days, min_bytes) = (days.unwrap_or(90), min_mb.unwrap_or(50).saturating_mul(1024 * 1024)); // saturating: no number can overflow
     let res = tauri::async_runtime::spawn_blocking(move || find_rebuildable(&d.roots, now_unix(), days, min_bytes, &ctl2)).await;
-    *scan_state.0.lock().unwrap() = None;
     res.map_err(|e| e.to_string())?
 }
-
 
 // ---------- v0.5: tidy-up list and the disk map ----------
 
 /// Empty folders, empty files and broken links inside the folders of the LAST scan.
 #[tauri::command]
-async fn tidy_find(
-    last: tauri::State<'_, LastScan>,
-    extras: tauri::State<'_, Extras>,
-    scan_state: tauri::State<'_, ScanState>,
-) -> Result<TidyReport, String> {
+async fn tidy_find(last: tauri::State<'_, LastScan>, extras: tauri::State<'_, Extras>, scan_state: tauri::State<'_, ScanState>) -> Result<TidyReport, String> {
     let d = last_scan(&last)?;
     let _busy = take_busy(&extras)?;
-    let ctl = Arc::new(ScanControl::new());
-    {
-        let mut slot = scan_state.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("A scan is running. Wait for it to finish.".into());
-        }
-        *slot = Some(Arc::clone(&ctl));
-    }
+    let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let res = tauri::async_runtime::spawn_blocking(move || find_tidy(&d.roots, &ctl2)).await;
-    *scan_state.0.lock().unwrap() = None;
     res.map_err(|e| e.to_string())?
 }
 
@@ -1060,9 +990,6 @@ async fn pick_folders() -> Vec<String> {
         .collect()
 }
 
-
-
-
 // ---------- app info ----------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1137,7 +1064,11 @@ enum CloseAction {
 }
 
 fn close_action(tray_available: bool) -> CloseAction {
-    if tray_available { CloseAction::Hide } else { CloseAction::Quit }
+    if tray_available {
+        CloseAction::Hide
+    } else {
+        CloseAction::Quit
+    }
 }
 
 /// The user's last choice, so a change of the OS theme can be re-applied without the page.
@@ -1180,12 +1111,8 @@ fn apply_native_theme(w: &dyn ThemeTarget, choice: &str) {
 
 /// Called by the UI whenever the theme choice changes.
 #[tauri::command]
-fn set_window_theme<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    state: tauri::State<'_, ThemeState>,
-    theme: String,
-) {
-    *state.0.lock().unwrap() = theme.clone();
+fn set_window_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, state: tauri::State<'_, ThemeState>, theme: String) {
+    *state.0.lock_ok() = theme.clone();
     apply_native_theme(&window, &theme);
 }
 
@@ -1202,7 +1129,7 @@ fn repaint_on_os_flip(saved_choice: &str, os: tauri::Theme) -> Option<tauri::win
 /// background, otherwise it keeps the old colour while the page has already switched.
 fn on_os_theme_changed<R: tauri::Runtime>(window: &tauri::Window<R>, os: tauri::Theme) {
     let app = window.app_handle();
-    let choice = app.state::<ThemeState>().0.lock().unwrap().clone();
+    let choice = app.state::<ThemeState>().0.lock_ok().clone();
     if let (Some(color), Some(w)) = (repaint_on_os_flip(&choice, os), app.get_webview_window(window.label())) {
         let _ = w.set_background_color(Some(color));
     }
@@ -1241,13 +1168,13 @@ fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tab: Option<&str>) {
 
 #[tauri::command]
 fn monitor_status(state: tauri::State<'_, MonitorState>) -> MonitorStatus {
-    state.monitor.lock().unwrap().as_ref().map(|m| m.status()).unwrap_or_default()
+    state.monitor.lock_ok().as_ref().map(|m| m.status()).unwrap_or_default()
 }
 
 /// Called by the UI after it saved rules or applied a plan, so the count updates at once.
 #[tauri::command]
 fn monitor_refresh(state: tauri::State<'_, MonitorState>) {
-    if let Some(m) = state.monitor.lock().unwrap().as_ref() {
+    if let Some(m) = state.monitor.lock_ok().as_ref() {
         m.refresh();
     }
 }
@@ -1275,10 +1202,8 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open NEXUS", true, None::<&str>)?;
     let review = MenuItem::with_id(app, "review", "Review and organize…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit NEXUS", true, Some("CmdOrCtrl+Q"))?;
-    let menu = Menu::with_items(
-        app,
-        &[&status_item, &disk_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit],
-    )?;
+    let menu =
+        Menu::with_items(app, &[&status_item, &disk_item, &PredefinedMenuItem::separator(app)?, &review, &open, &PredefinedMenuItem::separator(app)?, &quit])?;
 
     let builder = TrayIconBuilder::with_id("nexus");
     // macOS: a black "template" image that the menu bar tints for light and dark. Windows and
@@ -1302,21 +1227,16 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 
     // The monitor thread updates the menu text and tooltip when the count changes.
     let (status_item2, tray2, h2) = (status_item.clone(), tray.clone(), handle.clone());
-    let monitor = Monitor::start(
-        rules_path(),
-        Duration::from_millis(1500),
-        Duration::from_secs(15 * 60),
-        move |st| {
-            let (line, tip) = tray_text(st);
-            let _ = status_item2.set_text(line);
-            let _ = tray2.set_tooltip(Some(tip));
-            // macOS shows a short text next to the icon; nothing when there is nothing to do.
-            #[cfg(target_os = "macos")]
-            let _ = tray2.set_title(if st.pending > 0 && st.problems.is_empty() { Some(st.pending.to_string()) } else { None });
-            let _ = h2.emit("nexus:monitor", st.clone());
-        },
-    );
-    *handle.state::<MonitorState>().monitor.lock().unwrap() = Some(monitor);
+    let monitor = Monitor::start(rules_path(), Duration::from_millis(1500), Duration::from_secs(15 * 60), move |st| {
+        let (line, tip) = tray_text(st);
+        let _ = status_item2.set_text(line);
+        let _ = tray2.set_tooltip(Some(tip));
+        // macOS shows a short text next to the icon; nothing when there is nothing to do.
+        #[cfg(target_os = "macos")]
+        let _ = tray2.set_title(if st.pending > 0 && st.problems.is_empty() { Some(st.pending.to_string()) } else { None });
+        let _ = h2.emit("nexus:monitor", st.clone());
+    });
+    *handle.state::<MonitorState>().monitor.lock_ok() = Some(monitor);
 
     // Disk space: checked now and then every 10 minutes, shown in the menu and the tooltip.
     let (disk_item2, tray3) = (disk_item.clone(), tray.clone());
@@ -1328,7 +1248,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     });
     Ok(())
 }
-
 
 // ---------- scheduled re-scans and the weekly summary ----------
 
@@ -1360,26 +1279,18 @@ fn scheduled_result_take(
     known: tauri::State<'_, KnownProjects>,
     last: tauri::State<'_, LastScan>,
 ) -> Option<ScheduledView> {
-    let r = sched.0.lock().unwrap().take()?;
-    *known.0.lock().unwrap() = r.report.projects.iter().map(|p| p.project.path.clone()).collect();
-    *last.0.lock().unwrap() = Some(r.data);
+    let r = sched.0.lock_ok().take()?;
+    *known.0.lock_ok() = r.report.projects.iter().map(|p| p.project.path.clone()).collect();
+    *last.0.lock_ok() = Some(r.data);
     Some(ScheduledView { profile: r.profile, at: r.at, report: r.report })
 }
 
 /// What the weekly summary says, from a scan's results. `pending` is the files waiting for rules.
 fn summary_facts_from(report: &ScanReport, data: &ScanData, pending: usize, now: i64) -> SummaryFacts {
-    let at_risk = backup_check(&data.projects, &data.files, &home_dir(), now)
-        .iter()
-        .filter(|i| i.risk == Risk::AtRisk)
-        .count();
+    let at_risk = backup_check(&data.projects, &data.files, &home_dir(), now).iter().filter(|i| i.risk == Risk::AtRisk).count();
     SummaryFacts {
         projects_at_risk: at_risk,
-        reclaimable_bytes: report
-            .duplicates
-            .groups
-            .iter()
-            .filter(|g| !g.noise)
-            .fold(0u64, |a, g| a.saturating_add(g.wasted_bytes)),
+        reclaimable_bytes: report.duplicates.groups.iter().filter(|g| !g.noise).fold(0u64, |a, g| a.saturating_add(g.wasted_bytes)),
         new_large_files: report.changes.new_large.len(),
         rules_waiting: pending,
         disk_low: matches!(report.disk.level, DiskLevel::Low | DiskLevel::Critical),
@@ -1408,26 +1319,18 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
         let present: Vec<String> = p.folders.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
         // Mark it before and whatever happens, so an unplugged drive is retried at the next
         // interval, not every minute.
-        let busy = app.state::<ScanState>().0.lock().unwrap().is_some();
+        let busy = app.state::<ScanState>().0.lock_ok().is_some();
         if busy {
             return Tick::Busy;
         }
         let _ = update_profiles(&profiles_path(), |p| mark_scanned(p, &name, now));
         let Ok(roots) = canonical_roots(&present) else { return Tick::Scanned(name) };
-        let ctl = Arc::new(ScanControl::new());
-        {
-            let st = app.state::<ScanState>();
-            let mut slot = st.0.lock().unwrap();
-            if slot.is_some() {
-                return Tick::Busy;
-            }
-            *slot = Some(Arc::clone(&ctl));
-        }
+        let st = app.state::<ScanState>();
+        let Ok((slot, ctl)) = claim_slot(&st.0, "busy") else { return Tick::Busy };
         let res = run_scan(roots, &ctl);
-        *app.state::<ScanState>().0.lock().unwrap() = None;
+        drop(slot);
         if let Ok((report, data)) = res {
-            *app.state::<Scheduled>().0.lock().unwrap() =
-                Some(ScheduledResult { profile: name.clone(), at: now, report, data: Arc::new(data) });
+            *app.state::<Scheduled>().0.lock_ok() = Some(ScheduledResult { profile: name.clone(), at: now, report, data: Arc::new(data) });
             // Tell an open window there is a result waiting (it takes it only if it has nothing loaded).
             let _ = app.emit("nexus:scheduled", name.clone());
         }
@@ -1439,12 +1342,12 @@ fn scheduler_tick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, now: i64, notify
     if !summary_due(settings.weekly_summary_enabled, settings.last_summary_week, now) {
         return Tick::Idle;
     }
-    let pending = app.state::<MonitorState>().monitor.lock().unwrap().as_ref().map(|m| m.status().pending).unwrap_or(0);
+    let pending = app.state::<MonitorState>().monitor.lock_ok().as_ref().map(|m| m.status().pending).unwrap_or(0);
     let facts = {
         let sched = app.state::<Scheduled>();
-        let held = sched.0.lock().unwrap();
+        let held = sched.0.lock_ok();
         let last = app.state::<LastScan>();
-        let last_data = last.0.lock().unwrap().clone();
+        let last_data = last.0.lock_ok().clone();
         match (&*held, last_data) {
             (Some(r), _) => summary_facts_from(&r.report, &r.data, pending, now),
             // no ScanReport is kept for a manual scan, so use what is cheap and true without one
@@ -1487,9 +1390,65 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         .manage(ThemeState::default())
         .manage(TrayState::default())
         .invoke_handler(tauri::generate_handler![
-            monitor_status, monitor_refresh, autostart_get, autostart_set, set_window_theme, app_info,
-            scan, scan_progress, scan_cancel, project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_pick, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, tidy_find, disk_map_get, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, pick_folders, archive_preview, archive_execute, archive_batches, archive_undo,
-            reveal_in_finder, file_times, rules_get, rules_save, rules_add_examples, rules_preview, rules_apply
+            monitor_status,
+            monitor_refresh,
+            autostart_get,
+            autostart_set,
+            set_window_theme,
+            app_info,
+            scan,
+            scan_progress,
+            scan_cancel,
+            project_open,
+            project_changes,
+            home_summary,
+            search,
+            recent,
+            reveal_known,
+            pins_get,
+            pins_add_pick,
+            pins_add_project,
+            pins_remove,
+            pins_open,
+            hygiene,
+            compare,
+            packs_list,
+            packs_add,
+            downloads_tidyup_add,
+            archive_overview_get,
+            update_check,
+            update_open_page,
+            disk_now,
+            settings_get,
+            settings_set_summary,
+            settings_set_secret_scan,
+            secret_check,
+            backup_check_run,
+            images_find,
+            pick_folder,
+            verify_folders,
+            archive_find,
+            rebuildable_find,
+            tidy_find,
+            disk_map_get,
+            archive_undo_file,
+            profiles_get,
+            profiles_save,
+            profiles_delete,
+            profiles_scan,
+            scheduled_result_take,
+            pick_folders,
+            archive_preview,
+            archive_execute,
+            archive_batches,
+            archive_undo,
+            reveal_in_finder,
+            file_times,
+            rules_get,
+            rules_save,
+            rules_add_examples,
+            rules_preview,
+            rules_apply
         ])
 }
 
@@ -1498,10 +1457,7 @@ fn main() {
         // A second launch (Dock click, login item, `open`) shows the running app instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--background"]),
-        ))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .setup(|app| {
             // Scheduled re-scans and the weekly summary: one background pass a minute, starting a
             // little after launch so startup is not slowed. It only ever READS (a scan moves
@@ -1575,18 +1531,67 @@ mod tests {
             .manage(MonitorState::default())
             .manage(ThemeState::default())
             .invoke_handler(tauri::generate_handler![
-                monitor_status, monitor_refresh, set_window_theme, app_info,
-                project_open, project_changes, home_summary, search, recent, reveal_known, pins_get, pins_add_project, pins_remove, pins_open, hygiene, compare, packs_list, packs_add, downloads_tidyup_add, archive_overview_get, update_check, update_open_page, disk_now, settings_get, settings_set_summary, settings_set_secret_scan, secret_check, backup_check_run, images_find, pick_folder, verify_folders, archive_find, rebuildable_find, tidy_find, disk_map_get, archive_undo_file, profiles_get, profiles_save, profiles_delete, profiles_scan, scheduled_result_take, scan, scan_progress, scan_cancel, archive_preview, archive_execute,
-                archive_batches, archive_undo, reveal_in_finder, file_times, rules_get, rules_save,
-                rules_add_examples, rules_preview, rules_apply
+                monitor_status,
+                monitor_refresh,
+                set_window_theme,
+                app_info,
+                project_open,
+                project_changes,
+                home_summary,
+                search,
+                recent,
+                reveal_known,
+                pins_get,
+                pins_add_project,
+                pins_remove,
+                pins_open,
+                hygiene,
+                compare,
+                packs_list,
+                packs_add,
+                downloads_tidyup_add,
+                archive_overview_get,
+                update_check,
+                update_open_page,
+                disk_now,
+                settings_get,
+                settings_set_summary,
+                settings_set_secret_scan,
+                secret_check,
+                backup_check_run,
+                images_find,
+                pick_folder,
+                verify_folders,
+                archive_find,
+                rebuildable_find,
+                tidy_find,
+                disk_map_get,
+                archive_undo_file,
+                profiles_get,
+                profiles_save,
+                profiles_delete,
+                profiles_scan,
+                scheduled_result_take,
+                scan,
+                scan_progress,
+                scan_cancel,
+                archive_preview,
+                archive_execute,
+                archive_batches,
+                archive_undo,
+                reveal_in_finder,
+                file_times,
+                rules_get,
+                rules_save,
+                rules_add_examples,
+                rules_preview,
+                rules_apply
             ]);
         b.build(mock_context(noop_assets())).expect("build app")
     }
 
     fn call(app: &tauri::App<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
-        let w = app.get_webview_window("main").unwrap_or_else(|| {
-            WebviewWindowBuilder::new(app, "main", Default::default()).build().unwrap()
-        });
+        let w = app.get_webview_window("main").unwrap_or_else(|| WebviewWindowBuilder::new(app, "main", Default::default()).build().unwrap());
         tauri::test::get_ipc_response(
             &w,
             InvokeRequest {
@@ -1596,13 +1601,7 @@ mod tests {
                 // The app's own origin. On Windows (and Android) Tauri serves the frontend from
                 // http://tauri.localhost; any other URL is treated as a remote page, which is
                 // refused with "Plugin not found" and never reaches the app's commands.
-                url: if cfg!(any(windows, target_os = "android")) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
+                url: if cfg!(any(windows, target_os = "android")) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(body),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
@@ -1625,8 +1624,7 @@ mod tests {
         let app = app();
         let r = call(&app, "scan", json!({ "paths": [d.path()] })).expect("scan ok");
         // Same field names as app/src/types.ts ScanReport:
-        for k in ["files_scanned", "walk_ms", "hash_ms", "duplicates", "duplicate_folders",
-                  "roots", "similar", "projects", "secret_name_warnings"] {
+        for k in ["files_scanned", "walk_ms", "hash_ms", "duplicates", "duplicate_folders", "roots", "similar", "projects", "secret_name_warnings"] {
             assert!(r.get(k).is_some(), "missing `{k}` in scan result: {r}");
         }
         let g = &r["duplicates"]["groups"][0];
@@ -2024,11 +2022,26 @@ mod tests {
     fn verify_folders_compares_two_folders_through_the_interface_and_rejects_bad_input() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap();
-        write(&root, "o/a.txt", b"1"); write(&root, "c/a.txt", b"1");
+        write(&root, "o/a.txt", b"1");
+        write(&root, "c/a.txt", b"1");
         write(&root, "o/only.txt", b"2");
         let app = app();
         let r = call(&app, "verify_folders", json!({ "original": root.join("o"), "copy": root.join("c") })).unwrap();
-        for k in ["original", "copy", "files_in_original", "files_in_copy", "same", "missing", "different", "extra", "unchecked", "unreadable_folders", "identical", "incomplete", "truncated"] {
+        for k in [
+            "original",
+            "copy",
+            "files_in_original",
+            "files_in_copy",
+            "same",
+            "missing",
+            "different",
+            "extra",
+            "unchecked",
+            "unreadable_folders",
+            "identical",
+            "incomplete",
+            "truncated",
+        ] {
             assert!(r.get(k).is_some(), "missing `{k}`: {r}");
         }
         assert_eq!(r["identical"], false);
@@ -2054,7 +2067,8 @@ mod tests {
     fn verify_folders_waits_while_a_scan_or_another_check_runs_and_never_runs_two_at_once() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap();
-        write(&root, "o/a.txt", b"1"); write(&root, "c/a.txt", b"1");
+        write(&root, "o/a.txt", b"1");
+        write(&root, "c/a.txt", b"1");
         let app = app();
         let args = json!({ "original": root.join("o"), "copy": root.join("c") });
         *app.state::<ScanState>().0.lock().unwrap() = Some(Arc::new(ScanControl::new()));
@@ -2072,7 +2086,10 @@ mod tests {
     fn verify_can_be_cancelled_with_the_same_cancel_button_as_a_scan() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap();
-        for i in 0..400 { write(&root, &format!("o/f{i}.bin"), &[7u8; 300_000]); write(&root, &format!("c/f{i}.bin"), &[7u8; 300_000]); }
+        for i in 0..400 {
+            write(&root, &format!("o/f{i}.bin"), &[7u8; 300_000]);
+            write(&root, &format!("c/f{i}.bin"), &[7u8; 300_000]);
+        }
         let app = app();
         let ctl_slot = app.state::<ScanState>().0.lock().unwrap().is_none();
         assert!(ctl_slot);
@@ -2105,7 +2122,8 @@ mod tests {
     fn archive_find_answers_from_the_journals_and_what_it_names_can_be_restored() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        write(&root, "Budget 2025.xlsx", b"b"); write(&root, "notes.txt", b"n");
+        write(&root, "Budget 2025.xlsx", b"b");
+        write(&root, "notes.txt", b"n");
         let app = app();
         assert_eq!(call(&app, "archive_find", json!({ "query": "budget" })).unwrap(), json!([]), "nothing archived yet");
         call(&app, "archive_execute", json!({ "files": [root.join("Budget 2025.xlsx")], "roots": [&root] })).unwrap();
@@ -2124,7 +2142,10 @@ mod tests {
         assert_eq!(call(&app, "archive_find", json!({ "query": "" })).unwrap(), json!([]));
         assert!(call(&app, "archive_find", json!({ "query": "x", "limit": 999999 })).is_ok());
         // the limit the interface asks for is honoured (more files than the limit, so it is visible)
-        write(&root, "many/m1.txt", b"1"); write(&root, "many/m2.txt", b"2"); write(&root, "many/m3.txt", b"3"); write(&root, "many/m4.txt", b"4");
+        write(&root, "many/m1.txt", b"1");
+        write(&root, "many/m2.txt", b"2");
+        write(&root, "many/m3.txt", b"3");
+        write(&root, "many/m4.txt", b"4");
         let files: Vec<_> = (1..=4).map(|i| root.join(format!("many/m{i}.txt"))).collect();
         call(&app, "archive_execute", json!({ "files": files, "roots": [&root] })).unwrap();
         assert_eq!(call(&app, "archive_find", json!({ "query": "m", "limit": 2 })).unwrap().as_array().unwrap().len(), 2);
@@ -2136,14 +2157,19 @@ mod tests {
     fn rebuildable_find_works_only_inside_the_last_scan_and_never_deletes() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        write(&root, "old/package.json", b"{}"); write(&root, "old/node_modules/x/i.js", &[1u8; 5000]);
+        write(&root, "old/package.json", b"{}");
+        write(&root, "old/node_modules/x/i.js", &[1u8; 5000]);
         let t = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
-        for f in ["old/package.json", "old/node_modules/x/i.js"] { std::fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(t).unwrap(); }
+        for f in ["old/package.json", "old/node_modules/x/i.js"] {
+            std::fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(t).unwrap();
+        }
         let app = app();
         assert!(call(&app, "rebuildable_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
         call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         let r = call(&app, "rebuildable_find", json!({ "days": 90, "minMb": 0 })).unwrap();
-        for k in ["items", "total_bytes", "unreadable_folders", "age_unknown", "truncated"] { assert!(r.get(k).is_some(), "missing `{k}`: {r}"); }
+        for k in ["items", "total_bytes", "unreadable_folders", "age_unknown", "truncated"] {
+            assert!(r.get(k).is_some(), "missing `{k}`: {r}");
+        }
         assert_eq!(r["items"][0]["kind"], "node_modules");
         assert!(r["items"][0]["regenerate"].as_str().unwrap().contains("npm"));
         assert!(root.join("old/node_modules/x/i.js").exists(), "listing must never remove anything");
@@ -2188,7 +2214,9 @@ mod tests {
                 while let Some(n) = lines.peek() {
                     sig = n.to_string();
                     lines.next();
-                    if sig.contains("fn ") { break; }
+                    if sig.contains("fn ") {
+                        break;
+                    }
                 }
                 let name = sig.split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or("").trim().to_string();
                 if !name.is_empty() && !registered_names(prod).iter().any(|t| *t == name) {
@@ -2204,14 +2232,21 @@ mod tests {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
         std::fs::create_dir_all(root.join("empty/inner")).unwrap();
-        write(&root, "zero.txt", b""); write(&root, "ok/f.txt", b"data");
+        write(&root, "zero.txt", b"");
+        write(&root, "ok/f.txt", b"data");
         let app = app();
         assert!(call(&app, "tidy_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
         call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         let r = call(&app, "tidy_find", json!({})).unwrap();
-        for k in ["items", "empty_folders", "zero_byte_files", "broken_links", "unreadable_folders", "truncated"] { assert!(r.get(k).is_some(), "missing `{k}`: {r}"); }
+        for k in ["items", "empty_folders", "zero_byte_files", "broken_links", "unreadable_folders", "truncated"] {
+            assert!(r.get(k).is_some(), "missing `{k}`: {r}");
+        }
         assert_eq!((r["empty_folders"].as_u64(), r["zero_byte_files"].as_u64()), (Some(1), Some(1)), "{r}");
-        for it in r["items"].as_array().unwrap() { for k in ["path", "kind", "note"] { assert!(it.get(k).is_some(), "{it}"); } }
+        for it in r["items"].as_array().unwrap() {
+            for k in ["path", "kind", "note"] {
+                assert!(it.get(k).is_some(), "{it}");
+            }
+        }
         assert!(root.join("empty/inner").is_dir() && root.join("zero.txt").exists(), "listing must never remove anything");
         assert!(app.state::<ScanState>().0.lock().unwrap().is_none());
         // waits while a scan or another check runs
@@ -2229,13 +2264,17 @@ mod tests {
     fn disk_map_get_answers_from_the_last_scan_lays_out_the_boxes_and_refuses_other_folders() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        write(&root, "big/a.bin", &[1u8; 30_000]); write(&root, "big/deep/b.bin", &[1u8; 10_000]); write(&root, "small.txt", &[1u8; 1000]);
+        write(&root, "big/a.bin", &[1u8; 30_000]);
+        write(&root, "big/deep/b.bin", &[1u8; 10_000]);
+        write(&root, "small.txt", &[1u8; 1000]);
         let app = app();
         assert!(call(&app, "disk_map_get", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
         call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         // no folder given: the first scanned folder
         let m = call(&app, "disk_map_get", json!({})).unwrap();
-        for k in ["folder", "total_bytes", "total_files", "entries", "other_bytes", "other_count", "boxes", "roots"] { assert!(m.get(k).is_some(), "missing `{k}`: {m}"); }
+        for k in ["folder", "total_bytes", "total_files", "entries", "other_bytes", "other_count", "boxes", "roots"] {
+            assert!(m.get(k).is_some(), "missing `{k}`: {m}");
+        }
         assert_eq!(m["entries"][0]["name"], "big");
         assert_eq!(m["boxes"].as_array().unwrap().len(), m["entries"].as_array().unwrap().len(), "one box per entry");
         let area: f64 = m["boxes"].as_array().unwrap().iter().map(|b| b["w"].as_f64().unwrap() * b["h"].as_f64().unwrap()).sum();
@@ -2353,7 +2392,9 @@ mod tests {
         call(&app, "rules_save", json!({ "rules": [pdf_rule(&root.join("W"), &root.join("X"), true)] })).unwrap();
         let m = Monitor::start(rules_path(), Duration::from_millis(50), Duration::from_secs(3600), |_| {});
         let t0 = Instant::now();
-        while m.status().pending == 0 && t0.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(20)); }
+        while m.status().pending == 0 && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         *app.state::<MonitorState>().monitor.lock().unwrap() = Some(m);
         let next_week = now + 8 * 86_400;
         assert_eq!(scheduler_tick(&h, next_week, &notify), Tick::SummarySent);
@@ -2438,6 +2479,46 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_while_holding_a_lock_does_not_break_later_commands() {
+        let (_g, d, _r) = data_env();
+        let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+        write(&root, "proj/package.json", b"{}");
+        let app = app();
+        // poison the scan slot, the last-scan state and the busy flag, as a panicking worker would
+        let h = app.handle().clone();
+        let _ = std::thread::spawn(move || {
+            let (sa, sb, sc) = (h.state::<ScanState>(), h.state::<LastScan>(), h.state::<Extras>());
+            let _a = sa.0.lock().unwrap();
+            let _b = sb.0.lock().unwrap();
+            let _c = sc.busy.lock().unwrap();
+            panic!("worker died while holding the locks");
+        })
+        .join();
+        assert!(app.state::<ScanState>().0.is_poisoned() && app.state::<LastScan>().0.is_poisoned(), "the test must really poison them");
+        // every later command still answers
+        assert!(call(&app, "scan", json!({ "paths": [&root] })).is_ok());
+        assert!(call(&app, "tidy_find", json!({})).is_ok());
+        assert!(app.state::<ScanState>().0.lock_ok().is_none());
+    }
+
+    #[test]
+    fn the_scan_slot_is_freed_when_the_holder_panics_or_returns_early() {
+        let slot: Mutex<Option<Arc<ScanControl>>> = Mutex::new(None);
+        {
+            let (_g, _c) = claim_slot(&slot, "busy").unwrap();
+            assert_eq!(claim_slot(&slot, "busy now").err().as_deref(), Some("busy now"), "a second claim is refused");
+        }
+        assert!(slot.lock_ok().is_none(), "freed on normal exit");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = claim_slot(&slot, "busy").unwrap();
+            panic!("worker panicked");
+        }));
+        assert!(r.is_err());
+        assert!(slot.lock_ok().is_none(), "freed even when the holder panicked");
+        assert!(claim_slot(&slot, "busy").is_ok(), "and a new claim works");
+    }
+
+    #[test]
     fn a_cancelled_or_failed_heavy_check_frees_the_scan_slot() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
@@ -2516,7 +2597,9 @@ mod tests {
         call(&app, "profiles_save", json!({ "name": "Work", "folders": [root.join("w")], "schedule": "daily" })).unwrap();
         assert_eq!(scheduler_tick(&h, now_unix(), &|_, _| {}), Tick::Scanned("Work".into()));
         let t0 = Instant::now();
-        while got.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(10)); }
+        while got.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(got.lock().unwrap().as_slice(), ["\"Work\""], "the window was not told");
         // a scan that produced nothing (the drive was unplugged) tells nobody
         got.lock().unwrap().clear();
@@ -2551,20 +2634,46 @@ mod tests {
         write(&root, "proj/a.txt", b"hello");
         let app = app();
         let nasty = [
-            json!(""), json!(" "), json!("\u{0}"), json!("../../../../etc/passwd"), json!("C:\\nexus-test-no-such-folder\\x"), json!("\\\\?\\C:\\x"),
-            json!("\u{202e}evil"), json!("a".repeat(70_000)), json!("😀/😀"), json!("~"), json!("$HOME"), json!("`id`; rm -rf /"), json!("\n\r"),
+            json!(""),
+            json!(" "),
+            json!("\u{0}"),
+            json!("../../../../etc/passwd"),
+            json!("C:\\nexus-test-no-such-folder\\x"),
+            json!("\\\\?\\C:\\x"),
+            json!("\u{202e}evil"),
+            json!("a".repeat(70_000)),
+            json!("😀/😀"),
+            json!("~"),
+            json!("$HOME"),
+            json!("`id`; rm -rf /"),
+            json!("\n\r"),
         ];
         let string_cmds = [
-            ("project_open", "path"), ("project_changes", "path"), ("reveal_known", "path"), ("reveal_in_finder", "path"), ("pins_open", "path"),
-            ("pins_remove", "path"), ("pins_add_project", "path"), ("secret_check", "path"), ("search", "query"), ("profiles_delete", "name"),
-            ("profiles_scan", "name"), ("packs_add", "id"), ("archive_undo", "batchId"), ("archive_undo_file", "batchId"),
+            ("project_open", "path"),
+            ("project_changes", "path"),
+            ("reveal_known", "path"),
+            ("reveal_in_finder", "path"),
+            ("pins_open", "path"),
+            ("pins_remove", "path"),
+            ("pins_add_project", "path"),
+            ("secret_check", "path"),
+            ("search", "query"),
+            ("profiles_delete", "name"),
+            ("profiles_scan", "name"),
+            ("packs_add", "id"),
+            ("archive_undo", "batchId"),
+            ("archive_undo_file", "batchId"),
         ];
         for phase in 0..2 {
             for (cmd, key) in string_cmds {
                 for v in &nasty {
                     let mut body = json!({ key: v });
-                    if cmd == "project_open" { body["opener"] = v.clone(); }
-                    if cmd == "archive_undo_file" { body["original"] = v.clone(); }
+                    if cmd == "project_open" {
+                        body["opener"] = v.clone();
+                    }
+                    if cmd == "archive_undo_file" {
+                        body["original"] = v.clone();
+                    }
                     let _ = answers(&app, cmd, body);
                 }
             }
@@ -2576,21 +2685,43 @@ mod tests {
                 let _ = answers(&app, "archive_execute", json!({ "files": [v], "roots": [v] }));
                 let _ = answers(&app, "file_times", json!({ "files": [v], "roots": [v] }));
             }
-            for days in [json!(0), json!(u32::MAX), json!(-1), json!("x")] { let _ = answers(&app, "recent", json!({ "days": days })); }
-            for dist in [json!(0), json!(u32::MAX), json!(-3), json!("far")] { let _ = answers(&app, "images_find", json!({ "maxDistance": dist })); }
+            for days in [json!(0), json!(u32::MAX), json!(-1), json!("x")] {
+                let _ = answers(&app, "recent", json!({ "days": days }));
+            }
+            for dist in [json!(0), json!(u32::MAX), json!(-3), json!("far")] {
+                let _ = answers(&app, "images_find", json!({ "maxDistance": dist }));
+            }
             for v in &nasty {
                 let _ = answers(&app, "verify_folders", json!({ "original": v, "copy": v }));
                 let _ = answers(&app, "archive_find", json!({ "query": v }));
                 let _ = answers(&app, "pick_folder", json!({ "purpose": v }));
             }
-            for v in &nasty { let _ = answers(&app, "disk_map_get", json!({ "folder": v })); }
+            for v in &nasty {
+                let _ = answers(&app, "disk_map_get", json!({ "folder": v }));
+            }
             let _ = answers(&app, "tidy_find", json!({}));
             for n in [json!(0), json!(u32::MAX), json!(-1), json!("x"), json!(u64::MAX)] {
                 let _ = answers(&app, "rebuildable_find", json!({ "days": n, "minMb": n }));
                 let _ = answers(&app, "archive_find", json!({ "query": "a", "limit": n }));
             }
-            for c in ["hygiene", "backup_check_run", "home_summary", "settings_get", "pins_get", "packs_list", "profiles_get", "archive_overview_get",
-                      "archive_batches", "disk_now", "monitor_status", "scan_progress", "scan_cancel", "scheduled_result_take", "rules_get", "rules_preview"] {
+            for c in [
+                "hygiene",
+                "backup_check_run",
+                "home_summary",
+                "settings_get",
+                "pins_get",
+                "packs_list",
+                "profiles_get",
+                "archive_overview_get",
+                "archive_batches",
+                "disk_now",
+                "monitor_status",
+                "scan_progress",
+                "scan_cancel",
+                "scheduled_result_take",
+                "rules_get",
+                "rules_preview",
+            ] {
                 let _ = answers(&app, c, json!({}));
             }
             if phase == 0 {
@@ -2607,10 +2738,19 @@ mod tests {
         let (_g, _d, _r) = data_env();
         let app = app();
         for (cmd, body) in [
-            ("scan", json!({})), ("scan", json!({ "paths": "not-a-list" })), ("scan", json!({ "paths": [1, 2] })), ("scan", json!(null)),
-            ("search", json!({ "query": 5 })), ("search", json!({})), ("profiles_save", json!({ "name": "x" })), ("profiles_save", json!({ "name": "x", "folders": [], "schedule": 7 })),
-            ("settings_set_summary", json!({ "enabled": "yes" })), ("settings_set_secret_scan", json!({})), ("archive_undo", json!({ "batchId": [] })),
-            ("archive_execute", json!({ "files": "x" })), ("nonexistent_command", json!({})),
+            ("scan", json!({})),
+            ("scan", json!({ "paths": "not-a-list" })),
+            ("scan", json!({ "paths": [1, 2] })),
+            ("scan", json!(null)),
+            ("search", json!({ "query": 5 })),
+            ("search", json!({})),
+            ("profiles_save", json!({ "name": "x" })),
+            ("profiles_save", json!({ "name": "x", "folders": [], "schedule": 7 })),
+            ("settings_set_summary", json!({ "enabled": "yes" })),
+            ("settings_set_secret_scan", json!({})),
+            ("archive_undo", json!({ "batchId": [] })),
+            ("archive_execute", json!({ "files": "x" })),
+            ("nonexistent_command", json!({})),
         ] {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&app, cmd, body.clone())));
             assert!(matches!(r, Ok(Err(_))), "{cmd} {body}: should be a plain error, got {r:?}");
@@ -2622,7 +2762,10 @@ mod tests {
         // The mock app cannot be shared between threads, so exercise what the commands call.
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        for i in 0..40 { write(&root, &format!("p{i}/package.json"), b"{}"); write(&root, &format!("p{i}/f.txt"), b"x"); }
+        for i in 0..40 {
+            write(&root, &format!("p{i}/package.json"), b"{}");
+            write(&root, &format!("p{i}/f.txt"), b"x");
+        }
         let data = Arc::new(run_scan(vec![root.clone()], &Arc::new(ScanControl::new())).unwrap().1);
         let t0 = Instant::now();
         std::thread::scope(|s| {
@@ -2633,7 +2776,9 @@ mod tests {
                         let _ = search_files(&data.files, &format!("p{}", (n + k) % 40), 30);
                         let _ = recent_files_in(&data.files, &data.roots, now_unix(), 30, 30);
                         let _ = update_settings(&settings_path(), |s| s.weekly_summary_enabled = k % 2 == 0);
-                        let _ = update_profiles(&profiles_path(), |p| { let _ = upsert_profile(p, &format!("P{n}"), std::slice::from_ref(&root), Schedule::Off); });
+                        let _ = update_profiles(&profiles_path(), |p| {
+                            let _ = upsert_profile(p, &format!("P{n}"), std::slice::from_ref(&root), Schedule::Off);
+                        });
                         let _ = load_profiles(&profiles_path());
                         let _ = backup_check(&data.projects, &data.files, &home_dir(), now_unix());
                         let _ = archive_summary(&archive_root());
@@ -2652,7 +2797,10 @@ mod tests {
     fn two_scans_started_together_run_one_and_refuse_the_other_politely() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        for i in 0..300 { write(&root, &format!("p{i}/package.json"), b"{}"); write(&root, &format!("p{i}/f.txt"), format!("{i}").as_bytes()); }
+        for i in 0..300 {
+            write(&root, &format!("p{i}/package.json"), b"{}");
+            write(&root, &format!("p{i}/f.txt"), format!("{i}").as_bytes());
+        }
         let app = Arc::new(Mutex::new(app()));
         // the mock app cannot be shared across threads, so take the scan slot the way a first
         // click would, then try a second click
@@ -2669,7 +2817,9 @@ mod tests {
     fn cancel_stops_a_running_scan_and_the_slot_is_free_afterwards() {
         let (_g, d, _r) = data_env();
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
-        for i in 0..4000 { write(&root, &format!("d{}/f{i}.txt", i % 40), format!("{i}").repeat(50).as_bytes()); }
+        for i in 0..4000 {
+            write(&root, &format!("d{}/f{i}.txt", i % 40), format!("{i}").repeat(50).as_bytes());
+        }
         // a cancel that arrives BEFORE the scan starts hashing must still stop it
         let ctl = Arc::new(ScanControl::new());
         ctl.cancel();
@@ -2679,7 +2829,9 @@ mod tests {
         assert!(run_scan(vec![root.clone()], &Arc::new(ScanControl::new())).is_ok());
         // cancelling with nothing running is harmless, repeatedly
         let app = app();
-        for _ in 0..5 { call(&app, "scan_cancel", json!({})).unwrap(); }
+        for _ in 0..5 {
+            call(&app, "scan_cancel", json!({})).unwrap();
+        }
         assert_eq!(call(&app, "scan_progress", json!({})).unwrap(), Value::Null);
     }
 
@@ -2690,7 +2842,9 @@ mod tests {
         write(&root, "proj/package.json", b"{}");
         // the assignment text is assembled at run time, so the source holds no password-looking literal
         let key = ["pass", "word"].concat();
-        for i in 0..200 { write(&root, &format!("proj/f{i}.txt"), format!("{key} = 'abc{i}xyz{i}'\n").as_bytes()); }
+        for i in 0..200 {
+            write(&root, &format!("proj/f{i}.txt"), format!("{key} = 'abc{i}xyz{i}'\n").as_bytes());
+        }
         let app = app();
         call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         confirm("yes");
@@ -2799,12 +2953,7 @@ mod tests {
         write(outside.path(), "secret.txt", b"keep me");
         let f = nexus_core::canonicalize(outside.path()).unwrap().join("secret.txt");
         let app = app();
-        let e = call(
-            &app,
-            "archive_execute",
-            json!({ "files": [f], "roots": [inside.path()] }),
-        )
-        .unwrap_err();
+        let e = call(&app, "archive_execute", json!({ "files": [f], "roots": [inside.path()] })).unwrap_err();
         assert!(e.to_string().contains("Nothing valid"), "{e}");
         assert!(f.exists());
     }
@@ -2820,12 +2969,7 @@ mod tests {
         let gone = nexus_core::canonicalize(inside.path()).unwrap().join("missing.txt");
         let app = app();
 
-        let r = call(
-            &app,
-            "file_times",
-            json!({ "files": [a, b, gone], "roots": [inside.path()] }),
-        )
-        .unwrap();
+        let r = call(&app, "file_times", json!({ "files": [a, b, gone], "roots": [inside.path()] })).unwrap();
         let rows = r.as_array().unwrap();
         assert_eq!(rows.len(), 3, "one row per requested file, in order");
         assert!(rows[0]["mtime"].as_i64().unwrap() > 1_500_000_000, "inside: a real date");
@@ -3106,9 +3250,7 @@ mod tests {
     fn the_os_flip_handler_runs_on_a_real_window_without_panicking() {
         let (_g, _d, _root) = rules_env();
         let app = app();
-        let w = app.get_webview_window("main").unwrap_or_else(|| {
-            WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap()
-        });
+        let w = app.get_webview_window("main").unwrap_or_else(|| WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap());
         for choice in ["dark", "light", "system"] {
             *app.state::<ThemeState>().0.lock().unwrap() = choice.to_string();
             on_os_theme_changed(&w.as_ref().window(), tauri::Theme::Dark);

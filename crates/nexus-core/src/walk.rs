@@ -62,9 +62,7 @@ impl Default for ScanOptions {
             "$RECYCLE.BIN",
             "System Volume Information",
         ];
-        Self {
-            excludes: excludes.iter().map(|s| s.to_string()).collect(),
-        }
+        Self { excludes: excludes.iter().map(|s| s.to_string()).collect() }
     }
 }
 
@@ -112,11 +110,7 @@ pub fn walk(roots: &[PathBuf], opts: &ScanOptions) -> WalkResult {
 
 /// Like `walk`, but reports progress and stops early (with `Err(Cancelled)`)
 /// when `ctl.cancel()` is called from another thread.
-pub fn walk_with(
-    roots: &[PathBuf],
-    opts: &ScanOptions,
-    ctl: &Arc<ScanControl>,
-) -> Result<WalkResult, Cancelled> {
+pub fn walk_with(roots: &[PathBuf], opts: &ScanOptions, ctl: &Arc<ScanControl>) -> Result<WalkResult, Cancelled> {
     ctl.set_phase(Phase::Walking);
     let mut out = WalkResult::default();
     let git_roots: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
@@ -163,12 +157,7 @@ pub fn walk_with(
                             if crate::platform::is_cloud_placeholder(&md, &name) {
                                 continue;
                             }
-                            let mtime = md
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                                .map(|d| d.as_secs() as i64)
-                                .unwrap_or(0);
+                            let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                             child.client_state = Some((md.len(), mtime, file_identity(&md)));
                         }
                     }
@@ -202,12 +191,7 @@ pub fn walk_with(
                 if !seen_paths.insert(entry.path()) {
                     continue; // already listed through another chosen folder that contains it
                 }
-                out.files.push(FileEntry {
-                    path: entry.path(),
-                    size,
-                    mtime,
-                    identity,
-                });
+                out.files.push(FileEntry { path: entry.path(), size, mtime, identity });
                 pending += 1;
                 if pending >= 256 {
                     ctl.add_found(pending);

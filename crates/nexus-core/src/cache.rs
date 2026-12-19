@@ -37,13 +37,7 @@ pub struct HashCache {
 impl HashCache {
     /// In-memory only; nothing is persisted.
     pub fn memory() -> Self {
-        Self {
-            conn: None,
-            rows: HashMap::new(),
-            dirty: HashSet::new(),
-            images: HashMap::new(),
-            images_dirty: HashSet::new(),
-        }
+        Self { conn: None, rows: HashMap::new(), dirty: HashSet::new(), images: HashMap::new(), images_dirty: HashSet::new() }
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -72,15 +66,7 @@ impl HashCache {
         {
             let mut stmt = conn.prepare("SELECT path,size,mtime,partial,full FROM files")?;
             let iter = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    CachedRow {
-                        size: r.get::<_, i64>(1)? as u64,
-                        mtime: r.get(2)?,
-                        partial: r.get(3)?,
-                        full: r.get(4)?,
-                    },
-                ))
+                Ok((r.get::<_, String>(0)?, CachedRow { size: r.get::<_, i64>(1)? as u64, mtime: r.get(2)?, partial: r.get(3)?, full: r.get(4)? }))
             })?;
             for row in iter.flatten() {
                 rows.insert(row.0, row.1);
@@ -106,36 +92,18 @@ impl HashCache {
                 images.insert(row.0, row.1);
             }
         }
-        Ok(Self {
-            conn: Some(conn),
-            rows,
-            dirty: HashSet::new(),
-            images,
-            images_dirty: HashSet::new(),
-        })
+        Ok(Self { conn: Some(conn), rows, dirty: HashSet::new(), images, images_dirty: HashSet::new() })
     }
 
     pub(crate) fn lookup(&self, e: &FileEntry) -> Option<&CachedRow> {
-        self.rows
-            .get(e.path.to_string_lossy().as_ref())
-            .filter(|r| r.size == e.size && r.mtime == e.mtime)
+        self.rows.get(e.path.to_string_lossy().as_ref()).filter(|r| r.size == e.size && r.mtime == e.mtime)
     }
 
     pub(crate) fn record(&mut self, e: &FileEntry, full: bool, hash: String) {
         let key = e.path.to_string_lossy().into_owned();
-        let row = self.rows.entry(key.clone()).or_insert(CachedRow {
-            size: e.size,
-            mtime: e.mtime,
-            partial: None,
-            full: None,
-        });
+        let row = self.rows.entry(key.clone()).or_insert(CachedRow { size: e.size, mtime: e.mtime, partial: None, full: None });
         if row.size != e.size || row.mtime != e.mtime {
-            *row = CachedRow {
-                size: e.size,
-                mtime: e.mtime,
-                partial: None,
-                full: None,
-            };
+            *row = CachedRow { size: e.size, mtime: e.mtime, partial: None, full: None };
         }
         if full {
             row.full = Some(hash);
@@ -147,10 +115,7 @@ impl HashCache {
 
     /// The remembered answer for an image, only while its size and date are unchanged.
     pub fn image_lookup(&self, e: &FileEntry) -> Option<ImageRow> {
-        self.images
-            .get(e.path.to_string_lossy().as_ref())
-            .filter(|r| r.size == e.size && r.mtime == e.mtime)
-            .copied()
+        self.images.get(e.path.to_string_lossy().as_ref()).filter(|r| r.size == e.size && r.mtime == e.mtime).copied()
     }
 
     pub fn image_record(&mut self, e: &FileEntry, status: u8, hash: u64, width: u32, height: u32) {

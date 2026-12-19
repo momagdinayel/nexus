@@ -24,10 +24,7 @@ pub fn load_pins(file: &Path) -> Pins {
     if md.len() > 1024 * 1024 {
         return Pins::default();
     }
-    std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Pins>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok())
-        .unwrap_or_default()
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Pins>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok()).unwrap_or_default()
 }
 
 pub fn save_pins(file: &Path, pins: &Pins) -> std::io::Result<()> {

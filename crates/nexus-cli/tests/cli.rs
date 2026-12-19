@@ -248,8 +248,19 @@ fn undo_file_restores_one_file_and_refuses_others() {
     let archive = e.root.join("arch");
     w(&e.root, "scan/a.txt", b"A");
     w(&e.root, "scan/b.txt", b"B");
-    let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", archive.to_str().unwrap(), "--yes",
-        e.root.join("scan/a.txt").to_str().unwrap(), e.root.join("scan/b.txt").to_str().unwrap()]);
+    let o = run(
+        &e,
+        &[
+            "archive",
+            "--root",
+            &scan_dir(&e),
+            "--to",
+            archive.to_str().unwrap(),
+            "--yes",
+            e.root.join("scan/a.txt").to_str().unwrap(),
+            e.root.join("scan/b.txt").to_str().unwrap(),
+        ],
+    );
     assert!(o.status.success(), "{} {}", out(&o), err(&o));
     let id = out(&o).lines().find_map(|l| l.strip_prefix("Moved 2 files. Batch id: ")).expect("batch id").trim().to_string();
     let o = run(&e, &["undo-file", archive.to_str().unwrap(), &id, e.root.join("scan/a.txt").to_str().unwrap()]);
@@ -305,7 +316,9 @@ fn ask_on_a_terminal(e: &Env, args: &[&str], answer: &str) -> Option<(i32, Strin
 #[test]
 fn on_a_real_terminal_only_the_word_yes_switches_the_secret_check_on() {
     let e = env();
-    let on = |e: &Env| run(e, &["--json", "settings", "show"]).stdout.is_empty() || out(&run(e, &["--json", "settings", "show"])).contains("\"secret_scan_enabled\": true");
+    let on = |e: &Env| {
+        run(e, &["--json", "settings", "show"]).stdout.is_empty() || out(&run(e, &["--json", "settings", "show"])).contains("\"secret_scan_enabled\": true")
+    };
     for wrong in ["no", "y", "YES!", "yes please", "", "ok", "true"] {
         let Some((code, t)) = ask_on_a_terminal(&e, &["settings", "secret-scan", "on"], wrong) else { return };
         assert_eq!(code, 1, "answer {wrong:?} must not confirm: {t}");
@@ -339,9 +352,19 @@ fn a_reader_that_stops_early_never_makes_the_program_panic() {
     }
     let dir = scan_dir(&e);
     let cases: Vec<Vec<&str>> = vec![
-        vec!["scan", &dir], vec!["--json", "scan", &dir], vec!["dupes", &dir], vec!["search", "file", &dir],
-        vec!["--json", "search", "file", &dir], vec!["recent", &dir], vec!["backup", &dir], vec!["hygiene", &dir],
-        vec!["images", &dir], vec!["projects", &dir], vec!["secrets", &dir], vec!["similar", &dir], vec!["folders", &dir],
+        vec!["scan", &dir],
+        vec!["--json", "scan", &dir],
+        vec!["dupes", &dir],
+        vec!["search", "file", &dir],
+        vec!["--json", "search", "file", &dir],
+        vec!["recent", &dir],
+        vec!["backup", &dir],
+        vec!["hygiene", &dir],
+        vec!["images", &dir],
+        vec!["projects", &dir],
+        vec!["secrets", &dir],
+        vec!["similar", &dir],
+        vec!["folders", &dir],
     ];
     for args in cases {
         let mut child = nexus()
@@ -411,13 +434,16 @@ fn age(p: &Path, days: u64) {
 #[test]
 fn verify_exit_code_and_output_say_whether_the_copy_matches() {
     let e = env();
-    w(&e.root, "a/one.txt", b"1"); w(&e.root, "b/one.txt", b"1");
+    w(&e.root, "a/one.txt", b"1");
+    w(&e.root, "b/one.txt", b"1");
     let (a, b) = (e.root.join("a"), e.root.join("b"));
     let o = run(&e, &["verify", a.to_str().unwrap(), b.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}{}", out(&o), err(&o));
     assert!(out(&o).contains("The copy matches"), "{}", out(&o));
     // now make them differ
-    w(&e.root, "a/two.txt", b"2"); w(&e.root, "b/one.txt", b"changed"); w(&e.root, "b/extra.txt", b"x");
+    w(&e.root, "a/two.txt", b"2");
+    w(&e.root, "b/one.txt", b"changed");
+    w(&e.root, "b/extra.txt", b"x");
     let o = run(&e, &["verify", a.to_str().unwrap(), b.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1), "a copy that does not match must exit 1");
     let t = out(&o);
@@ -430,7 +456,8 @@ fn verify_exit_code_and_output_say_whether_the_copy_matches() {
 #[test]
 fn verify_json_is_valid_json_and_errors_exit_2_with_a_plain_message() {
     let e = env();
-    w(&e.root, "a/x.txt", b"1"); w(&e.root, "b/x.txt", b"1");
+    w(&e.root, "a/x.txt", b"1");
+    w(&e.root, "b/x.txt", b"1");
     let (a, b) = (e.root.join("a"), e.root.join("b"));
     let o = run(&e, &["--json", "verify", a.to_str().unwrap(), b.to_str().unwrap()]);
     let v: serde_json::Value = serde_json::from_str(&out(&o)).expect("valid JSON");
@@ -448,7 +475,8 @@ fn verify_json_is_valid_json_and_errors_exit_2_with_a_plain_message() {
 fn find_lists_archived_files_with_the_exact_restore_command_and_json() {
     let e = env();
     let arch = e.root.join("arch");
-    w(&e.root, "scan/Budget 2025.xlsx", b"b"); w(&e.root, "scan/other.txt", b"o");
+    w(&e.root, "scan/Budget 2025.xlsx", b"b");
+    w(&e.root, "scan/other.txt", b"o");
     let f = e.root.join("scan/Budget 2025.xlsx");
     let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", arch.to_str().unwrap(), "--yes", f.to_str().unwrap()]);
     assert!(o.status.success(), "{}", err(&o));
@@ -487,7 +515,9 @@ fn rebuildable_lists_old_dependency_folders_with_the_rebuild_command_and_changes
     w(&e.root, "scan/old/node_modules/dep/index.js", &vec![1u8; 200_000]);
     w(&e.root, "scan/fresh/package.json", b"{}");
     w(&e.root, "scan/fresh/node_modules/dep/index.js", &vec![1u8; 200_000]);
-    for rel in ["scan/old/package.json", "scan/old/package-lock.json", "scan/old/node_modules/dep/index.js"] { age(&e.root.join(rel), 300); }
+    for rel in ["scan/old/package.json", "scan/old/package-lock.json", "scan/old/node_modules/dep/index.js"] {
+        age(&e.root.join(rel), 300);
+    }
     let before: Vec<_> = walk_names(&e.root.join("scan"));
     let o = run(&e, &["rebuildable", &scan_dir(&e), "--min-mb", "0"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -514,7 +544,11 @@ fn walk_names(p: &Path) -> Vec<String> {
             let q = en.path();
             // symlink_metadata: a link (even a dead one) is described, never followed
             let m = fs::symlink_metadata(&q).unwrap();
-            if m.is_dir() { st.push(q) } else { v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap())) }
+            if m.is_dir() {
+                st.push(q)
+            } else {
+                v.push(format!("{}:{}:{:?}", q.display(), m.len(), m.modified().unwrap()))
+            }
         }
     }
     v.sort();

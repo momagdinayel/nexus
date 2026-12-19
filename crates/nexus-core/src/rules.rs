@@ -11,9 +11,7 @@
 //! - Executed plans use the archive journal, so `undo_batch` restores them.
 //! - Unknown fields in a rules file are an error, not silently ignored.
 
-use crate::archive::{
-    execute_archive_labeled, new_batch_id, ArchivePlan, ExecResult, PlannedMove, Rejected,
-};
+use crate::archive::{execute_archive_labeled, new_batch_id, ArchivePlan, ExecResult, PlannedMove, Rejected};
 use crate::noise::is_noise;
 use crate::platform::canonical_or_self;
 use crate::walk::FileEntry;
@@ -139,13 +137,7 @@ pub fn example_rules() -> RuleSet {
 fn project_dirs(files: &[FileEntry]) -> HashSet<PathBuf> {
     files
         .iter()
-        .filter(|f| {
-            f.path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(crate::projects::is_project_marker)
-                .unwrap_or(false)
-        })
+        .filter(|f| f.path.file_name().and_then(|n| n.to_str()).map(crate::projects::is_project_marker).unwrap_or(false))
         .filter_map(|f| f.path.parent().map(|p| p.to_path_buf()))
         .collect()
 }
@@ -156,12 +148,10 @@ fn validate(rule: &Rule) -> Vec<String> {
         e.push("a rule has no name".to_string());
     }
     let n = &rule.name;
-    if rule.extensions.is_empty()
-        && rule.name_contains.is_empty()
-        && rule.older_than_days.is_none()
-        && rule.min_size_mb.is_none()
-    {
-        e.push(format!("'{n}': needs at least one condition (extensions, name_contains, older_than_days or min_size_mb). A rule that matches every file is not allowed."));
+    if rule.extensions.is_empty() && rule.name_contains.is_empty() && rule.older_than_days.is_none() && rule.min_size_mb.is_none() {
+        e.push(format!(
+            "'{n}': needs at least one condition (extensions, name_contains, older_than_days or min_size_mb). A rule that matches every file is not allowed."
+        ));
     }
     if rule.extensions.iter().any(|x| x.trim().is_empty() || x.contains('.') || x.contains('/')) {
         e.push(format!("'{n}': extensions are written without a dot, like \"pdf\""));
@@ -185,12 +175,7 @@ fn matches(rule: &Rule, f: &FileEntry, now: i64) -> bool {
     };
     let lower = name.to_lowercase();
     if !rule.extensions.is_empty() {
-        let ext = f
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+        let ext = f.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if !rule.extensions.iter().any(|x| x.to_lowercase() == ext) {
             return false;
         }
@@ -239,12 +224,7 @@ pub fn list_watched_files(set: &RuleSet) -> Vec<FileEntry> {
             if crate::platform::is_cloud_placeholder(&md, &fname) || crate::platform::is_hidden_or_system(&md) {
                 continue;
             }
-            let mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
+            let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
             out.push(FileEntry { path: e.path(), size: md.len(), mtime, identity: None });
         }
     }
@@ -257,13 +237,7 @@ pub fn list_watched_files(set: &RuleSet) -> Vec<FileEntry> {
 /// every watched folder are simply never matched. `now` is unix seconds (pass
 /// `now_unix()`; tests pass a fixed value).
 pub fn plan_rules(set: &RuleSet, files: &[FileEntry], now: i64) -> RulePlan {
-    let mut plan = RulePlan {
-        batch_id: new_batch_id(),
-        moves: Vec::new(),
-        skipped: Vec::new(),
-        rule_errors: Vec::new(),
-        total_bytes: 0,
-    };
+    let mut plan = RulePlan { batch_id: new_batch_id(), moves: Vec::new(), skipped: Vec::new(), rule_errors: Vec::new(), total_bytes: 0 };
     let projects = project_dirs(files);
     let mut claimed: HashSet<PathBuf> = HashSet::new(); // a file moves at most once
     let mut dest_taken: HashSet<PathBuf> = HashSet::new(); // two files never share a target
@@ -298,9 +272,7 @@ pub fn plan_rules(set: &RuleSet, files: &[FileEntry], now: i64) -> RulePlan {
             if claimed.contains(&f.path) || !matches(rule, f, now) {
                 continue;
             }
-            let skip = |plan: &mut RulePlan, why: &str| {
-                plan.skipped.push(Rejected { path: f.path.clone(), reason: format!("{}: {why}", rule.name) })
-            };
+            let skip = |plan: &mut RulePlan, why: &str| plan.skipped.push(Rejected { path: f.path.clone(), reason: format!("{}: {why}", rule.name) });
             if projects.contains(&watch) {
                 skip(&mut plan, "the folder is a software project");
                 continue;
@@ -333,10 +305,7 @@ pub fn plan_rules(set: &RuleSet, files: &[FileEntry], now: i64) -> RulePlan {
 }
 
 pub fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Execute a plan through the archive journal so the whole batch can be undone.
@@ -344,11 +313,7 @@ pub fn now_unix() -> i64 {
 pub fn execute_rule_plan(plan: &RulePlan, journal_root: &Path) -> Result<ExecResult, String> {
     let ap = ArchivePlan {
         batch_id: plan.batch_id.clone(),
-        moves: plan
-            .moves
-            .iter()
-            .map(|m| PlannedMove { from: m.from.clone(), to: m.to.clone(), size: m.size })
-            .collect(),
+        moves: plan.moves.iter().map(|m| PlannedMove { from: m.from.clone(), to: m.to.clone(), size: m.size }).collect(),
         rejected: Vec::new(),
         total_bytes: plan.total_bytes,
     };

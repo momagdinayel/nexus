@@ -60,10 +60,48 @@ fn ok_generic(c: &regex::Captures) -> bool {
     let key = c.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
     let val = c.get(2).map(|m| m.as_str()).unwrap_or("");
     const NOT_SECRET_SUFFIX: &[&str] = &[
-        "type", "url", "uri", "path", "file", "dir", "name", "length", "len", "count", "size", "expiry", "expires", "ttl",
-        "timeout", "label", "field", "header", "prompt", "hint", "policy", "mode", "format", "version", "algorithm", "alg",
-        "regex", "pattern", "placeholder", "message", "msg", "error", "description", "desc", "text", "title", "endpoint",
-        "provider", "scope", "claim", "id", "ids",
+        "type",
+        "url",
+        "uri",
+        "path",
+        "file",
+        "dir",
+        "name",
+        "length",
+        "len",
+        "count",
+        "size",
+        "expiry",
+        "expires",
+        "ttl",
+        "timeout",
+        "label",
+        "field",
+        "header",
+        "prompt",
+        "hint",
+        "policy",
+        "mode",
+        "format",
+        "version",
+        "algorithm",
+        "alg",
+        "regex",
+        "pattern",
+        "placeholder",
+        "message",
+        "msg",
+        "error",
+        "description",
+        "desc",
+        "text",
+        "title",
+        "endpoint",
+        "provider",
+        "scope",
+        "claim",
+        "id",
+        "ids",
     ];
     let key_trim = key.trim_end_matches(['"', '\'']);
     if NOT_SECRET_SUFFIX.iter().any(|s| key_trim.ends_with(&format!("_{s}")) || key_trim.ends_with(&format!(".{s}")) || key_trim.ends_with(&format!("-{s}"))) {
@@ -147,7 +185,8 @@ fn is_reference(v: &str) -> bool {
     if v.len() > 2 && b[0] == b'<' && b[b.len() - 1] == b'>' && !v[1..v.len() - 1].contains(['<', '>']) {
         return true;
     }
-    if v.len() > 2 && b[0] == b'[' && b[b.len() - 1] == b']' && v[1..v.len() - 1].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ') {
+    if v.len() > 2 && b[0] == b'[' && b[b.len() - 1] == b']' && v[1..v.len() - 1].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
+    {
         return true;
     }
     // YAML tags `!secret`, `!Ref`: a bang and letters only
@@ -190,8 +229,8 @@ pub(crate) fn is_placeholder(value: &str, key: &str) -> bool {
     // A name or a property chain (`form.password.value`, `user_input`): code that refers to a
     // value. Real secrets are not made only of identifier words joined by dots, arrows or
     // underscores.
-    let is_chain = (v.contains('.') || v.contains("->"))
-        && v.split(['.', '-', '>']).all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic() || c == '_'));
+    let is_chain =
+        (v.contains('.') || v.contains("->")) && v.split(['.', '-', '>']).all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic() || c == '_'));
     if is_chain {
         return true;
     }
@@ -199,8 +238,29 @@ pub(crate) fn is_placeholder(value: &str, key: &str) -> bool {
     // placeholder, `Tr0ub4dor-your-9x` is a password that happens to contain a word.
     if !v.chars().any(|c| c.is_ascii_digit()) {
         const WORDS: &[&str] = &[
-            "example", "sample", "placeholder", "changeme", "change_me", "change-me", "your", "dummy", "redacted", "xxxx", "****",
-            "....", "todo", "fixme", "null", "none", "undefined", "vault", "replace", "insert", "enter_", "secret_here", "password_here",
+            "example",
+            "sample",
+            "placeholder",
+            "changeme",
+            "change_me",
+            "change-me",
+            "your",
+            "dummy",
+            "redacted",
+            "xxxx",
+            "****",
+            "....",
+            "todo",
+            "fixme",
+            "null",
+            "none",
+            "undefined",
+            "vault",
+            "replace",
+            "insert",
+            "enter_",
+            "secret_here",
+            "password_here",
         ];
         if WORDS.iter().any(|w| l.contains(w)) {
             return true;
@@ -215,17 +275,25 @@ pub(crate) fn is_placeholder(value: &str, key: &str) -> bool {
 fn skip_by_name(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
     const LOCKS: &[&str] = &[
-        "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "go.sum", "composer.lock", "gemfile.lock",
-        "pubspec.lock", "packages.lock.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "cargo.lock",
+        "poetry.lock",
+        "go.sum",
+        "composer.lock",
+        "gemfile.lock",
+        "pubspec.lock",
+        "packages.lock.json",
     ];
     if LOCKS.contains(&name.as_str()) || name.ends_with(".min.js") || name.ends_with(".min.css") || name.ends_with(".map") {
         return true;
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     const BINARY: &[&str] = &[
-        "png", "jpg", "jpeg", "gif", "webp", "ico", "icns", "bmp", "tiff", "pdf", "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar",
-        "war", "class", "so", "dylib", "dll", "exe", "o", "a", "lib", "bin", "dmg", "iso", "mp3", "mp4", "mov", "avi", "mkv", "wav",
-        "woff", "woff2", "ttf", "otf", "eot", "sqlite", "db", "pyc", "svg", "psd",
+        "png", "jpg", "jpeg", "gif", "webp", "ico", "icns", "bmp", "tiff", "pdf", "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar", "war", "class", "so",
+        "dylib", "dll", "exe", "o", "a", "lib", "bin", "dmg", "iso", "mp3", "mp4", "mov", "avi", "mkv", "wav", "woff", "woff2", "ttf", "otf", "eot", "sqlite",
+        "db", "pyc", "svg", "psd",
     ];
     BINARY.contains(&ext.as_str())
 }
@@ -298,16 +366,8 @@ type FileResult = (Vec<Finding>, bool, usize);
 ///
 /// `consent` proves the user switched this on. `files` is the last scan's list; only files under
 /// `project` are read.
-pub fn scan_project_for_secrets(
-    _consent: &SecretScanConsent,
-    project: &Path,
-    files: &[FileEntry],
-    ctl: &ScanControl,
-) -> Result<LeakReport, Cancelled> {
-    let mine: Vec<&FileEntry> = files
-        .iter()
-        .filter(|f| crate::platform::path_starts_with(&f.path, project))
-        .collect();
+pub fn scan_project_for_secrets(_consent: &SecretScanConsent, project: &Path, files: &[FileEntry], ctl: &ScanControl) -> Result<LeakReport, Cancelled> {
+    let mine: Vec<&FileEntry> = files.iter().filter(|f| crate::platform::path_starts_with(&f.path, project)).collect();
     let results: Vec<Result<FileResult, Cancelled>> = mine
         .par_iter()
         .map(|f| {

@@ -18,15 +18,7 @@ pub struct Hit {
 }
 
 fn tokens(query: &str) -> Vec<String> {
-    query
-        .chars()
-        .take(MAX_QUERY_CHARS)
-        .collect::<String>()
-        .to_lowercase()
-        .split_whitespace()
-        .take(8)
-        .map(|t| t.to_string())
-        .collect()
+    query.chars().take(MAX_QUERY_CHARS).collect::<String>().to_lowercase().split_whitespace().take(8).map(|t| t.to_string()).collect()
 }
 
 /// Files whose name (or, for words that are not in the name, whose folder path) contains EVERY
@@ -114,11 +106,9 @@ pub fn recent_files_in(files: &[FileEntry], roots: &[std::path::PathBuf], now: i
         .filter(|f| f.mtime >= from && f.mtime <= until)
         .filter(|f| !crate::noise::is_noise(&f.path))
         .filter(|f| {
-            !below_root(&f.path).components().any(|c| {
-                c.as_os_str().to_str().is_some_and(|n| {
-                    crate::hub::IGNORED_DIRS.contains(&n) || (n.starts_with('.') && n != "." && n != "..")
-                })
-            })
+            !below_root(&f.path)
+                .components()
+                .any(|c| c.as_os_str().to_str().is_some_and(|n| crate::hub::IGNORED_DIRS.contains(&n) || (n.starts_with('.') && n != "." && n != "..")))
         })
         .map(|f| Hit { path: f.path.clone(), size: f.size, mtime: f.mtime, score: 0 })
         .collect();

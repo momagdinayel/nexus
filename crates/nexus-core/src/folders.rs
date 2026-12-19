@@ -40,13 +40,7 @@ fn ancestors_within<'a>(p: &'a Path, roots: &'a [PathBuf]) -> Vec<&'a Path> {
 /// full-hash duplicate groups already computed (no extra hashing).
 /// Noise files (`.DS_Store`, ...) are ignored. Pairs where one folder contains
 /// the other are skipped, and pairs covered by a larger qualifying pair are pruned.
-pub fn find_duplicate_folders(
-    files: &[FileEntry],
-    report: &DupeReport,
-    roots: &[PathBuf],
-    min_similarity: f64,
-    min_files: usize,
-) -> Vec<FolderPair> {
+pub fn find_duplicate_folders(files: &[FileEntry], report: &DupeReport, roots: &[PathBuf], min_similarity: f64, min_files: usize) -> Vec<FolderPair> {
     // File counts per directory (recursive), noise excluded.
     let mut count: HashMap<&Path, usize> = HashMap::new();
     for f in files.iter().filter(|f| !is_noise(&f.path)) {
@@ -120,12 +114,7 @@ pub fn find_duplicate_folders(
 
     let mut out = prune_covered(out);
 
-    out.sort_by(|x, y| {
-        y.shared_bytes
-            .cmp(&x.shared_bytes)
-            .then(x.a.cmp(&y.a))
-            .then(x.b.cmp(&y.b))
-    });
+    out.sort_by(|x, y| y.shared_bytes.cmp(&x.shared_bytes).then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)));
     out
 }
 
@@ -160,10 +149,9 @@ pub mod __testing {
     pub fn prune_naive(mut out: Vec<FolderPair>) -> Vec<FolderPair> {
         let keys: Vec<(PathBuf, PathBuf)> = out.iter().map(|p| (p.a.clone(), p.b.clone())).collect();
         out.retain(|p| {
-            !keys.iter().any(|(ka, kb)| {
-                (*ka != p.a || *kb != p.b)
-                    && ((p.a.starts_with(ka) && p.b.starts_with(kb)) || (p.a.starts_with(kb) && p.b.starts_with(ka)))
-            })
+            !keys
+                .iter()
+                .any(|(ka, kb)| (*ka != p.a || *kb != p.b) && ((p.a.starts_with(ka) && p.b.starts_with(kb)) || (p.a.starts_with(kb) && p.b.starts_with(ka))))
         });
         out
     }

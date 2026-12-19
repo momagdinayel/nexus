@@ -30,10 +30,7 @@ pub fn load_settings(file: &Path) -> Settings {
     if md.len() > 64 * 1024 {
         return Settings::default();
     }
-    std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Settings>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok())
-        .unwrap_or_default()
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Settings>(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b)).ok()).unwrap_or_default()
 }
 
 pub fn save_settings(file: &Path, s: &Settings) -> std::io::Result<()> {

@@ -40,21 +40,16 @@ pub fn find_similar(files: &[FileEntry]) -> Vec<SimilarGroup> {
 
     let mut groups: HashMap<(PathBuf, String, String), Vec<PathBuf>> = HashMap::new();
     for f in files {
-        let (Some(parent), Some(stem), ext) = (
-            f.path.parent(),
-            f.path.file_stem().and_then(|s| s.to_str()),
-            f.path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-        ) else {
+        let (Some(parent), Some(stem), ext) =
+            (f.path.parent(), f.path.file_stem().and_then(|s| s.to_str()), f.path.extension().and_then(|e| e.to_str()).unwrap_or(""))
+        else {
             continue;
         };
         let key = base_key(stem, &marker);
         if key.is_empty() {
             continue;
         }
-        groups
-            .entry((parent.to_path_buf(), key, ext.to_lowercase()))
-            .or_default()
-            .push(f.path.clone());
+        groups.entry((parent.to_path_buf(), key, ext.to_lowercase())).or_default().push(f.path.clone());
     }
 
     let mut out: Vec<SimilarGroup> = groups
@@ -62,19 +57,12 @@ pub fn find_similar(files: &[FileEntry]) -> Vec<SimilarGroup> {
         .filter(|(_, v)| v.len() > 1)
         .map(|((_, base, _), mut paths)| {
             paths.sort();
-            SimilarGroup {
-                kind: SimilarKind::VersionedName,
-                base,
-                paths,
-            }
+            SimilarGroup { kind: SimilarKind::VersionedName, base, paths }
         })
         .collect();
 
     // Archive beside a folder of the same name: stem(zip) == dir name.
-    let dirs: std::collections::HashSet<PathBuf> = files
-        .iter()
-        .filter_map(|f| f.path.parent().map(|p| p.to_path_buf()))
-        .collect();
+    let dirs: std::collections::HashSet<PathBuf> = files.iter().filter_map(|f| f.path.parent().map(|p| p.to_path_buf())).collect();
     for f in files {
         let ext = f.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if matches!(ext.as_str(), "zip" | "tar" | "gz" | "tgz" | "7z" | "rar") {
@@ -82,10 +70,7 @@ pub fn find_similar(files: &[FileEntry]) -> Vec<SimilarGroup> {
             if dirs.contains(&sibling) {
                 out.push(SimilarGroup {
                     kind: SimilarKind::ArchiveBesideFolder,
-                    base: sibling
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                    base: sibling.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     paths: vec![f.path.clone(), sibling],
                 });
             }

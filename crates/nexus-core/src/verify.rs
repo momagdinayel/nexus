@@ -78,7 +78,11 @@ fn relative(root: &Path, p: &Path) -> Option<String> {
 /// have `Report.TXT` where the original has `report.txt`. Those are the same file, so they pair
 /// up; when BOTH sides hold names that differ only in case, they are treated as separate files.
 fn key(rel: &str, fold_case: bool) -> String {
-    if fold_case { rel.to_lowercase() } else { rel.to_string() }
+    if fold_case {
+        rel.to_lowercase()
+    } else {
+        rel.to_string()
+    }
 }
 
 fn hash_file(path: &Path, ctl: &ScanControl) -> std::io::Result<String> {
@@ -177,7 +181,11 @@ pub fn verify_copy(original: &Path, copy: &Path, ctl: &Arc<ScanControl>) -> Resu
         truncated: false,
     };
     let push = |list: &mut Vec<Difference>, trunc: &mut bool, d: Difference| {
-        if list.len() < MAX_LISTED { list.push(d) } else { *trunc = true }
+        if list.len() < MAX_LISTED {
+            list.push(d)
+        } else {
+            *trunc = true
+        }
     };
 
     for (rel, oe) in &orig {
@@ -188,10 +196,11 @@ pub fn verify_copy(original: &Path, copy: &Path, ctl: &Arc<ScanControl>) -> Resu
         };
         // Different size: certainly different, nothing needs reading.
         if oe.size != ce.size {
-            push(&mut rep.different, &mut rep.truncated, Difference {
-                path: rel.clone(),
-                detail: format!("original {} bytes, copy {} bytes", oe.size, ce.size),
-            });
+            push(
+                &mut rep.different,
+                &mut rep.truncated,
+                Difference { path: rel.clone(), detail: format!("original {} bytes, copy {} bytes", oe.size, ce.size) },
+            );
             continue;
         }
         let (ha, hb) = (hash_file(&oe.path, ctl), hash_file(&ce.path, ctl));
@@ -199,7 +208,9 @@ pub fn verify_copy(original: &Path, copy: &Path, ctl: &Arc<ScanControl>) -> Resu
             (Ok(a), Ok(b)) if a == b => rep.same += 1,
             (Ok(_), Ok(_)) => push(&mut rep.different, &mut rep.truncated, Difference { path: rel.clone(), detail: "same size, different content".into() }),
             (Err(e), _) | (_, Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => return Err("cancelled".into()),
-            (Err(e), _) => push(&mut rep.unchecked, &mut rep.truncated, Difference { path: rel.clone(), detail: format!("the original could not be read: {e}") }),
+            (Err(e), _) => {
+                push(&mut rep.unchecked, &mut rep.truncated, Difference { path: rel.clone(), detail: format!("the original could not be read: {e}") })
+            }
             (_, Err(e)) => push(&mut rep.unchecked, &mut rep.truncated, Difference { path: rel.clone(), detail: format!("the copy could not be read: {e}") }),
         }
     }
@@ -220,10 +231,18 @@ pub fn headline(r: &VerifyReport) -> String {
         return format!("The copy matches: all {} files are identical, nothing is missing and nothing extra.", r.same);
     }
     let mut parts = Vec::new();
-    if !r.missing.is_empty() { parts.push(format!("{}{} missing from the copy", r.missing.len(), if r.truncated { "+" } else { "" })); }
-    if !r.different.is_empty() { parts.push(format!("{} different", r.different.len())); }
-    if !r.extra.is_empty() { parts.push(format!("{} only in the copy", r.extra.len())); }
-    if !r.unchecked.is_empty() { parts.push(format!("{} could not be checked", r.unchecked.len())); }
+    if !r.missing.is_empty() {
+        parts.push(format!("{}{} missing from the copy", r.missing.len(), if r.truncated { "+" } else { "" }));
+    }
+    if !r.different.is_empty() {
+        parts.push(format!("{} different", r.different.len()));
+    }
+    if !r.extra.is_empty() {
+        parts.push(format!("{} only in the copy", r.extra.len()));
+    }
+    if !r.unchecked.is_empty() {
+        parts.push(format!("{} could not be checked", r.unchecked.len()));
+    }
     let mut s = if parts.is_empty() { "No differences were found".to_string() } else { format!("The copy does not match: {}", parts.join(", ")) };
     s.push('.');
     if !r.unreadable_folders.is_empty() {

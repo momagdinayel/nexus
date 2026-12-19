@@ -21,9 +21,7 @@ fn stack_for(file_name: &str) -> Option<&'static str> {
         "package.json" => "Node/JS",
         "tsconfig.json" => "TypeScript",
         "pom.xml" => "Java/Maven",
-        "build.gradle" | "build.gradle.kts" | "settings.gradle" | "settings.gradle.kts" => {
-            "Gradle"
-        }
+        "build.gradle" | "build.gradle.kts" | "settings.gradle" | "settings.gradle.kts" => "Gradle",
         "pyproject.toml" | "requirements.txt" | "setup.py" => "Python",
         "Cargo.toml" => "Rust",
         "playwright.config.ts" | "playwright.config.js" => "Playwright",
@@ -36,8 +34,7 @@ fn stack_for(file_name: &str) -> Option<&'static str> {
 pub fn find_projects(files: &[FileEntry], git_roots: &[PathBuf]) -> Vec<Project> {
     let mut by_dir: BTreeMap<PathBuf, Vec<&'static str>> = BTreeMap::new();
     for f in files {
-        let (Some(parent), Some(name)) = (f.path.parent(), f.path.file_name().and_then(|n| n.to_str()))
-        else {
+        let (Some(parent), Some(name)) = (f.path.parent(), f.path.file_name().and_then(|n| n.to_str())) else {
             continue;
         };
         if let Some(stack) = stack_for(name) {
@@ -60,10 +57,7 @@ pub fn find_projects(files: &[FileEntry], git_roots: &[PathBuf]) -> Vec<Project>
             continue;
         }
         out.push(Project {
-            name: dir
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            name: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             has_git: git_roots.contains(&dir),
             path: dir,
             stack: stack.into_iter().map(String::from).collect(),

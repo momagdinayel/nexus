@@ -68,10 +68,7 @@ pub fn biggest_folders(files: &[FileEntry], roots: &[PathBuf], n: usize) -> Vec<
     let mut sums: HashMap<PathBuf, (u64, usize)> = HashMap::new();
     for f in files {
         // The deepest root that contains the file, so nested chosen roots are not double counted.
-        let root = roots
-            .iter()
-            .filter(|r| crate::platform::path_starts_with(&f.path, r))
-            .max_by_key(|r| r.components().count());
+        let root = roots.iter().filter(|r| crate::platform::path_starts_with(&f.path, r)).max_by_key(|r| r.components().count());
         let Some(root) = root else { continue };
         let Some(rel) = crate::platform::path_strip_prefix(&f.path, root) else { continue };
         let mut comps = rel.components();

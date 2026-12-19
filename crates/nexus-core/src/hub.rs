@@ -22,10 +22,8 @@ use std::process::{Command, Stdio};
 
 /// Folders that hold rebuildable output or someone else's code; changes there do not mean the
 /// project itself changed.
-pub(crate) const IGNORED_DIRS: &[&str] = &[
-    "node_modules", ".git", "target", ".venv", "venv", "__pycache__", ".gradle", ".idea", "build",
-    "dist", ".next", ".cache", "out",
-];
+pub(crate) const IGNORED_DIRS: &[&str] =
+    &["node_modules", ".git", "target", ".venv", "venv", "__pycache__", ".gradle", ".idea", "build", "dist", ".next", ".cache", "out"];
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
@@ -90,10 +88,7 @@ pub fn read_git_info(project: &Path) -> Option<GitInfo> {
     let head = read_small(&gd.join("HEAD")).unwrap_or_default();
     let head = head.trim();
     let (branch, detached) = match head.strip_prefix("ref:") {
-        Some(r) => (
-            r.trim().strip_prefix("refs/heads/").map(|b| b.to_string()).or_else(|| Some(r.trim().to_string())),
-            false,
-        ),
+        Some(r) => (r.trim().strip_prefix("refs/heads/").map(|b| b.to_string()).or_else(|| Some(r.trim().to_string())), false),
         None => (None, head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit())),
     };
     let remote = read_small(&gd.join("config")).and_then(|c| remote_url(&c));
@@ -127,19 +122,13 @@ fn remote_url(config: &str) -> Option<String> {
 // ---------------------------------------------------------------- freshness
 
 fn in_ignored_dir(project: &Path, file: &Path) -> bool {
-    file.strip_prefix(project)
-        .map(|rel| rel.components().any(|c| c.as_os_str().to_str().is_some_and(|n| IGNORED_DIRS.contains(&n))))
-        .unwrap_or(true)
+    file.strip_prefix(project).map(|rel| rel.components().any(|c| c.as_os_str().to_str().is_some_and(|n| IGNORED_DIRS.contains(&n)))).unwrap_or(true)
 }
 
 /// Newest modification time (Unix seconds) among the project's own files, ignoring build output
 /// and dependency folders. `None` if the project has no files in the scan.
 pub fn project_last_modified(project: &Project, files: &[FileEntry]) -> Option<i64> {
-    files
-        .iter()
-        .filter(|f| crate::platform::path_starts_with(&f.path, &project.path) && !in_ignored_dir(&project.path, &f.path))
-        .map(|f| f.mtime)
-        .max()
+    files.iter().filter(|f| crate::platform::path_starts_with(&f.path, &project.path) && !in_ignored_dir(&project.path, &f.path)).map(|f| f.mtime).max()
 }
 
 // ---------------------------------------------------------------- the same project twice
@@ -152,9 +141,36 @@ pub struct RepeatedProject {
 
 /// Folder names too common to say "same project" about.
 const GENERIC_NAMES: &[&str] = &[
-    "app", "src", "lib", "api", "web", "backend", "frontend", "client", "server", "test", "tests",
-    "demo", "example", "examples", "project", "code", "main", "build", "dist", "docs", "scripts",
-    "test-project", "sample", "template", "new", "old", "copy", "backup", "tmp", "temp",
+    "app",
+    "src",
+    "lib",
+    "api",
+    "web",
+    "backend",
+    "frontend",
+    "client",
+    "server",
+    "test",
+    "tests",
+    "demo",
+    "example",
+    "examples",
+    "project",
+    "code",
+    "main",
+    "build",
+    "dist",
+    "docs",
+    "scripts",
+    "test-project",
+    "sample",
+    "template",
+    "new",
+    "old",
+    "copy",
+    "backup",
+    "tmp",
+    "temp",
 ];
 
 /// Projects whose folder has the same name (ignoring case) in more than one place. A hint to
@@ -294,8 +310,18 @@ fn not_found_or(e: std::io::Error, program: &str) -> String {
 /// Config keys that make git start another program. If a repo's own config sets any of them,
 /// asking for its status could run that program, so NEXUS refuses instead.
 const PROGRAM_RUNNING_KEYS: &[&str] = &[
-    "fsmonitor", "sshcommand", "hookspath", "editor", "pager", "askpass", "gpg.program", "program",
-    "textconv", "credential.helper", "diff.external", "core.fsmonitor",
+    "fsmonitor",
+    "sshcommand",
+    "hookspath",
+    "editor",
+    "pager",
+    "askpass",
+    "gpg.program",
+    "program",
+    "textconv",
+    "credential.helper",
+    "diff.external",
+    "core.fsmonitor",
 ];
 
 /// Section names that define commands to run (filters, drivers, aliases that start with `!`).
@@ -308,7 +334,11 @@ fn common_dir(gd: &Path) -> PathBuf {
     match read_small(&gd.join("commondir")) {
         Some(t) => {
             let p = PathBuf::from(t.trim());
-            if p.is_absolute() { p } else { gd.join(p) }
+            if p.is_absolute() {
+                p
+            } else {
+                gd.join(p)
+            }
         }
         None => gd.to_path_buf(),
     }
@@ -434,7 +464,10 @@ fn guard(project: &Path) -> Result<(), String> {
         return Err("This folder is not a git repository, so there is nothing to check.".into());
     }
     if !repo_config_is_safe(project) {
-        return Err("Not checked: this repository's settings make git run other programs, so NEXUS will not ask it for its status. Check it yourself in a terminal.".into());
+        return Err(
+            "Not checked: this repository's settings make git run other programs, so NEXUS will not ask it for its status. Check it yourself in a terminal."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -444,11 +477,7 @@ fn guard(project: &Path) -> Result<(), String> {
 pub fn check_changes(project: &Path) -> Result<Changes, String> {
     guard(project)?;
     // `--ignore-submodules=all`: a nested repository has its own config that is not inspected.
-    let out = run_git(
-        project,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"],
-        GIT_TIMEOUT,
-    )?;
+    let out = run_git(project, &["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"], GIT_TIMEOUT)?;
     // -z: entries are NUL-separated; a rename has an extra NUL-separated "from" path.
     let mut changed = 0usize;
     let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
@@ -513,12 +542,7 @@ pub fn hygiene_all(projects: &[&Path]) -> Vec<Hygiene> {
         let changed = check_changes(p);
         let unpushed = unpushed_commits(p);
         let problem = changed.as_ref().err().cloned().or_else(|| unpushed.as_ref().err().cloned());
-        Hygiene {
-            path: p.to_path_buf(),
-            changed: changed.ok().map(|c| c.changed),
-            unpushed: unpushed.ok().flatten(),
-            problem,
-        }
+        Hygiene { path: p.to_path_buf(), changed: changed.ok().map(|c| c.changed), unpushed: unpushed.ok().flatten(), problem }
     };
     match pool {
         Ok(pool) => pool.install(|| projects.par_iter().map(work).collect()),

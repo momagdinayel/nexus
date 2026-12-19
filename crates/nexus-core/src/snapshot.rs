@@ -24,8 +24,7 @@ pub struct Snapshot {
 }
 
 pub fn take_snapshot(files: &[FileEntry], roots: &[PathBuf], wasted: u64, now: i64) -> Snapshot {
-    let mut large: Vec<(PathBuf, u64)> =
-        files.iter().filter(|f| f.size >= LARGE_FILE_BYTES).map(|f| (f.path.clone(), f.size)).collect();
+    let mut large: Vec<(PathBuf, u64)> = files.iter().filter(|f| f.size >= LARGE_FILE_BYTES).map(|f| (f.path.clone(), f.size)).collect();
     large.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     large.truncate(MAX_LARGE);
     // Every first-level folder (not only the biggest 50), so growth in a small one is seen too.
@@ -45,14 +44,7 @@ pub fn take_snapshot(files: &[FileEntry], roots: &[PathBuf], wasted: u64, now: i
     let mut folders: Vec<(PathBuf, u64)> = all.into_iter().collect();
     folders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     folders.truncate(MAX_FOLDERS);
-    Snapshot {
-        taken_at: now,
-        files: files.len(),
-        bytes: files.iter().fold(0u64, |a, f| a.saturating_add(f.size)),
-        wasted,
-        large,
-        folders,
-    }
+    Snapshot { taken_at: now, files: files.len(), bytes: files.iter().fold(0u64, |a, f| a.saturating_add(f.size)), wasted, large, folders }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -84,8 +76,7 @@ pub fn diff_snapshots(old: Option<&Snapshot>, new: &Snapshot) -> ChangeReport {
     let Some(old) = old else { return ChangeReport::default() };
     let old_large: HashMap<&PathBuf, u64> = old.large.iter().map(|(p, s)| (p, *s)).collect();
     let new_large_set: HashMap<&PathBuf, u64> = new.large.iter().map(|(p, s)| (p, *s)).collect();
-    let mut new_large: Vec<(PathBuf, u64)> =
-        new.large.iter().filter(|(p, _)| !old_large.contains_key(p)).cloned().collect();
+    let mut new_large: Vec<(PathBuf, u64)> = new.large.iter().filter(|(p, _)| !old_large.contains_key(p)).cloned().collect();
     new_large.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     new_large.truncate(20);
     let gone_large = old.large.iter().filter(|(p, _)| !new_large_set.contains_key(p)).count();
@@ -115,10 +106,7 @@ pub fn diff_snapshots(old: Option<&Snapshot>, new: &Snapshot) -> ChangeReport {
 /// A stable file name for the set of scanned folders: the same folders always map to the same
 /// record, a different set to another, so scanning only Downloads never overwrites a scan of Code.
 pub fn snapshot_file(dir: &Path, roots: &[PathBuf]) -> PathBuf {
-    let mut keys: Vec<String> = roots
-        .iter()
-        .map(|r| crate::platform::comparable(r).to_string_lossy().to_lowercase())
-        .collect();
+    let mut keys: Vec<String> = roots.iter().map(|r| crate::platform::comparable(r).to_string_lossy().to_lowercase()).collect();
     keys.sort();
     keys.dedup();
     let h = blake3::hash(keys.join("\n").as_bytes());

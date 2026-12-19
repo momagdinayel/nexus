@@ -26,17 +26,11 @@ pub fn data_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home_dir().join("AppData").join("Local"))
-            .join("nexus")
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home_dir().join("AppData").join("Local")).join("nexus")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home_dir().join(".local/share"))
-            .join("nexus")
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".local/share")).join("nexus")
     }
 }
 
@@ -97,10 +91,7 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
         // text so paths with spaces, commas or non-ASCII characters are passed through intact.
         use std::os::windows::process::CommandExt;
         let clean = dunce::simplified(path).to_string_lossy().replace('/', "\\");
-        Command::new("explorer")
-            .raw_arg(format!("/select,\"{clean}\""))
-            .spawn()
-            .map(|_| ())
+        Command::new("explorer").raw_arg(format!("/select,\"{clean}\"")).spawn().map(|_| ())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -186,11 +177,7 @@ pub fn path_strip_prefix(p: &Path, base: &Path) -> Option<PathBuf> {
 /// antivirus scan or the search indexer can hold a file open for a few milliseconds right after
 /// it is written, which makes a rename fail with "access denied" / "sharing violation" even
 /// though a retry a moment later succeeds. Other errors are returned at once.
-pub fn retry_if_busy<T>(
-    attempts: u32,
-    delay: std::time::Duration,
-    f: impl FnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
+pub fn retry_if_busy<T>(attempts: u32, delay: std::time::Duration, f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     retry_while(attempts, delay, is_busy_error, f)
 }
 

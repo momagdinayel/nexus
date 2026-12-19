@@ -224,7 +224,10 @@ fn measure(dir: &Path, ctl: &ScanControl, unreadable: &mut Vec<String>) -> (u64,
             if entries > MAX_MEASURE_ENTRIES {
                 return (bytes, files, true);
             }
-            let Ok(md) = fs::symlink_metadata(e.path()) else { partial = true; continue };
+            let Ok(md) = fs::symlink_metadata(e.path()) else {
+                partial = true;
+                continue;
+            };
             if md.is_dir() {
                 stack.push(e.path());
             } else if md.is_file() {

@@ -74,10 +74,7 @@ pub struct UndoResult {
 }
 
 fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn journal_dir(archive_root: &Path) -> PathBuf {
@@ -102,28 +99,14 @@ pub(crate) fn new_batch_id() -> String {
 ///
 /// Every file must be a regular file (symlinks refused) that lies inside one of
 /// `allowed_roots` (the folders the user chose to scan) and outside `archive_root`.
-pub fn plan_archive(
-    paths: &[PathBuf],
-    allowed_roots: &[PathBuf],
-    archive_root: &Path,
-) -> ArchivePlan {
+pub fn plan_archive(paths: &[PathBuf], allowed_roots: &[PathBuf], archive_root: &Path) -> ArchivePlan {
     let archive_root = &crate::platform::canonical_or_self(archive_root);
     let batch_id = new_batch_id();
-    let mut plan = ArchivePlan {
-        batch_id: batch_id.clone(),
-        moves: Vec::new(),
-        rejected: Vec::new(),
-        total_bytes: 0,
-    };
+    let mut plan = ArchivePlan { batch_id: batch_id.clone(), moves: Vec::new(), rejected: Vec::new(), total_bytes: 0 };
     let mut seen = std::collections::HashSet::new();
 
     for p in paths {
-        let reject = |plan: &mut ArchivePlan, why: &str| {
-            plan.rejected.push(Rejected {
-                path: p.clone(),
-                reason: why.to_string(),
-            })
-        };
+        let reject = |plan: &mut ArchivePlan, why: &str| plan.rejected.push(Rejected { path: p.clone(), reason: why.to_string() });
         if !p.is_absolute() {
             reject(&mut plan, "path must be absolute");
             continue;
@@ -172,10 +155,7 @@ pub fn plan_archive(
         // fail ("destination already exists"). The folder's position in the chosen list is added
         // to the name only when another chosen folder shares it.
         let name = root.file_name().unwrap_or_default().to_os_string();
-        let shared = allowed_roots
-            .iter()
-            .enumerate()
-            .any(|(i, r)| i != root_idx && r.file_name().unwrap_or_default() == name);
+        let shared = allowed_roots.iter().enumerate().any(|(i, r)| i != root_idx && r.file_name().unwrap_or_default() == name);
         let mut label = name;
         if shared {
             label.push(format!("-{}", root_idx + 1));
@@ -187,11 +167,7 @@ pub fn plan_archive(
         }
         let to = archive_root.join(&batch_id).join(rel);
         plan.total_bytes += md.len();
-        plan.moves.push(PlannedMove {
-            from: canon,
-            to,
-            size: md.len(),
-        });
+        plan.moves.push(PlannedMove { from: canon, to, size: md.len() });
     }
     plan
 }
@@ -260,8 +236,12 @@ impl MoveIo for RealIo {
         }
         Ok(n)
     }
-    fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> { hash_file(p) }
-    fn remove(&self, p: &Path) -> std::io::Result<()> { fs::remove_file(p) }
+    fn hash(&self, p: &Path) -> std::io::Result<blake3::Hash> {
+        hash_file(p)
+    }
+    fn remove(&self, p: &Path) -> std::io::Result<()> {
+        fs::remove_file(p)
+    }
     fn stamp(&self, p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
         fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()))
     }
@@ -328,19 +308,8 @@ pub fn execute_archive(plan: &ArchivePlan, archive_root: &Path) -> Result<ExecRe
 
 /// Same as `execute_archive`, recording what created the batch. The planned
 /// destinations may be anywhere; `archive_root` is only where the journal lives.
-pub fn execute_archive_labeled(
-    plan: &ArchivePlan,
-    archive_root: &Path,
-    label: Option<String>,
-) -> Result<ExecResult, String> {
-    let mut journal = Journal {
-        batch_id: plan.batch_id.clone(),
-        created_at: now_secs(),
-        moves: Vec::new(),
-        undone: false,
-        moved: Vec::new(),
-        label,
-    };
+pub fn execute_archive_labeled(plan: &ArchivePlan, archive_root: &Path, label: Option<String>) -> Result<ExecResult, String> {
+    let mut journal = Journal { batch_id: plan.batch_id.clone(), created_at: now_secs(), moves: Vec::new(), undone: false, moved: Vec::new(), label };
     // Intent record first.
     journal.moves = plan.moves.clone();
     write_journal(archive_root, &journal)?;
@@ -355,7 +324,10 @@ pub fn execute_archive_labeled(
         let now = match fs::symlink_metadata(&m.from) {
             Ok(md) if md.is_file() => md,
             Ok(_) => {
-                failed.push(Rejected { path: m.from.clone(), reason: "it is no longer a plain file (a folder or a link took its place), so it was not moved".into() });
+                failed.push(Rejected {
+                    path: m.from.clone(),
+                    reason: "it is no longer a plain file (a folder or a link took its place), so it was not moved".into(),
+                });
                 continue;
             }
             Err(_) => {
@@ -365,20 +337,13 @@ pub fn execute_archive_labeled(
         };
         match safe_move(&m.from, &m.to) {
             Ok(()) => done.push(PlannedMove { size: now.len(), ..m.clone() }),
-            Err(e) => failed.push(Rejected {
-                path: m.from.clone(),
-                reason: e,
-            }),
+            Err(e) => failed.push(Rejected { path: m.from.clone(), reason: e }),
         }
     }
     journal.moves = done.clone();
     journal.moved = done.clone();
     write_journal(archive_root, &journal)?;
-    Ok(ExecResult {
-        batch_id: plan.batch_id.clone(),
-        moved: done.len(),
-        failed,
-    })
+    Ok(ExecResult { batch_id: plan.batch_id.clone(), moved: done.len(), failed })
 }
 
 pub fn list_batches(archive_root: &Path) -> Vec<Journal> {
@@ -532,9 +497,7 @@ pub fn undo_file(archive_root: &Path, batch_id: &str, original: &Path) -> Result
     }
     let _lock = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = journal_dir(archive_root).join(format!("{batch_id}.json"));
-    let mut j: Journal =
-        serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?)
-            .map_err(|e| e.to_string())?;
+    let mut j: Journal = serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?).map_err(|e| e.to_string())?;
     let want = crate::platform::comparable(original);
     let Some(idx) = j.moves.iter().position(|m| crate::platform::comparable(&m.from) == want) else {
         return Err("That file is not in that batch (it may already be restored).".into());
@@ -567,9 +530,7 @@ pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, Str
     }
     let _lock = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = journal_dir(archive_root).join(format!("{batch_id}.json"));
-    let mut j: Journal =
-        serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?)
-            .map_err(|e| e.to_string())?;
+    let mut j: Journal = serde_json::from_slice(&fs::read(&path).map_err(|e| format!("no such batch: {e}"))?).map_err(|e| e.to_string())?;
     let mut restored = 0;
     let mut failed = Vec::new();
     let mut remaining = Vec::new();
@@ -585,10 +546,7 @@ pub fn undo_batch(archive_root: &Path, batch_id: &str) -> Result<UndoResult, Str
         match safe_move(&m.to, &m.from) {
             Ok(()) => restored += 1,
             Err(e) => {
-                failed.push(Rejected {
-                    path: m.from.clone(),
-                    reason: e,
-                });
+                failed.push(Rejected { path: m.from.clone(), reason: e });
                 remaining.push(m);
             }
         }

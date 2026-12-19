@@ -70,19 +70,13 @@ fn full_hash(path: &PathBuf, ctl: &ScanControl) -> std::io::Result<String> {
 /// Find files with identical content. A pair is only reported when the full
 /// BLAKE3 hashes match; size and partial hash only narrow the candidates.
 pub fn find_duplicates(files: &[FileEntry], cache: &mut HashCache, min_size: u64) -> DupeReport {
-    find_duplicates_with(files, cache, min_size, &ScanControl::new())
-        .expect("a fresh control is never cancelled")
+    find_duplicates_with(files, cache, min_size, &ScanControl::new()).expect("a fresh control is never cancelled")
 }
 
 /// Like `find_duplicates`, with progress and cancellation. On cancel it returns
 /// `Err(Cancelled)` but first stores every hash it already computed in `cache`, so
 /// the next scan resumes where this one stopped.
-pub fn find_duplicates_with(
-    files: &[FileEntry],
-    cache: &mut HashCache,
-    min_size: u64,
-    ctl: &ScanControl,
-) -> Result<DupeReport, Cancelled> {
+pub fn find_duplicates_with(files: &[FileEntry], cache: &mut HashCache, min_size: u64, ctl: &ScanControl) -> Result<DupeReport, Cancelled> {
     let mut report = DupeReport::default();
 
     // Stage 1: group by size. Zero-byte files are not meaningful duplicates.
@@ -90,25 +84,14 @@ pub fn find_duplicates_with(
     for f in files.iter().filter(|f| f.size >= min_size.max(1)) {
         by_size.entry(f.size).or_default().push(f);
     }
-    let candidates: Vec<&FileEntry> = by_size
-        .into_values()
-        .filter(|v| v.len() > 1)
-        .flatten()
-        .collect();
+    let candidates: Vec<&FileEntry> = by_size.into_values().filter(|v| v.len() > 1).flatten().collect();
     report.files_considered = candidates.len();
-    ctl.begin_phase(
-        Phase::HashingQuick,
-        candidates.len() as u64,
-        candidates.iter().map(|e| e.size.min(PARTIAL_BYTES as u64)).sum(),
-    );
+    ctl.begin_phase(Phase::HashingQuick, candidates.len() as u64, candidates.iter().map(|e| e.size.min(PARTIAL_BYTES as u64)).sum());
 
     // Stage 2: partial hash (cache hit when size+mtime unchanged).
     // Cache lookups are cheap and sequential (the SQLite connection is not Sync);
     // only the actual file reads run in parallel.
-    let cached_partial: Vec<(&FileEntry, Option<String>)> = candidates
-        .iter()
-        .map(|e| (*e, cache.lookup(e).and_then(|r| r.partial.clone())))
-        .collect();
+    let cached_partial: Vec<(&FileEntry, Option<String>)> = candidates.iter().map(|e| (*e, cache.lookup(e).and_then(|r| r.partial.clone()))).collect();
     let results: Vec<(&FileEntry, Option<String>, bool)> = cached_partial
         .into_par_iter()
         .map(|(e, hit)| {
@@ -147,22 +130,11 @@ pub fn find_duplicates_with(
             None => report.unreadable.push(e.path.clone()),
         }
     }
-    let survivors: Vec<&FileEntry> = by_partial
-        .into_values()
-        .filter(|v| v.len() > 1)
-        .flatten()
-        .collect();
+    let survivors: Vec<&FileEntry> = by_partial.into_values().filter(|v| v.len() > 1).flatten().collect();
 
     // Stage 3: full hash on the survivors only.
-    ctl.begin_phase(
-        Phase::HashingFull,
-        survivors.len() as u64,
-        survivors.iter().map(|e| e.size).sum(),
-    );
-    let cached_full: Vec<(&FileEntry, Option<String>)> = survivors
-        .iter()
-        .map(|e| (*e, cache.lookup(e).and_then(|r| r.full.clone())))
-        .collect();
+    ctl.begin_phase(Phase::HashingFull, survivors.len() as u64, survivors.iter().map(|e| e.size).sum());
+    let cached_full: Vec<(&FileEntry, Option<String>)> = survivors.iter().map(|e| (*e, cache.lookup(e).and_then(|r| r.full.clone()))).collect();
     let full: Vec<(&FileEntry, Option<String>, bool)> = cached_full
         .into_par_iter()
         .map(|(e, hit)| {
@@ -220,17 +192,9 @@ pub fn find_duplicates_with(
             let wasted_bytes = size * copies_on_disk.saturating_sub(1);
             let paths: Vec<PathBuf> = entries.into_iter().map(|(p, _)| p).collect();
             let noise = paths.iter().all(|p| crate::noise::is_noise(p));
-            report.groups.push(DupeGroup {
-                hash,
-                size,
-                paths,
-                wasted_bytes,
-                noise,
-            });
+            report.groups.push(DupeGroup { hash, size, paths, wasted_bytes, noise });
         }
     }
-    report
-        .groups
-        .sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes).then(a.hash.cmp(&b.hash)));
+    report.groups.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes).then(a.hash.cmp(&b.hash)));
     Ok(report)
 }

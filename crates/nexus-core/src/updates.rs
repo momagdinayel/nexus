@@ -50,7 +50,7 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Equal => match (cp, lp) {
-            (Some(_), None) => true,  // current is a pre-release, latest is the real release
+            (Some(_), None) => true, // current is a pre-release, latest is the real release
             (None, _) => false,
             (Some(c), Some(l)) => pre_cmp(&l, &c) == std::cmp::Ordering::Greater,
         },
@@ -109,11 +109,7 @@ pub fn check_for_update(current: &str) -> UpdateInfo {
         .redirects(0)
         .https_only(true)
         .build();
-    let resp = agent
-        .get(LATEST_RELEASE_API)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", "NEXUS-update-check")
-        .call();
+    let resp = agent.get(LATEST_RELEASE_API).set("Accept", "application/vnd.github+json").set("User-Agent", "NEXUS-update-check").call();
     match resp {
         Ok(r) => {
             use std::io::Read;
