@@ -1,4 +1,5 @@
 use crate::control::{Cancelled, Phase, ScanControl};
+use crate::platform::LockOk;
 use jwalk::WalkDirGeneric;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -141,7 +142,7 @@ pub fn walk_with(roots: &[PathBuf], opts: &ScanOptions, ctl: &Arc<ScanControl>) 
                     let name = child.file_name().to_string_lossy();
                     if ft.is_dir() {
                         if name == ".git" {
-                            git.lock().unwrap().push(parent.to_path_buf());
+                            git.lock_ok().push(parent.to_path_buf());
                         }
                         if excludes.iter().any(|e| e == name.as_ref()) {
                             child.read_children_path = None;
@@ -150,7 +151,7 @@ pub fn walk_with(roots: &[PathBuf], opts: &ScanOptions, ctl: &Arc<ScanControl>) 
                         // A linked worktree or a submodule has a small FILE named .git ("gitdir: <path>")
                         // instead of a folder. Only a file that really starts that way counts.
                         if name == ".git" && looks_like_gitfile(&parent.join(".git")) {
-                            git.lock().unwrap().push(parent.to_path_buf());
+                            git.lock_ok().push(parent.to_path_buf());
                         }
                         if let Ok(md) = child.metadata() {
                             // Online-only cloud files are never read: reading would download them.
@@ -207,7 +208,7 @@ pub fn walk_with(roots: &[PathBuf], opts: &ScanOptions, ctl: &Arc<ScanControl>) 
 
     // Do not `Arc::try_unwrap` here: jwalk's worker threads may still hold a clone of
     // the closure, which made this silently return an empty list (a race).
-    out.git_roots = std::mem::take(&mut *git_roots.lock().unwrap());
+    out.git_roots = std::mem::take(&mut *git_roots.lock_ok());
     out.git_roots.sort();
     out.git_roots.dedup();
     Ok(out)

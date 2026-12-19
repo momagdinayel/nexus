@@ -7326,3 +7326,29 @@ fn no_archive_or_undo_ever_touches_a_file_outside_the_chosen_folders() {
         assert_eq!(outside_before, outside_after, "round {round}: a file outside the chosen folder changed");
     }
 }
+
+#[test]
+fn lock_ok_works_after_a_thread_panicked_while_holding_the_lock() {
+    use nexus_core::platform::LockOk;
+    let m = std::sync::Arc::new(std::sync::Mutex::new(5));
+    let m2 = std::sync::Arc::clone(&m);
+    let _ = std::thread::spawn(move || {
+        let _g = m2.lock().unwrap();
+        panic!("died holding the lock");
+    })
+    .join();
+    assert!(m.is_poisoned(), "the test must really poison the lock");
+    *m.lock_ok() += 1;
+    assert_eq!(*m.lock_ok(), 6);
+}
+
+#[test]
+fn the_walk_and_the_monitor_do_not_use_a_panicking_lock() {
+    // a poisoned lock must never turn into a second panic inside the library code
+    let src = |f: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(f)).unwrap();
+    for f in ["walk.rs", "monitor.rs"] {
+        let s = src(f);
+        let prod = s.split("#[cfg(test)]").next().unwrap();
+        assert!(!prod.contains(".lock().unwrap()"), "{f} still uses lock().unwrap() outside its tests");
+    }
+}

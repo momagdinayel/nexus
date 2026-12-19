@@ -266,3 +266,14 @@ pub fn is_closed_pipe_message(text: &str) -> bool {
     }
     false
 }
+
+/// Lock a mutex even if another thread panicked while holding it. The state behind NEXUS's locks is
+/// plain data that stays valid, and one panicking worker must not make every later call panic too.
+pub trait LockOk<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
+}
+impl<T> LockOk<T> for std::sync::Mutex<T> {
+    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

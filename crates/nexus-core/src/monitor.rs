@@ -12,6 +12,7 @@
 //! debounced so a download that writes a file 200 times triggers one re-check, and a re-check
 //! lists only the watched folders (no deep scan, no hashing).
 
+use crate::platform::LockOk;
 use crate::rules::{expand_home, list_watched_files, load_rules, now_unix, plan_rules};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
@@ -131,7 +132,7 @@ impl Monitor {
                     .as_ref()
                     .map(|l| (l.pending, l.pending_bytes, &l.watching, &l.problems) != (s.pending, s.pending_bytes, &s.watching, &s.problems))
                     .unwrap_or(true);
-                *st2.lock().unwrap() = s.clone();
+                *st2.lock_ok() = s.clone();
                 if changed {
                     on_change(&s);
                 }
@@ -164,7 +165,7 @@ impl Monitor {
     }
 
     pub fn status(&self) -> MonitorStatus {
-        self.status.lock().unwrap().clone()
+        self.status.lock_ok().clone()
     }
 
     /// Force a re-check (e.g. after the user saved rules or applied a plan).

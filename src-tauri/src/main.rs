@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use nexus_core::platform::LockOk;
 use nexus_core::*;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -10,18 +11,6 @@ use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{Emitter, Manager};
 
 /// The scan currently running (at most one). Shared with the progress/cancel commands.
-/// Lock a mutex even if another thread panicked while holding it. The data behind these locks is
-/// plain state (a slot, a flag, a last result) that stays valid, and a long-running tray app must
-/// not become unusable because one worker panicked once.
-trait LockOk<T> {
-    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T>;
-}
-impl<T> LockOk<T> for Mutex<T> {
-    fn lock_ok(&self) -> std::sync::MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
 /// Holds the "a scan or check is running" slot and frees it when dropped, on every path
 /// (success, early return, panic of the worker).
 struct SlotGuard<'a>(&'a Mutex<Option<Arc<ScanControl>>>);
@@ -314,18 +303,30 @@ fn to_paths(v: Vec<String>) -> Vec<PathBuf> {
     v.into_iter().map(PathBuf::from).collect()
 }
 
+/// The folders the page names, kept only where they lie inside a folder of the LAST scan. The page
+/// is not trusted: it cannot widen what NEXUS may touch by sending a bigger folder (or `/`), and
+/// with no scan nothing is allowed at all.
+fn trusted_roots(claimed: Vec<String>, last: &LastScan) -> Vec<PathBuf> {
+    let Ok(d) = last_scan(last) else { return Vec::new() };
+    to_paths(claimed)
+        .into_iter()
+        .filter_map(|r| nexus_core::canonicalize(&r).ok())
+        .filter(|c| d.roots.iter().any(|s| nexus_core::platform::path_starts_with(c, s)))
+        .collect()
+}
+
 /// Preview only: touches nothing.
 #[tauri::command]
-fn archive_preview(files: Vec<String>, roots: Vec<String>) -> ArchivePlan {
-    let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
+fn archive_preview(files: Vec<String>, roots: Vec<String>, last: tauri::State<'_, LastScan>) -> ArchivePlan {
+    let roots = trusted_roots(roots, &last);
     plan_archive(&to_paths(files), &roots, &archive_root())
 }
 
 /// Re-plans from scratch (never trusts a plan sent back from the UI), then moves.
 #[tauri::command]
-async fn archive_execute(files: Vec<String>, roots: Vec<String>) -> Result<ExecResult, String> {
+async fn archive_execute(files: Vec<String>, roots: Vec<String>, last: tauri::State<'_, LastScan>) -> Result<ExecResult, String> {
+    let roots = trusted_roots(roots, &last);
     tauri::async_runtime::spawn_blocking(move || {
-        let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
         let archive = archive_root();
         let plan = plan_archive(&to_paths(files), &roots, &archive);
         if plan.moves.is_empty() {
@@ -380,9 +381,9 @@ struct FileTime {
 /// Modified times for files inside the scanned folders. Metadata only: contents are never
 /// read, and anything outside `roots` is reported as unknown.
 #[tauri::command]
-async fn file_times(files: Vec<String>, roots: Vec<String>) -> Result<Vec<FileTime>, String> {
+async fn file_times(files: Vec<String>, roots: Vec<String>, last: tauri::State<'_, LastScan>) -> Result<Vec<FileTime>, String> {
+    let roots = trusted_roots(roots, &last);
     tauri::async_runtime::spawn_blocking(move || {
-        let roots: Vec<PathBuf> = to_paths(roots).into_iter().filter_map(|r| nexus_core::canonicalize(&r).ok()).collect();
         files
             .into_iter()
             .map(|f| {
@@ -1686,6 +1687,7 @@ mod tests {
         let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
         write(&root, "a.txt", b"hello");
         let f = root.join("a.txt");
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         call(&app, "archive_execute", json!({ "files": [f], "roots": [root] })).expect("archive ok");
         let r = call(&app, "home_summary", json!({})).expect("home ok");
         std::env::remove_var("NEXUS_ARCHIVE_DIR_FOR_TESTS");
@@ -1827,6 +1829,7 @@ mod tests {
         write(&root, "a.txt", b"hello");
         let app = app();
         assert_eq!(call(&app, "archive_overview_get", json!({})).unwrap().as_array().unwrap().len(), 0);
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         call(&app, "archive_execute", json!({ "files": [root.join("a.txt")], "roots": [&root] })).expect("archive");
         let o = call(&app, "archive_overview_get", json!({})).unwrap();
         for k in ["batch_id", "created_at", "label", "files", "bytes", "undone"] {
@@ -1926,6 +1929,7 @@ mod tests {
         write(&root, "a.txt", b"A");
         write(&root, "b.txt", b"B");
         let app = app();
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         let ex = call(&app, "archive_execute", json!({ "files": [root.join("a.txt"), root.join("b.txt")], "roots": [&root] })).unwrap();
         let id = ex["batch_id"].as_str().unwrap().to_string();
         let r = call(&app, "archive_undo_file", json!({ "batchId": id, "original": root.join("a.txt") })).unwrap();
@@ -2126,6 +2130,7 @@ mod tests {
         write(&root, "notes.txt", b"n");
         let app = app();
         assert_eq!(call(&app, "archive_find", json!({ "query": "budget" })).unwrap(), json!([]), "nothing archived yet");
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         call(&app, "archive_execute", json!({ "files": [root.join("Budget 2025.xlsx")], "roots": [&root] })).unwrap();
         let hits = call(&app, "archive_find", json!({ "query": "BUDGET" })).unwrap();
         assert_eq!(hits.as_array().unwrap().len(), 1);
@@ -2476,6 +2481,35 @@ mod tests {
         for p in [settings_path(), profiles_path(), pins_path()] {
             assert!(p.starts_with(&data), "{} is outside NEXUS's data folder {}", p.display(), data.display());
         }
+    }
+
+    #[test]
+    fn archive_commands_ignore_roots_the_scan_did_not_cover() {
+        let (_g, d, _r) = data_env();
+        let base = nexus_core::canonicalize(d.path()).unwrap();
+        let root = base.join("scan");
+        write(&root, "a.txt", b"mine");
+        write(&base, "elsewhere/secret.txt", b"not scanned");
+        let app = app();
+        let outside = base.join("elsewhere/secret.txt");
+        // before any scan nothing can be archived, whatever roots the page claims
+        let e = call(&app, "archive_execute", json!({ "files": [&outside], "roots": [&base] })).unwrap_err().to_string();
+        assert!(e.contains("Nothing valid"), "{e}");
+        assert!(outside.exists());
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
+        // after a scan, a bigger or different root claimed by the page is not believed
+        for claimed in [json!(base), json!(base.join("elsewhere")), json!("/")] {
+            let pv = call(&app, "archive_preview", json!({ "files": [&outside], "roots": [claimed.clone()] })).unwrap();
+            assert!(pv["moves"].as_array().unwrap().is_empty(), "preview accepted {claimed}: {pv}");
+            let e = call(&app, "archive_execute", json!({ "files": [&outside], "roots": [claimed.clone()] })).unwrap_err().to_string();
+            assert!(e.contains("Nothing valid"), "{claimed}: {e}");
+            assert!(outside.exists(), "a file outside the scan was moved");
+        }
+        // the real scanned folder still works, and so does a sub-folder of it
+        let ok = call(&app, "archive_preview", json!({ "files": [root.join("a.txt")], "roots": [&root] })).unwrap();
+        assert_eq!(ok["moves"].as_array().unwrap().len(), 1);
+        let sub = call(&app, "archive_preview", json!({ "files": [root.join("a.txt")], "roots": [root.join("")] })).unwrap();
+        assert_eq!(sub["moves"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -2928,6 +2962,7 @@ mod tests {
         let roots = json!([root]);
         let app = app();
 
+        call(&app, "scan", json!({ "paths": [&root] })).unwrap();
         let pv = call(&app, "archive_preview", json!({ "files": files, "roots": roots })).unwrap();
         assert_eq!(pv["moves"].as_array().unwrap().len(), 2);
         assert!(root.join("keep/a.txt").exists(), "preview must not move anything");
@@ -2969,6 +3004,7 @@ mod tests {
         let gone = nexus_core::canonicalize(inside.path()).unwrap().join("missing.txt");
         let app = app();
 
+        call(&app, "scan", json!({ "paths": [inside.path()] })).unwrap();
         let r = call(&app, "file_times", json!({ "files": [a, b, gone], "roots": [inside.path()] })).unwrap();
         let rows = r.as_array().unwrap();
         assert_eq!(rows.len(), 3, "one row per requested file, in order");
