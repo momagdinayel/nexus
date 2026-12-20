@@ -43,3 +43,36 @@ pub(crate) async fn settings_set_secret_scan(enabled: bool) -> Result<Settings, 
     }
     update_settings(&settings_path(), |s| s.secret_scan_enabled = enabled).map_err(|e| format!("Could not save the setting: {e}"))
 }
+
+/// Choose which releases "Check for updates" offers: "stable" (final releases only) or "beta" (test versions too).
+#[tauri::command]
+pub(crate) fn settings_set_update_channel(channel: String) -> Result<Settings, String> {
+    let ch = match channel.as_str() {
+        "stable" => UpdateChannel::Stable,
+        "beta" => UpdateChannel::Beta,
+        _ => return Err("Unknown update channel.".into()),
+    };
+    update_settings(&settings_path(), |s| s.update_channel = ch).map_err(|e| format!("Could not save the setting: {e}"))
+}
+
+#[derive(Serialize)]
+pub(crate) struct WhatsNew {
+    pub(crate) version: String,
+    /// True when the user has not yet been shown the note for this version.
+    pub(crate) show: bool,
+}
+
+/// Is there a "What's new" note to show for the version that is running now?
+#[tauri::command]
+pub(crate) fn whats_new_get() -> WhatsNew {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let show = load_settings(&settings_path()).last_seen_version.as_deref() != Some(version.as_str());
+    WhatsNew { version, show }
+}
+
+/// The user closed the note: remember that this version's note was seen.
+#[tauri::command]
+pub(crate) fn whats_new_seen() -> Result<(), String> {
+    let v = env!("CARGO_PKG_VERSION").to_string();
+    update_settings(&settings_path(), |s| s.last_seen_version = Some(v)).map(|_| ()).map_err(|e| format!("Could not save the setting: {e}"))
+}

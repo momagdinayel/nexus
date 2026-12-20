@@ -52,6 +52,10 @@ pub(crate) struct ScanData {
     pub(crate) files: Vec<FileEntry>,
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) projects: Vec<Project>,
+    /// For saving reports: the duplicate sets and biggest folders of that scan, and when it finished.
+    pub(crate) groups: Vec<DupeGroup>,
+    pub(crate) biggest: Vec<FolderSize>,
+    pub(crate) taken_at: i64,
 }
 
 pub(crate) fn last_scan(state: &LastScan) -> Result<Arc<ScanData>, String> {

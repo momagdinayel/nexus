@@ -93,7 +93,7 @@ describe("the translation covers everything", () => {
   it("no Arabic entry is empty or left in English", () => {
     // Names that are written the same way in every language: the product, the tools and file formats
     // it talks about, and the keys on the keyboard. Anything else in Latin letters is untranslated text.
-    const NAMES = /\b(?:NEXUS|Git|git|HEAD|HEIC|RAW|Gradle|Maven|Rust|Python|Node|Postman|Time Machine|Machine|Time|Mac|macOS|Windows|Ctrl|Cmd|Enter|Esc|status|nexus|ignore|nexus-ignore|node_modules|\.git|\.DS_Store|Thumbs\.db|DS_Store|Thumbs|db|modules|node|npm|USB|MB|VS Code|IntelliJ|VPN|AWS|GitHub|Slack|Google|API|JSON|web|auth|json|PDF|Word|Excel|PowerPoint|Apidog|Downloads|dmg|pkg|exe|msi|rules|min_size_mb|older_than_days|name_contains|extensions|watch|move_to|pdf)\b/g;
+    const NAMES = /\b(?:NEXUS|Git|git|HEAD|HEIC|RAW|Gradle|Maven|Rust|Python|Node|Postman|Time Machine|Machine|Time|Mac|macOS|Windows|Ctrl|Cmd|Enter|Esc|Tab|CSV|status|nexus|ignore|nexus-ignore|node_modules|\.git|\.DS_Store|Thumbs\.db|DS_Store|Thumbs|db|modules|node|npm|USB|MB|VS Code|IntelliJ|VPN|AWS|GitHub|Slack|Google|API|JSON|web|auth|json|PDF|Word|Excel|PowerPoint|Apidog|Downloads|dmg|pkg|exe|msi|rules|min_size_mb|older_than_days|name_contains|extensions|watch|move_to|pdf)\b/g;
     const bad: string[] = [];
     for (const [k, v] of Object.entries(AR)) {
       const forms = typeof v === "string" ? [v] : Object.values(v);

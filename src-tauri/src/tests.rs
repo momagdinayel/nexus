@@ -44,6 +44,11 @@ fn app() -> tauri::App<MockRuntime> {
             update_install,
             disk_now,
             settings_get,
+            settings_set_update_channel,
+            whats_new_get,
+            whats_new_seen,
+            scan_history,
+            export_report,
             settings_set_summary,
             settings_set_secret_scan,
             secret_check,
@@ -706,6 +711,8 @@ fn program_sources() -> Vec<(&'static str, &'static str)> {
         ("commands/info.rs", include_str!("commands/info.rs")),
         ("commands/pins.rs", include_str!("commands/pins.rs")),
         ("commands/profiles.rs", include_str!("commands/profiles.rs")),
+        ("commands/reports.rs", include_str!("commands/reports.rs")),
+        ("dropzone.rs", include_str!("dropzone.rs")),
         ("commands/rules.rs", include_str!("commands/rules.rs")),
         ("commands/scan.rs", include_str!("commands/scan.rs")),
         ("commands/search.rs", include_str!("commands/search.rs")),
@@ -1898,14 +1905,14 @@ fn unknown_command_is_an_error_not_a_panic() {
 fn installing_an_update_is_refused_without_the_updater_and_while_a_scan_runs() {
     // The test app has no updater plugin: the command must say so and touch nothing, never panic or hang.
     let app = self::app();
-    let e = call(&app, "update_install", json!({})).unwrap_err();
+    let e = call(&app, "update_install", json!({ "version": "v9.9.9" })).unwrap_err();
     assert!(e.to_string().contains("not available in this build"), "{e}");
     // with the updater present, a running scan still blocks it
     let app = self::app();
     app.manage(UpdaterOn);
     let st = app.state::<ScanState>();
     let (guard, _ctl) = claim_slot(&st.0, "busy").unwrap();
-    let e = call(&app, "update_install", json!({})).unwrap_err();
+    let e = call(&app, "update_install", json!({ "version": "v9.9.9" })).unwrap_err();
     assert!(e.to_string().contains("A scan is running"), "{e}");
     drop(guard);
 }
@@ -1926,4 +1933,228 @@ fn the_updater_is_configured_with_a_key_an_https_github_endpoint_and_signed_arti
     // the plugin may only do what the window needs: check/download/install go through our own command
     let caps = std::fs::read_to_string(root.join("capabilities/default.json")).unwrap();
     assert!(!caps.contains("updater:"), "the page must not talk to the updater directly");
+}
+
+// ---------------- update channel, What's new, scan history, export, drag and drop
+
+#[test]
+fn the_update_channel_is_saved_validated_and_touches_no_other_switch() {
+    let (_g, _d, _r) = data_env();
+    let app = app();
+    let s = call(&app, "settings_get", json!({})).unwrap();
+    assert_eq!(s["update_channel"], "beta", "betas are offered by default while every release is a beta");
+    let s = call(&app, "settings_set_update_channel", json!({ "channel": "stable" })).unwrap();
+    assert_eq!(s["update_channel"], "stable");
+    assert_eq!(call(&app, "settings_get", json!({})).unwrap()["update_channel"], "stable", "it is kept on disk");
+    assert_eq!(s["secret_scan_enabled"], false, "choosing a channel never switches the secret check on");
+    for bad in ["nightly", "", "BETA ", "stable; rm", "null"] {
+        let e = call(&app, "settings_set_update_channel", json!({ "channel": bad })).unwrap_err();
+        assert!(e.to_string().contains("Unknown update channel"), "{bad:?}: {e}");
+    }
+    assert_eq!(call(&app, "settings_get", json!({})).unwrap()["update_channel"], "stable", "a refused value changes nothing");
+    let s = call(&app, "settings_set_update_channel", json!({ "channel": "beta" })).unwrap();
+    assert_eq!(s["update_channel"], "beta");
+}
+
+#[test]
+fn the_whats_new_note_shows_once_per_version_and_changing_a_setting_does_not_hide_it() {
+    let (_g, _d, _r) = data_env();
+    let app = app();
+    let v = env!("CARGO_PKG_VERSION");
+    let n = call(&app, "whats_new_get", json!({})).unwrap();
+    assert_eq!(n["version"], v);
+    assert_eq!(n["show"], true, "never seen before (a first run, or an update from a version that did not record it)");
+    call(&app, "settings_set_summary", json!({ "enabled": true })).unwrap();
+    assert_eq!(call(&app, "whats_new_get", json!({})).unwrap()["show"], true, "unrelated settings do not mark it seen");
+    call(&app, "whats_new_seen", json!({})).unwrap();
+    assert_eq!(call(&app, "whats_new_get", json!({})).unwrap()["show"], false);
+    let s = call(&app, "settings_get", json!({})).unwrap();
+    assert_eq!(s["last_seen_version"], v);
+    assert_eq!(s["weekly_summary_enabled"], true, "marking it seen keeps the other switches");
+    // a different (older) recorded version means "an update happened": show it again
+    update_settings(&settings_path(), |s| s.last_seen_version = Some("0.0.1".into())).unwrap();
+    assert_eq!(call(&app, "whats_new_get", json!({})).unwrap()["show"], true);
+}
+
+fn scanned(app: &tauri::App<MockRuntime>, root: &std::path::Path) -> Value {
+    call(app, "scan", json!({ "paths": [root] })).expect("scan ok")
+}
+
+#[test]
+fn scan_history_needs_a_scan_then_lists_each_scan_newest_first_with_what_changed() {
+    let (_g, d, _r) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "a.txt", b"aaaa");
+    let app = app();
+    let e = call(&app, "scan_history", json!({})).unwrap_err();
+    assert!(e.to_string().contains("Scan some folders first"), "{e}");
+    scanned(&app, &root);
+    // make the first record older so the two scans have different times, then add a file and scan again
+    let hf = history_file(&data_root(), std::slice::from_ref(&root));
+    let mut recs = load_history(&hf);
+    assert_eq!(recs.len(), 1, "every finished scan is remembered");
+    recs[0].taken_at -= 1000;
+    std::fs::write(&hf, serde_json::to_vec(&recs).unwrap()).unwrap();
+    write(&root, "b.txt", b"bbbbbbbb");
+    scanned(&app, &root);
+    let rows = call(&app, "scan_history", json!({})).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0]["taken_at"].as_i64().unwrap() > rows[1]["taken_at"].as_i64().unwrap(), "newest first");
+    assert_eq!(rows[0]["files_delta"], 1);
+    assert_eq!(rows[0]["bytes_delta"], 8);
+    assert!(rows[1]["files_delta"].is_null(), "the first scan has nothing to compare with");
+    for k in ["files", "bytes", "wasted", "wasted_delta", "archived_files", "archived_bytes"] {
+        assert!(rows[0].get(k).is_some(), "missing {k}");
+    }
+    // another set of folders has its own, empty, history
+    let other = root.parent().unwrap().join("other");
+    write(&other, "z.txt", b"z");
+    scanned(&app, &other);
+    assert_eq!(call(&app, "scan_history", json!({})).unwrap().as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn scan_history_counts_what_was_archived_between_two_scans() {
+    let (_g, d, _r) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "dup1.txt", b"same-bytes");
+    write(&root, "dup2.txt", b"same-bytes");
+    let app = app();
+    scanned(&app, &root);
+    call(&app, "archive_execute", json!({ "files": [root.join("dup2.txt")], "roots": [root] })).unwrap();
+    // scans bracket "now": one in the past, one in the future
+    let hf = history_file(&data_root(), std::slice::from_ref(&root));
+    let now = now_unix();
+    let recs = vec![ScanRecord { taken_at: now - 100, files: 2, bytes: 20, wasted: 10 }, ScanRecord { taken_at: now + 100, files: 1, bytes: 10, wasted: 0 }];
+    std::fs::write(&hf, serde_json::to_vec(&recs).unwrap()).unwrap();
+    let rows = call(&app, "scan_history", json!({})).unwrap();
+    assert_eq!(rows[0]["archived_files"], 1);
+    assert_eq!(rows[0]["archived_bytes"], 10);
+    assert_eq!(rows[0]["files_delta"], -1);
+    assert_eq!(rows[0]["wasted_delta"], -10);
+}
+
+fn export_to(app: &tauri::App<MockRuntime>, kind: &str, path: &std::path::Path) -> Result<Value, Value> {
+    std::env::set_var("NEXUS_EXPORT_PATH_FOR_TESTS", path);
+    let r = call(app, "export_report", json!({ "kind": kind }));
+    std::env::remove_var("NEXUS_EXPORT_PATH_FOR_TESTS");
+    r
+}
+
+#[test]
+fn every_export_kind_writes_a_file_with_the_right_extension_and_never_replaces_one() {
+    let (_g, d, root0) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "a/same.txt", b"identical-content");
+    write(&root, "b/same copy.txt", b"identical-content");
+    write(&root, "big/huge.bin", &vec![0u8; 51 * 1024 * 1024]);
+    let app = app();
+    // nothing scanned yet: refused before any dialog
+    assert!(export_to(&app, "duplicates", &root0.join("x.csv")).unwrap_err().to_string().contains("Scan some folders first"));
+    scanned(&app, &root);
+    let out = root0.join("out");
+    let r = export_to(&app, "duplicates", &out.join("dupes")).unwrap();
+    let p = std::path::PathBuf::from(r["path"].as_str().unwrap());
+    assert_eq!(p.file_name().unwrap(), "dupes.csv", "the extension is added by the program");
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.trim_start_matches('\u{feff}').starts_with("group,size_bytes,wasted_bytes,copies,path\n") && text.contains("same copy.txt"), "{text}");
+    assert_eq!(r["truncated"], false);
+    // a second export to the same name goes beside it
+    let r2 = export_to(&app, "duplicates", &out.join("dupes.csv")).unwrap();
+    assert_eq!(std::path::Path::new(r2["path"].as_str().unwrap()).file_name().unwrap(), "dupes (2).csv");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "the first file is untouched");
+    // a typed .exe never stays the only extension
+    let r3 = export_to(&app, "folders", &out.join("tool.exe")).unwrap();
+    assert!(r3["path"].as_str().unwrap().ends_with("tool.exe.csv"), "{r3}");
+    let large = std::fs::read_to_string(export_to(&app, "large", &out.join("l")).unwrap()["path"].as_str().unwrap()).unwrap();
+    assert!(large.contains("huge.bin"), "{large}");
+    let summary = export_to(&app, "summary", &out.join("s")).unwrap();
+    assert!(summary["path"].as_str().unwrap().ends_with("s.txt"));
+    assert!(std::fs::read_to_string(summary["path"].as_str().unwrap()).unwrap().contains("NEXUS scan summary"));
+    for bad in ["", "all", "../x", "Duplicates"] {
+        assert!(export_to(&app, bad, &out.join("bad")).unwrap_err().to_string().contains("Unknown report"), "{bad:?}");
+    }
+    assert!(!out.join("bad.csv").exists());
+    // the scanned folders are untouched by exporting
+    assert!(root.join("a/same.txt").exists() && root.join("b/same copy.txt").exists());
+}
+
+#[test]
+fn cancelling_the_save_window_writes_nothing_and_a_spreadsheet_formula_name_is_made_safe() {
+    let (_g, d, root0) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "x/=HYPERLINK(1).txt", b"formula-name-content");
+    write(&root, "y/copy.txt", b"formula-name-content");
+    let app = app();
+    scanned(&app, &root);
+    assert!(export_to(&app, "duplicates", std::path::Path::new("cancel")).unwrap().is_null(), "cancel is not an error");
+    assert!(!std::path::Path::new("cancel.csv").exists());
+    let r = export_to(&app, "duplicates", &root0.join("f")).unwrap();
+    let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(!text.lines().any(|l| l.split(',').any(|c| c.starts_with("=") || c.starts_with("\"="))), "{text}");
+}
+
+#[test]
+fn dropping_onto_the_window_adds_only_real_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let root = nexus_core::canonicalize(d.path()).unwrap();
+    write(&root, "folder_a/x.txt", b"x");
+    write(&root, "folder_b/y.txt", b"y");
+    write(&root, "just_a_file.txt", b"f");
+    let paths = vec![root.join("folder_a"), root.join("just_a_file.txt"), root.join("missing"), root.join("folder_a"), root.join("folder_b/../folder_b")];
+    let got = dropped_folders(&paths);
+    assert_eq!(
+        got.folders,
+        vec![root.join("folder_a").to_string_lossy().into_owned(), root.join("folder_b").to_string_lossy().into_owned()],
+        "dedup, real folders only, tidy paths"
+    );
+    assert_eq!(got.ignored, 2, "the file and the missing path");
+    let none = dropped_folders(&[]);
+    assert!(none.folders.is_empty() && none.ignored == 0);
+    let many: Vec<PathBuf> = (0..500).map(|_| root.join("folder_a")).chain((0..100).map(|i| root.join(format!("n{i}")))).collect();
+    assert!(dropped_folders(&many).folders.len() <= MAX_DROPPED_FOLDERS);
+}
+
+#[test]
+fn the_window_remembers_size_and_place_but_never_whether_it_was_hidden_and_may_not_be_driven_by_the_page() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    // size, place and maximised only: "visible" would bring a window back at login that --background hid
+    assert!(main.contains("tauri_plugin_window_state"), "the plugin is registered");
+    assert!(main.contains("StateFlags::SIZE") && main.contains("StateFlags::POSITION") && main.contains("StateFlags::MAXIMIZED"));
+    assert!(!main.contains("StateFlags::VISIBLE") && !main.contains("StateFlags::all()"), "never restore visibility");
+    let caps = std::fs::read_to_string(root.join("capabilities/default.json")).unwrap();
+    assert!(!caps.contains("window-state:"), "the page must not talk to the plugin");
+    let toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(toml.contains("tauri-plugin-window-state"));
+}
+
+#[test]
+fn scan_history_does_not_count_files_archived_from_other_folders() {
+    let (_g, d, _r) = data_env();
+    let base = nexus_core::canonicalize(d.path()).unwrap();
+    let (mine, other) = (base.join("mine"), base.join("other"));
+    write(&mine, "a.txt", b"same-bytes");
+    write(&mine, "b.txt", b"same-bytes");
+    write(&other, "c.txt", b"other-bytes");
+    write(&other, "d.txt", b"other-bytes");
+    let app = app();
+    scanned(&app, &other);
+    call(&app, "archive_execute", json!({ "files": [other.join("d.txt")], "roots": [&other] })).unwrap();
+    scanned(&app, &mine);
+    let now = now_unix();
+    let hf = history_file(&data_root(), std::slice::from_ref(&mine));
+    let recs = vec![ScanRecord { taken_at: now - 100, files: 2, bytes: 20, wasted: 10 }, ScanRecord { taken_at: now + 100, files: 2, bytes: 20, wasted: 10 }];
+    std::fs::write(&hf, serde_json::to_vec(&recs).unwrap()).unwrap();
+    let rows = call(&app, "scan_history", json!({})).unwrap();
+    assert_eq!(rows[0]["archived_files"], 0, "the file archived from the OTHER folder is not part of this history: {rows}");
+}
+
+#[test]
+fn installing_needs_the_version_the_user_was_shown() {
+    let app = self::app();
+    app.manage(UpdaterOn);
+    assert!(call(&app, "update_install", json!({})).is_err(), "no version: refused before anything happens");
+    assert!(call(&app, "update_install", json!({ "version": null })).is_err());
 }

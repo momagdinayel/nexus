@@ -23,6 +23,14 @@ import { shortenDir, splitPath } from "./pathParts";
 import { explainError } from "./errors";
 import { N_, T, dateLocale, num, t, tb, tp, useLang } from "./i18n";
 import { LanguageButton } from "./LanguageButton";
+import { ExportBar, ScanHistoryBox, ShortcutsDialog, WhatsNewDialog } from "./ExtrasUi";
+import { mergeDropped, tabFromSaved } from "./extras";
+
+const TAB_KEY = "nexus.tab";
+/** Tabs that make sense straight after launch: not the ones that need a scan on screen first. */
+const STARTABLE: ReadonlySet<string> = new Set(["home", "verify", "find", "rules", "archive", "history"]);
+const readSaved = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
+const MAX_FOLDERS = 200;
 
 type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "tidy" | "diskmap" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
@@ -40,11 +48,17 @@ export function App() {
   const archiveLabel = useArchiveLabel();
   const info = useInfo();
   const [folders, setFolders] = useState<string[]>([]);
+  // The newest list, readable from event handlers that were set up once.
+  const foldersRef = useRef<string[]>([]);
+  useEffect(() => { foldersRef.current = folders; }, [folders]);
   const [report, setReport] = useState<ScanReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("home");
+  const [tab, setTab] = useState<Tab>(() => tabFromSaved(readSaved(TAB_KEY), STARTABLE) as Tab);
+  const [showKeys, setShowKeys] = useState(false);
+  const [whatsNew, setWhatsNew] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [query, setQuery] = useState("");
   // How many duplicate groups are drawn. Thousands at once made the window freeze for seconds.
   const [shownGroups, setShownGroups] = useState(resetShown());
@@ -65,9 +79,43 @@ export function App() {
   const [cmp, setCmp] = useState<[string, string] | null>(null);
   const [focusProject, setFocusProject] = useState<string | null>(null);
 
-  // Cmd+K (macOS) / Ctrl+K (Windows, Linux) opens quick search from anywhere.
+  // Remember the tab, so NEXUS reopens where it was left.
+  useEffect(() => { try { localStorage.setItem(TAB_KEY, tab); } catch { /* private mode: not remembered */ } }, [tab]);
+
+  // Once after an update (and on a first run): what is new in this version.
+  useEffect(() => {
+    invoke<{ version: string; show: boolean }>("whats_new_get")
+      .then((w) => { if (w && w.show === true && typeof w.version === "string") setWhatsNew(w.version); })
+      .catch(() => {});
+  }, []);
+  const closeWhatsNew = () => { setWhatsNew(null); invoke("whats_new_seen").catch(() => {}); };
+
+  // Folders dropped onto the window are added to the list (never scanned until Scan is pressed).
+  useEffect(() => {
+    const a = listen<boolean>("nexus:drag", (e) => setDragging(e.payload === true));
+    const b = listen<{ folders: string[]; ignored: number }>("nexus:dropped", (e) => {
+      setDragging(false);
+      const p = e.payload;
+      const result = mergeDropped(foldersRef.current, p?.folders, MAX_FOLDERS);
+      foldersRef.current = result.folders;
+      setFolders(result.folders);
+      {
+        const ign = typeof p?.ignored === "number" ? p.ignored : 0;
+        const bits = [result.added > 0 ? tp("{n} folder added.|{n} folders added.", result.added) : t("No new folder was added.")];
+        if (ign > 0) bits.push(tp("{n} item was not a folder and was skipped.|{n} items were not folders and were skipped.", ign));
+        if (result.full) bits.push(t("The list is full."));
+        setError(null); setNotice(bits.join(" "));
+      }
+    });
+    return () => { a.then((f) => f()); b.then((f) => f()); };
+  }, []);
+
+  // Cmd+K (macOS) / Ctrl+K (Windows, Linux) opens quick search from anywhere; ? lists the shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) { e.preventDefault(); setShowKeys((o) => !o); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((o) => !o);
@@ -135,7 +183,7 @@ export function App() {
   async function addFolder() {
     const list = asStrings(await invoke("pick_folders"));
     if (list.length === 0) return;
-    setFolders((f) => Array.from(new Set([...f, ...list])));
+    setFolders((f) => mergeDropped(f, list, MAX_FOLDERS).folders);
   }
 
   async function runScan(keepNotice = false, profile: string | null = null) {
@@ -201,6 +249,8 @@ export function App() {
       setError(explainError(e, "undo"));
     }
   }
+  // A history tab restored from the last visit must show its list without being clicked again.
+  useEffect(() => { if (tab === "history") loadHistory(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function undo(id: string) {
     setError(null);
     try {
@@ -553,6 +603,7 @@ export function App() {
 
             {tab === "history" && (
               <>
+                {report && <><ScanHistoryBox refreshKey={`${report.files_scanned}:${batches.length}`} /><ExportBar /></>}
                 <p className="muted">{t("Everything NEXUS moved is in {where}. Undo puts files back exactly where they were and never overwrites anything.", { where: archiveLabel })}</p>
                 {batches.length === 0 && <p className="muted">{t("Nothing archived yet.")}</p>}
                 {batches.map((b) => {
@@ -580,8 +631,12 @@ export function App() {
         </>
       )}
 
+      {dragging && <div className="dropframe" aria-hidden="true"><span>{t("Drop a folder here to add it")}</span></div>}
+      {showKeys && <ShortcutsDialog os={info.os} onClose={() => setShowKeys(false)} />}
+      {whatsNew && !showKeys && <WhatsNewDialog version={whatsNew} onClose={closeWhatsNew} />}
+
       <footer className="about">
-        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · {t("local only; the only network use is the update button")} · <UpdateBox />
+        NEXUS {versionLabel(info)}{info.os ? ` · ${osName(info.os)}` : ""} · {t("local only; the only network use is the update button")} · <UpdateBox /> · <button className="linklike keys-link" onClick={() => setShowKeys(true)}>{t("Shortcuts (?)")}</button>
       </footer>
 
       <ErrorBoundary label={N_("search")}><QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}

@@ -97,6 +97,7 @@ pub(crate) fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(S
     let snap_file = snapshot_file(&data_root(), &roots);
     // A scan that could not read some folders is not compared and not remembered.
     let changes = record_scan(&snap_file, &snap, w.skipped.is_empty());
+    record_history(&history_file(&data_root(), &roots), ScanRecord { taken_at: now, files: snap.files, bytes: snap.bytes, wasted }, w.skipped.is_empty());
     let disk = disk_status(&roots[0]);
     let biggest = biggest_folders(&w.files, &roots, 10);
 
@@ -117,7 +118,14 @@ pub(crate) fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(S
         biggest_folders: biggest,
         disk,
     };
-    let data = ScanData { projects: report.projects.iter().map(|p| p.project.clone()).collect(), files: w.files, roots };
+    let data = ScanData {
+        projects: report.projects.iter().map(|p| p.project.clone()).collect(),
+        files: w.files,
+        roots,
+        groups: report.duplicates.groups.clone(),
+        biggest: report.biggest_folders.clone(),
+        taken_at: now,
+    };
     Ok((report, data))
 }
 

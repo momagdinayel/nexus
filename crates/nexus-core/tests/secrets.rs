@@ -101,7 +101,9 @@ fn search_and_recent_do_not_expose_contents_and_secret_names_stay_findable_only_
 #[test]
 fn the_secret_check_is_off_unless_the_user_turned_it_on() {
     assert!(Settings::default().secret_scan_consent().is_none(), "default: off, no consent can exist");
-    assert!(Settings { secret_scan_enabled: false, weekly_summary_enabled: true, last_summary_week: None }.secret_scan_consent().is_none());
+    assert!(Settings { secret_scan_enabled: false, weekly_summary_enabled: true, last_summary_week: None, ..Default::default() }
+        .secret_scan_consent()
+        .is_none());
     assert!(Settings { secret_scan_enabled: true, ..Default::default() }.secret_scan_consent().is_some());
     // a missing, damaged, oversized or hostile settings file means everything off
     let d = tempfile::tempdir().unwrap();

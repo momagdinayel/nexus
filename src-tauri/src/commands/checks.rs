@@ -1,18 +1,23 @@
 use crate::prelude::*;
 
 /// The only network request the app can make, and only when the user presses "Check for updates".
+/// Which releases count (stable only, or betas too) comes from the saved setting, read now.
 #[tauri::command]
 pub(crate) async fn update_check() -> Result<UpdateInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    tauri::async_runtime::spawn_blocking(move || check_for_update(&current)).await.map_err(|e| e.to_string())
+    let channel = load_settings(&settings_path()).update_channel;
+    tauri::async_runtime::spawn_blocking(move || check_for_update(&current, channel)).await.map_err(|e| e.to_string())
 }
 
 /// Install the newer version: download it, check its signature against the key built into this app,
-/// run the installer and restart. Only when the user presses "Install update". Refused while a scan or
-/// another check is running, and in a build without the updater (tests, other platforms).
+/// run the installer and restart. Only when the user presses "Install update". `version` is the one
+/// the user was shown; it is checked again against the releases page and refused if it is no longer
+/// the newest of the chosen channel. Refused while a scan or another check is running, and in a
+/// build without the updater (tests, other platforms).
 #[tauri::command]
 pub(crate) async fn update_install<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    version: String,
     scan_state: tauri::State<'_, ScanState>,
     extras: tauri::State<'_, Extras>,
 ) -> Result<(), String> {
@@ -24,22 +29,42 @@ pub(crate) async fn update_install<R: tauri::Runtime>(
         return Err("A scan is running. Wait for it to finish, then install the update.".into());
     }
     let _busy = take_busy(&extras)?;
-    install_update(&app).await
+    let channel = load_settings(&settings_path()).update_channel;
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let tag = tauri::async_runtime::spawn_blocking(move || {
+        let body = fetch_releases().map_err(|private| {
+            if private {
+                "Could not check: the releases page is private or not reachable from here.".to_string()
+            } else {
+                "Could not check for updates. Are you online?".to_string()
+            }
+        })?;
+        install_target(&current, &body, channel, Some(version.as_str()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let manifest = release_manifest_url(&tag).ok_or_else(|| "That version name is not one NEXUS can install.".to_string())?;
+    install_update(&app, &manifest, &tag, channel).await
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-async fn install_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+async fn install_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>, manifest: &str, tag: &str, channel: UpdateChannel) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| format!("Could not start the update: {e}"))?;
+    let url: tauri::Url = manifest.parse().map_err(|_| "That version name is not one NEXUS can install.".to_string())?;
+    // Only this one release's signed list is read, and the key built into this app must verify what it names.
+    let updater = app.updater_builder().endpoints(vec![url]).and_then(|b| b.build()).map_err(|e| format!("Could not start the update: {e}"))?;
     let update = updater.check().await.map_err(|e| format!("Could not check for the update: {e}"))?;
     let Some(update) = update else { return Err("You already have the newest version.".into()) };
+    if !manifest_matches_tag(&update.version, tag, channel) {
+        return Err("The update list of that release names a different version than the one shown, so nothing was installed. Check for updates again.".into());
+    }
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update was not installed: {e}"))?;
     // Windows has already started the installer and exited; elsewhere start the new version ourselves.
     app.restart();
 }
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-async fn install_update<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Result<(), String> {
+async fn install_update<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, _manifest: &str, _tag: &str, _channel: UpdateChannel) -> Result<(), String> {
     Err("Updating from inside the app is not available on this system.".into())
 }
 

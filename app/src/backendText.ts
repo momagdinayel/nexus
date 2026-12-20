@@ -52,10 +52,13 @@ export const STATIC: string[] = [
   N_("That file is not in that batch (it may already be restored)."),
   N_("a rule has no name"),
   N_("A scan is running."),
+  N_("Unknown report."), N_("Unknown update channel."), N_("You already have the newest version."), N_("That version name is not one NEXUS can install."),
+  N_("Could not check for updates. Are you online?"), N_("Could not check: the releases page is private or not reachable from here."),
 ];
 
 /** [pattern, template with {name} holes, names of the groups in order] */
 export const PATTERNS: [RegExp, string, string[]][] = [
+  [/^A different version is now the newest \((.+)\)\. Check for updates again\.$/s, N_("A different version is now the newest ({tag}). Check for updates again."), ["tag"]],
   [/^Not a readable folder: (.+)$/s, N_("Not a readable folder: {p}"), ["p"]],
   [/^Not a folder: (.+)$/s, N_("Not a folder: {p}"), ["p"]],
   [/^Not under Git, but inside your (.+) folder, so a synced copy likely exists \(without history\)\.$/s, N_("Not under Git, but inside your {p} folder, so a synced copy likely exists (without history)."), ["p"]],

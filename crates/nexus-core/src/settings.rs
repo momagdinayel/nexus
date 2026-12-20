@@ -6,6 +6,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Which releases "Check for updates" offers. Betas are the default today because every release is
+/// still a beta; once a final release exists, "Stable only" skips the betas.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    /// Also the answer for any word this version does not know, so a damaged value never wipes the other switches.
+    #[default]
+    #[serde(other)]
+    Beta,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Settings {
     /// Allow the secret check to read the text of files in a project you choose. Default: off.
@@ -18,6 +30,12 @@ pub struct Settings {
     /// produces at most one.
     #[serde(default)]
     pub last_summary_week: Option<i64>,
+    /// Stable releases only, or betas too.
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
+    /// The app version the user was last shown the "What's new" note for. `None` = never (a first install).
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
 }
 
 pub fn settings_file(dir: &Path) -> PathBuf {

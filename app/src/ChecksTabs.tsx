@@ -1,3 +1,4 @@
+import { channelHelp } from "./extras";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MoreBar, useShown } from "./Paged";
@@ -148,7 +149,7 @@ export function SettingsBox() {
   const [s, setS] = useState<Settings | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  useEffect(() => { invoke("settings_get").then((v) => { const got = v as Partial<Settings> | null; if (got && typeof got === "object") setS({ secret_scan_enabled: got.secret_scan_enabled === true, weekly_summary_enabled: got.weekly_summary_enabled === true, last_summary_week: typeof got.last_summary_week === "number" ? got.last_summary_week : null }); else setErr(t("Could not read the settings.")); }).catch(() => setErr(t("Could not read the settings."))); }, []);
+  useEffect(() => { invoke("settings_get").then((v) => { const got = v as Partial<Settings> | null; if (got && typeof got === "object") setS({ secret_scan_enabled: got.secret_scan_enabled === true, weekly_summary_enabled: got.weekly_summary_enabled === true, last_summary_week: typeof got.last_summary_week === "number" ? got.last_summary_week : null, update_channel: got.update_channel === "stable" ? "stable" : "beta" }); else setErr(t("Could not read the settings.")); }).catch(() => setErr(t("Could not read the settings."))); }, []);
   async function secret(on: boolean) {
     setErr(null); setNote(null);
     try {
@@ -160,6 +161,10 @@ export function SettingsBox() {
   async function summary(on: boolean) {
     setErr(null); setNote(null);
     try { const r = (await invoke("settings_set_summary", { enabled: on })) as Partial<Settings> | null; setS((cur) => (cur ? { ...cur, weekly_summary_enabled: !!r && r.weekly_summary_enabled === true } : cur)); } catch (e) { setErr(msg(e)); }
+  }
+  async function channel(c: "stable" | "beta") {
+    setErr(null); setNote(null);
+    try { const r = (await invoke("settings_set_update_channel", { channel: c })) as Partial<Settings> | null; setS((cur) => (cur ? { ...cur, update_channel: r && r.update_channel === "stable" ? "stable" : "beta" } : cur)); } catch (e) { setErr(msg(e)); }
   }
   if (!s) return err ? <p className="warn" role="alert">{err}</p> : null;
   return (
@@ -180,6 +185,12 @@ export function SettingsBox() {
         </label>
         <p className="muted">{t("Off by default. Once a week, while NEXUS is open or in the menu bar, a short notification: work that exists only on this computer, files waiting for your rules, a full disk. Nothing is shown when there is nothing to say.")}</p>
       </div>
+      <fieldset className="setting channel">
+        <legend><strong>{t("Which updates to offer")}</strong></legend>
+        <label><input type="radio" name="update-channel" checked={s.update_channel === "stable"} onChange={() => channel("stable")} /> {t("Stable releases only")}</label>
+        <label><input type="radio" name="update-channel" checked={s.update_channel === "beta"} onChange={() => channel("beta")} /> {t("Include betas (test versions)")}</label>
+        <p className="muted">{channelHelp(s.update_channel)} {t("Nothing is ever installed unless you press Install update.")}</p>
+      </fieldset>
       {note && <p className="muted" role="status">{note}</p>}
       {err && <p className="warn" role="alert">{err}</p>}
     </section>

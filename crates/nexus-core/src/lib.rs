@@ -11,8 +11,10 @@ pub mod compare;
 pub mod control;
 pub mod disk;
 pub mod dupes;
+pub mod export;
 pub mod find;
 pub mod folders;
+pub mod history;
 pub mod hub;
 pub mod images;
 pub mod leaks;
@@ -71,7 +73,12 @@ pub use disk::{
     biggest_folders, disk_level, disk_map, disk_menu_text, disk_status, treemap_layout, DiskLevel, DiskMap, DiskStatus, FolderSize, MapEntry, Rect,
     MAX_MAP_ENTRIES,
 };
+pub use export::{
+    csv_cell, export_duplicates_csv, export_duplicates_csv_limited, export_folders_csv, export_large_files_csv, export_summary_text, force_extension,
+    unique_export_path, write_export, Export, SummaryInput, MAX_EXPORT_ROWS,
+};
 pub use find::{recent_files, recent_files_in, search_files, search_projects, Hit};
+pub use history::{batches_within, history_file, history_rows, load_history, record_history, HistoryRow, ScanRecord, MAX_HISTORY};
 pub use hub::{
     check_changes, find_repeated_projects, hygiene_all, parse_opener, plan_open, project_last_modified, read_git_info, repo_config_is_safe, run_open,
     run_open_checked, strip_credentials, unpushed_commits, unusual_repos, Changes, GitInfo, Hygiene, OpenCommand, Opener, RepeatedProject,
@@ -84,6 +91,9 @@ pub use profiles::{
     delete_profile, find_profile, load_profiles, mark_scanned, next_due, profiles_file, save_profiles, summary_due, summary_text, update_profiles,
     upsert_profile, week_of, Profile, Profiles, Schedule, SummaryFacts, MAX_PROFILES,
 };
-pub use settings::{load_settings, save_settings, settings_file, update_settings, SecretScanConsent, Settings};
+pub use settings::{load_settings, save_settings, settings_file, update_settings, SecretScanConsent, Settings, UpdateChannel};
 pub use snapshot::{diff_snapshots, load_snapshot, record_scan, save_snapshot, snapshot_file, take_snapshot, ChangeReport, FolderGrowth, Snapshot};
-pub use updates::{check_for_update, interpret, is_newer, open_releases_command, parse_version, UpdateInfo, LATEST_RELEASE_API, RELEASES_PAGE};
+pub use updates::{
+    check_for_update, fetch_releases, install_target, interpret, interpret_releases, is_beta_tag, is_newer, manifest_matches_tag, open_releases_command,
+    parse_version, release_manifest_url, UpdateInfo, RELEASES_LIST_API, RELEASES_PAGE,
+};

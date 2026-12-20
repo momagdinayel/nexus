@@ -666,7 +666,7 @@ fn updating_one_setting_never_undoes_another_that_changed_in_the_meantime() {
     // it back ON without their confirmation.
     let d = tempfile::tempdir().unwrap();
     let f = settings_file(d.path());
-    save_settings(&f, &Settings { secret_scan_enabled: true, weekly_summary_enabled: true, last_summary_week: None }).unwrap();
+    save_settings(&f, &Settings { secret_scan_enabled: true, weekly_summary_enabled: true, last_summary_week: None, ..Default::default() }).unwrap();
     let stale = load_settings(&f); // what a slow task is holding
     assert!(stale.secret_scan_enabled);
     // the user turns the secret check off while that task is busy

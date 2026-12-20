@@ -154,6 +154,16 @@ The footer of the app shows the version and the exact commit it was built from, 
 - **Disk map.** A treemap of one scanned folder: each box is a folder or file, sized by everything inside it, biggest first. Click a folder to look inside, use the path above it to go back up; a list below says the same thing for keyboard and screen-reader use. It answers only from your last scan (nothing is read from the disk again, and a folder the scan did not cover cannot be asked about), shows at most 60 boxes and folds the rest into one "smaller entries" line, and changes nothing.
 - **Arabic and right-to-left.** The whole interface is available in Arabic: the language button in the top corner switches between English and العربية (each is always written in itself), the choice is remembered, and the first start follows your system language. The layout mirrors; file paths, commands and sizes stay left-to-right inside Arabic sentences so they read correctly; counts use the right Arabic plural forms (one, two, few, many). Sentences written by NEXUS's own core (for example a reason on the "Only here?" screen) are translated too; a sentence that is not in the catalogue is shown exactly as it is, in English. A test fails the build if any text in the app has no Arabic. **The Arabic was written by an AI and has not been reviewed by a native speaker**: please say what reads wrong. Command-line output (`nexus ...`) stays in English.
 
+### Everyday touches (v0.5.3)
+
+- **Drag a folder onto the window** to add it to the list of folders to scan. Nothing is scanned until you press Scan; files dropped instead of folders are skipped and counted.
+- **Export a report** from the History tab: duplicates, biggest files or biggest folders as CSV (opens in Excel; cells that could be read as formulas are neutralised), or a plain-text summary. You choose where it is saved; an existing file is never overwritten.
+- **Scan history.** Each scan of the same folders is kept (the last 50) and compared with the one before: what grew, what is new, what was archived in between.
+- **Remembers** the window size and position and the tab you were on.
+- **Keyboard shortcuts.** Press `?` (or use the footer link) for the list.
+- **What's new** is shown once after an update.
+- **Update channel.** Settings lets you follow Stable only, or Stable and betas. When a beta is offered NEXUS says so and installing is your choice; nothing is ever installed on its own.
+
 ### More from the command line
 
 ```bash

@@ -8,6 +8,7 @@ import { agoLabel } from "./hub";
 import { humanBytes } from "./home";
 import { T, dateLocale, t, tb, tp } from "./i18n";
 import { asList, withLists } from "./checks";
+import { updateOfferText } from "./extras";
 import {
   hygieneText, needsAttention, sortHygiene,
   type BatchInfo, type Comparison, type HygieneReport, type PackInfo, type UpdateInfo,
@@ -15,9 +16,7 @@ import {
 
 /** The update sentence, built here from the fields so it can be translated (the program's own wording is English). */
 export function updateText(u: UpdateInfo): string {
-  if (u.newer && u.latest) return t("A newer version is available: {latest}. You have {current}.", { latest: u.latest, current: u.current });
-  if (u.latest) return t("You have the latest version ({current}).", { current: u.current });
-  return t("Could not read the latest version. Try again later, or open the releases page.");
+  return updateOfferText(u);
 }
 
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
@@ -160,12 +159,13 @@ export function UpdateBox() {
   const [err, setErr] = useState<string | null>(null);
   async function check() {
     setBusy(true); setErr(null);
-    try { const u = (await invoke("update_check")) as UpdateInfo | null; setU(u && typeof u === "object" && typeof u.message === "string" ? u : { current: "", latest: null, newer: false, page: "", message: "" }); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+    try { const u = (await invoke("update_check")) as UpdateInfo | null; setU(u && typeof u === "object" && typeof u.message === "string" ? u : { current: "", latest: null, newer: false, is_beta: false, no_stable: false, page: "", message: "" }); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   }
   async function install() {
+    if (!u?.latest) return; // nothing was offered, so there is nothing to install
     setInstalling(true); setErr(null);
     // On success the app closes and restarts itself, so nothing after this line normally runs.
-    try { await invoke("update_install"); } catch (e) { setErr(msg(e)); setInstalling(false); }
+    try { await invoke("update_install", { version: u.latest }); } catch (e) { setErr(msg(e)); setInstalling(false); }
   }
   return (
     <div className="update">

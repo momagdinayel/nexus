@@ -3,6 +3,7 @@
 //! NEXUS desktop shell. The work is done by `nexus-core`; these modules only connect it to the window.
 
 mod commands;
+mod dropzone;
 mod paths;
 mod scheduler;
 mod state;
@@ -19,10 +20,12 @@ mod prelude {
     pub(crate) use crate::commands::info::*;
     pub(crate) use crate::commands::pins::*;
     pub(crate) use crate::commands::profiles::*;
+    pub(crate) use crate::commands::reports::*;
     pub(crate) use crate::commands::rules::*;
     pub(crate) use crate::commands::scan::*;
     pub(crate) use crate::commands::search::*;
     pub(crate) use crate::commands::settings::*;
+    pub(crate) use crate::dropzone::*;
     pub(crate) use crate::paths::*;
     pub(crate) use crate::scheduler::*;
     pub(crate) use crate::state::*;
@@ -84,6 +87,11 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
             update_install,
             disk_now,
             settings_get,
+            settings_set_update_channel,
+            whats_new_get,
+            whats_new_seen,
+            scan_history,
+            export_report,
             settings_set_summary,
             settings_set_secret_scan,
             secret_check,
@@ -122,6 +130,16 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Remember the window's size and place (not whether it was hidden: a login start with --background must stay hidden).
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .setup(|app| {
             app.manage(UpdaterOn);
@@ -167,6 +185,7 @@ fn main() {
                     } // else: let the window close, which ends the app
                 }
                 tauri::WindowEvent::ThemeChanged(os) => on_os_theme_changed(window, *os),
+                tauri::WindowEvent::DragDrop(e) => on_drag_drop(window, e),
                 _ => {}
             }
         })

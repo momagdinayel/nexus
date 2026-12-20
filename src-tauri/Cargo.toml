@@ -22,6 +22,7 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

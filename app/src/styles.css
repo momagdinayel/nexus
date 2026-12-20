@@ -260,3 +260,15 @@ input.num { width: 5.5em; text-align: end; font-variant-numeric: tabular-nums; }
 :lang(ar) .mono, :lang(ar) code, :lang(ar) kbd, :lang(ar) .path { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 :lang(ar) { line-height: 1.7; letter-spacing: 0; }
 .lang-btn { white-space: nowrap; }
+
+.dropframe { position: fixed; inset: 8px; border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--accent) 10%, transparent); display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 50; }
+.dropframe span { background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 10px 18px; font-weight: 600; }
+.shortcuts { margin: 10px 0; display: grid; gap: 8px; }
+.shortcuts > div { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 12px; align-items: baseline; }
+.shortcuts dt { white-space: nowrap; }
+.shortcuts dd { margin: 0; }
+.whatsnew { margin: 8px 0; padding-inline-start: 20px; display: grid; gap: 6px; }
+.history-box, .export-bar { margin: 0 0 14px; }
+.setting.channel { border: 0; padding: 0; margin: 10px 0 0; }
+.setting.channel label { display: block; margin: 4px 0; }
+.setting.channel legend { padding: 0; }

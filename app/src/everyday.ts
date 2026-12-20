@@ -22,7 +22,7 @@ export interface Comparison {
   a: { size: number; mtime: number | null }; b: { size: number; mtime: number | null };
   identical: boolean; diff: DiffLine[] | null; truncated: boolean; reason: string | null;
 }
-export interface UpdateInfo { current: string; latest: string | null; newer: boolean; page: string; message: string }
+export interface UpdateInfo { current: string; latest: string | null; newer: boolean; is_beta: boolean; no_stable: boolean; page: string; message: string }
 
 /** Disk line for Home. Honest about "unknown" instead of implying all is fine. */
 export function diskLine(d: DiskStatus): { text: string; level: DiskLevel } {

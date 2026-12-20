@@ -11,7 +11,7 @@ export interface ImageGroup { members: ImageMember[]; looks_identical: boolean; 
 export interface ImageReport { groups: ImageGroup[]; images_checked: number; images_unreadable: number; images_unsupported: number; images_flat: number; truncated: boolean }
 export type Schedule = "off" | "daily" | "weekly";
 export interface ProfileView { name: string; folders: string[]; schedule: Schedule; last_scanned: number | null; missing: string[] }
-export interface Settings { secret_scan_enabled: boolean; weekly_summary_enabled: boolean; last_summary_week: number | null }
+export interface Settings { secret_scan_enabled: boolean; weekly_summary_enabled: boolean; last_summary_week: number | null; update_channel: "stable" | "beta" }
 
 export const RISK_LABEL: Record<Risk, string> = {
   at_risk: N_("Only on this computer"),
