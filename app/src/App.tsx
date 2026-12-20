@@ -314,7 +314,7 @@ export function App() {
         <h1>NEXUS</h1>
         <span className="badge">{t("never deletes")}</span>
         <span className="spacer" />
-        <button className="ghost" onClick={() => setSearchOpen(true)} aria-label={t("Quick search")} title={t("Quick search (Cmd+K or Ctrl+K)")}>
+        <button className="ghost" onClick={() => setSearchOpen(true)} title={t("Quick search (Cmd+K or Ctrl+K)")}>
           {t("Search")} <kbd>{info.os === "macos" ? "⌘K" : "Ctrl+K"}</kbd>
         </button>
         <button
@@ -329,7 +329,7 @@ export function App() {
         <LanguageButton />
       </header>
 
-      <section className="panel">
+      <section className="panel" aria-label={t("Folders to scan")}>
         <div className="row">
           <button onClick={addFolder} disabled={busy}>{t("Add folder…")}</button>
           <button className="primary" onClick={() => runScan()} disabled={busy || folders.length === 0}>

@@ -340,6 +340,7 @@ export const AR: Catalogue = {
   "Folder path": "مسار المجلد",
   "Scanned folders": "المجلدات المفحوصة",
   "Up one folder": "مجلد أعلى",
+  "Folders to scan": "المجلدات المراد فحصها",
   "Folders and files, biggest first": "المجلدات والملفات، الأكبر أولًا",
   "{item}. Open this folder.": "{item}. افتح هذا المجلد.",
   "The same, as a list": "الشيء نفسه، كقائمة",

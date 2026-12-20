@@ -136,7 +136,7 @@ header .spacer { flex: 1; }
 .project .skipped ul { margin: 4px 0 0; padding-inline-start: 18px; }
 
 .home { display: grid; gap: 22px; max-width: 78ch; }
-.home h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
+.home h2 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
 .home p { margin: 4px 0; }
 .home-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 4px; }
 .home-list li { display: grid; grid-template-columns: minmax(8ch, 18ch) 1fr auto; gap: 12px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--line); }
@@ -161,7 +161,7 @@ kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--
 .project.focused { border-color: var(--accent); }
 .project:focus-visible { outline: 2px solid var(--accent); }
 .packs { margin: 0 0 18px; }
-.packs h3 { font-size: 14px; margin: 0 0 4px; }
+.packs h2 { font-size: 14px; margin: 0 0 4px; }
 .pack-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
 .pack-list li { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .cmp-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -181,7 +181,7 @@ kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--
 .tag.risk-ok { background: color-mix(in srgb, var(--ok) 20%, var(--tag)); color: var(--text); }
 .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .settings, .profiles { margin: 18px 0; }
-.settings h3, .profiles h3 { font-size: 14px; margin: 0 0 6px; }
+.settings h2, .profiles h2 { font-size: 14px; margin: 0 0 6px; }
 .setting { border-bottom: 1px solid var(--line); padding: 10px 0; }
 .setting p { margin: 4px 0; max-width: 70ch; }
 .leaks { margin-top: 8px; width: 100%; }
@@ -192,7 +192,7 @@ select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid 
    push the page wider than the window. min-width:0 lets grid and flex children shrink below their
    content; overflow-wrap:anywhere breaks a word only when it would not otherwise fit. */
 .app, main, section, .card, .project, .row-item, .home, .home > section, .qs, .skipped { min-width: 0; }
-.project-h strong, .card-h, .home-name, h3, .tag, .leak-file, .path, .project-path, .project-git, .pack-list li > div { overflow-wrap: anywhere; min-width: 0; }
+.project-h strong, .card-h, .home-name, h2, h3, .tag, .leak-file, .path, .project-path, .project-git, .pack-list li > div { overflow-wrap: anywhere; min-width: 0; }
 .project-h { min-width: 0; }
 .home-list li > * { min-width: 0; }
 .pins { min-width: 0; }
@@ -241,7 +241,7 @@ input.num { width: 5.5em; text-align: end; font-variant-numeric: tabular-nums; }
 .tm-box:disabled { opacity: 1; color: inherit; }
 .tm-box.on, .tm-box:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 1; }
 .tm-name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tm-size { opacity: .8; font-variant-numeric: tabular-nums; }
+.tm-size { opacity: 1; font-variant-numeric: tabular-nums; }
 .tm-list { list-style: none; padding: 0; margin: 12px 0 0; }
 
 

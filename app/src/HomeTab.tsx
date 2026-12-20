@@ -63,7 +63,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
   return (
     <div className="home">
       <section aria-labelledby="home-attn">
-        <h3 id="home-attn">{t("Needs your attention")}</h3>
+        <h2 id="home-attn">{t("Needs your attention")}</h2>
         {failed && <p className="warn" role="alert">{t("Could not read the archive summary. Your files are not affected.")}</p>}
         {!home && !failed && <p className="muted">{t("Loading…")}</p>}
         {disk && <p className={disk.level === "critical" ? "disk-critical" : disk.level === "low" ? "disk-low" : "muted"}>{disk.text}{" "}
@@ -87,7 +87,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
       </section>
 
       <section aria-labelledby="home-pins">
-        <h3 id="home-pins">{t("Pinned")}</h3>
+        <h2 id="home-pins">{t("Pinned")}</h2>
         {pins.length === 0 && <p className="muted">{t("Pin the folders you open every day. Pin a project from its card in Projects.")}</p>}
         <ul className="pins">
           {pins.map((p) => (
@@ -104,7 +104,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
       </section>
 
       <section aria-labelledby="home-recent">
-        <h3 id="home-recent">{t("Changed in the last 7 days")}</h3>
+        <h2 id="home-recent">{t("Changed in the last 7 days")}</h2>
         {!report && <p className="muted">{t("Recent files appear here after a scan.")}</p>}
         {report && recent.length === 0 && <p className="muted">{t("No files changed in the scanned folders this week.")}</p>}
         {recent.length > 0 && (
@@ -123,7 +123,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
       </section>
 
       <section aria-labelledby="home-proj">
-        <h3 id="home-proj">{t("Recently changed projects")}</h3>
+        <h2 id="home-proj">{t("Recently changed projects")}</h2>
         {projects.length === 0 && <p className="muted">{report ? t("No projects were found in the scanned folders.") : t("Projects appear here after a scan.")}</p>}
         {projects.length > 0 && (
           <ul className="home-list">
@@ -143,7 +143,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
       </section>
 
       <section aria-labelledby="home-arch">
-        <h3 id="home-arch">{t("Archive")}</h3>
+        <h2 id="home-arch">{t("Archive")}</h2>
         {home && <p>{archiveLine(home, now)}</p>}
         <p className="muted">{t("Nothing is ever deleted. You empty the archive yourself.")}</p>
         <div className="row">

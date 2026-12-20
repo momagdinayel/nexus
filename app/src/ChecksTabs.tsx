@@ -164,7 +164,7 @@ export function SettingsBox() {
   if (!s) return err ? <p className="warn" role="alert">{err}</p> : null;
   return (
     <section className="settings" aria-label={t("Settings")}>
-      <h3>{t("Settings")}</h3>
+      <h2>{t("Settings")}</h2>
       <div className="setting">
         <label>
           <input type="checkbox" checked={s.secret_scan_enabled} onChange={(e) => secret(e.target.checked)} />
@@ -206,7 +206,7 @@ export function ProfilesBox({ currentFolders, onScan, busy }: { currentFolders: 
   }
   return (
     <section className="profiles" aria-label={t("Scan profiles")}>
-      <h3>{t("Profiles")}</h3>
+      <h2>{t("Profiles")}</h2>
       <p className="muted">{t("Save the folders above as a profile to scan them in one click. A scheduled profile is re-scanned in the background while NEXUS is running; scanning only reads.")}</p>
       {list.length === 0 && <p className="muted">{t("No profiles yet.")}</p>}
       <ul className="pack-list">

@@ -96,20 +96,20 @@ export function DiskMapTab() {
           </nav>
           <p role="status"><strong>{mapHeadline(m, humanBytes)}</strong></p>
           {m.entries.length > 0 && (
-            <div className="treemap" role="list" aria-label={t("Folders and files, biggest first")} aria-busy={busy}>
+            <div className="treemap" role="group" aria-label={t("Folders and files, biggest first")} aria-busy={busy}>
               {m.entries.map((e, i) => {
                 const b = m.boxes[i];
                 if (!b || b.w < 0.05 || b.h < 0.05) return null;
                 const label = `${e.name}, ${humanBytes(e.bytes)}, ${sharePercent(e.bytes, m.total_bytes)}`;
                 return (
                   <button
-                    key={e.path} role="listitem" className={`tm-box${e.is_folder ? " folder" : ""}${focus === i ? " on" : ""}`} title={`${e.path}\n${humanBytes(e.bytes)}`}
+                    key={e.path} className={`tm-box${e.is_folder ? " folder" : ""}${focus === i ? " on" : ""}`} title={`${e.path}\n${humanBytes(e.bytes)}`}
                     style={{ left: `${b.x}%`, top: `${b.y}%`, width: `${b.w}%`, height: `${b.h}%`, ["--s" as string]: boxStrength(e.bytes, biggest) }}
                     aria-label={e.is_folder ? t("{item}. Open this folder.", { item: label }) : label}
                     onMouseEnter={() => setFocus(i)} onFocus={() => setFocus(i)} onMouseLeave={() => setFocus(null)}
                     onClick={() => { if (e.is_folder) void open(e.path); }} disabled={!e.is_folder}
                   >
-                    {b.w > 9 && b.h > 7 && <><span className="tm-name">{e.name}</span><span className="tm-size">{humanBytes(e.bytes)}</span></>}
+                    {b.w > 9 && b.h > 7 && <><span className="tm-name">{e.name}</span>{" "}<span className="tm-size">{humanBytes(e.bytes)}</span></>}
                   </button>
                 );
               })}

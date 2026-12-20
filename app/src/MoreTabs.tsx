@@ -138,7 +138,7 @@ export function PacksBox({ onAdded }: { onAdded: () => void }) {
   }
   return (
     <section className="packs" aria-label={t("Rule packs")}>
-      <h3>{t("Ready-made rules")}</h3>
+      <h2>{t("Ready-made rules")}</h2>
       <p className="muted"><T k="Each pack adds rules that are <b>switched off</b>. You review the preview before anything moves." /></p>
       <button onClick={() => add(null)}>{t("Set up Downloads tidy-up")}</button>
       <ul className="pack-list">
