@@ -81,6 +81,7 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
             archive_overview_get,
             update_check,
             update_open_page,
+            update_install,
             disk_now,
             settings_get,
             settings_set_summary,
@@ -120,8 +121,10 @@ fn main() {
         // A second launch (Dock click, login item, `open`) shows the running app instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .setup(|app| {
+            app.manage(UpdaterOn);
             // Scheduled re-scans and the weekly summary: one background pass a minute, starting a
             // little after launch so startup is not slowed. It only ever READS (a scan moves
             // nothing) and shows a notification; it does nothing at all unless a profile has a

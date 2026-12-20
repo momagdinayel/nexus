@@ -63,7 +63,7 @@ This is the part to read if you are deciding whether to trust it with your files
 - **Overlapping folders and hard links are handled.** Choosing a folder and one of its subfolders lists each file once. Names that are hard links to the same file (macOS and Linux) are shown together but counted as one file, so the "can be freed" figure is never inflated by space that archiving would not actually free.
 - **An incomplete scan says so.** If a folder cannot be read (permissions, a drive that went away), the app and the CLI show a warning listing it. Nothing is silently left out.
 - **No overwrite, no rename.** If a destination file with the same name exists, that file is skipped and reported.
-- **Local only.** There is no account and no telemetry. No AI is used, and file contents and file names are never sent anywhere. The one thing that touches the network is the **Check for updates** button in the footer: it makes a single request to this repository's public releases page, sends nothing about you or your files, only when you press it, and never downloads or installs anything. File *names* flagged as sensitive are shown only to you.
+- **Local only.** There is no account and no telemetry. No AI is used, and file contents and file names are never sent anywhere. The one thing that touches the network is the **Check for updates** button in the footer: it makes a single request to this repository's public releases page, sends nothing about you or your files, only when you press it, and downloads or installs nothing unless you then press **Install update**. File *names* flagged as sensitive are shown only to you.
 - **The watcher never moves files.** The menu-bar monitor only counts what is waiting. Moving always needs your preview and confirmation.
 
 ## Screens
@@ -101,7 +101,9 @@ All releases, with notes: [Releases page](https://github.com/momagdinayel/nexus/
 
 The footer of the app shows the version and the exact commit it was built from, so you can always tell which build you are running.
 
-**For the maintainer: publishing a new beta.** First set the same version in `src-tauri/tauri.conf.json`, `app/package.json` and the three `Cargo.toml` files (a test fails if they differ), push, and wait for CI to be green on that commit. Then Actions → **build-app** → Run workflow → type a tag such as `v0.5.1-beta.1`, or from a terminal `gh workflow run build-app.yml -f release_tag=v0.5.0-beta.1`. It builds both installers and publishes them to a release under the fixed names above. The tag must start with the version inside the app (`v0.5.1…`); the publish step refuses anything else, because the update check compares the app's own version with the latest release. Leave the tag empty to only build (artifacts are kept for 14 days). If GitHub has no macOS machine free, the build job is cancelled with "not acquired by Runner": re-run the failed job.
+**Maintainer: one-time setup for in-app updates.** Updates are signed with a key that is **not** in this repository. The public half is in `src-tauri/tauri.conf.json`; the private half must be stored once as the repository secret `TAURI_SIGNING_PRIVATE_KEY` (Settings → Secrets and variables → Actions, or `gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/nexus.key`). Keep a backup of that key file: without it no installed copy can ever be updated again, and the app would have to be reinstalled by hand. The build refuses to run without the secret. Each release must have its own version (for example `0.5.2-beta.2`), because the updater compares full versions; the tag must equal it exactly (`v0.5.2-beta.2`). A release now also carries `latest.json` and the signed update bundles.
+
+**For the maintainer: publishing a new beta.** First set the same version in `src-tauri/tauri.conf.json`, `app/package.json` and the three `Cargo.toml` files (a test fails if they differ), push, and wait for CI to be green on that commit. Then Actions → **build-app** → Run workflow → type a tag such as `v0.5.1-beta.1`, or from a terminal `gh workflow run build-app.yml -f release_tag=v0.5.0-beta.1`. It builds both installers and publishes them to a release under the fixed names above. The tag must equal the version inside the app (`v` + the version); the publish step refuses anything else, because the update check compares the app's own version with the latest release. Leave the tag empty to only build (artifacts are kept for 14 days). If GitHub has no macOS machine free, the build job is cancelled with "not acquired by Runner": re-run the failed job.
 
 ## Using the app
 
@@ -126,7 +128,7 @@ The footer of the app shows the version and the exact commit it was built from, 
 - **Disk space.** The menu-bar / tray menu adds a line only when the disk is low (under 10% or 10 GB free) or almost full (under 5% or 2 GB). Nothing is shown while the disk is fine, and an unreadable disk is never reported as fine.
 - **Ready-made rule packs.** In **Rules**: old installers, old screenshots, API collections, documents in Downloads, big old files, and a one-click **Downloads tidy-up**. Every pack is added **switched off**; you review the preview before anything can move, and adding a pack twice never overwrites your edits.
 - **Compare versions.** In **Similar names**, *Compare the first two* shows size, dates and, for text files, a line-by-line difference. It never says which file is newer or correct. Files whose names look sensitive (`.env`, keys, passwords) are refused, so their lines are never put on screen.
-- **Check for updates** (footer) compares your version with the newest release and opens the download page. That is all it does.
+- **Check for updates** (footer) compares your version with the newest release. If there is a newer one, **Install update** downloads it, checks its signature against the key built into the app, installs it and restarts NEXUS; **Open the download page** is the manual way. Nothing is checked or installed unless you press the button, and it refuses while a scan is running. (The first build with this button is v0.5.2-beta.1: earlier versions must be updated by hand once.)
 
 ### Newer tools (v0.3)
 
@@ -305,7 +307,7 @@ None of the following is built or promised. They are directions being considered
 - Optional rules that run on their own for a *specific* rule you trust (today everything needs your confirmation).
 - Searching *inside* files for words (today search is by name only; the secret check looks only for secrets).
 - Translations, starting with Arabic and right-to-left layout.
-- Installing updates automatically (today the app only tells you a new version exists).
+- Installing updates in the background (the app installs one only when you press **Install update**, never by itself).
 
 **Deliberately not planned for now**
 - Deleting files. NEXUS moves; you decide what to empty.

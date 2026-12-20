@@ -156,15 +156,23 @@ export function PacksBox({ onAdded }: { onAdded: () => void }) {
 export function UpdateBox() {
   const [u, setU] = useState<UpdateInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   async function check() {
     setBusy(true); setErr(null);
     try { const u = (await invoke("update_check")) as UpdateInfo | null; setU(u && typeof u === "object" && typeof u.message === "string" ? u : { current: "", latest: null, newer: false, page: "", message: "" }); } catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   }
+  async function install() {
+    setInstalling(true); setErr(null);
+    // On success the app closes and restarts itself, so nothing after this line normally runs.
+    try { await invoke("update_install"); } catch (e) { setErr(msg(e)); setInstalling(false); }
+  }
   return (
     <div className="update">
-      <button className="linklike" onClick={check} disabled={busy}>{busy ? t("Checking…") : t("Check for updates")}</button>
-      {u && <span role="status"> {updateText(u)} {u.newer && <button className="linklike" onClick={() => invoke("update_open_page").catch((e) => setErr(msg(e)))}>{t("Open the download page")}</button>}</span>}
+      <button className="linklike" onClick={check} disabled={busy || installing}>{busy ? t("Checking…") : t("Check for updates")}</button>
+      {u && <span role="status"> {updateText(u)} {u.newer && <>
+        <button className="linklike" onClick={install} disabled={installing}>{installing ? t("Installing… NEXUS will restart.") : t("Install update")}</button>{" "}
+        <button className="linklike" onClick={() => invoke("update_open_page").catch((e) => setErr(msg(e)))} disabled={installing}>{t("Open the download page")}</button></>}</span>}
       {err && <span className="warn" role="alert"> {err}</span>}
     </div>
   );

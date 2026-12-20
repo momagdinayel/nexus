@@ -21,6 +21,9 @@ pub(crate) fn claim_slot<'a>(slot: &'a Mutex<Option<Arc<ScanControl>>>, busy_msg
     Ok((SlotGuard(slot), ctl))
 }
 
+/// Present only in the real app, once the updater plugin is loaded (the test app has none).
+pub(crate) struct UpdaterOn;
+
 #[derive(Default)]
 pub(crate) struct ScanState(pub(crate) Mutex<Option<Arc<ScanControl>>>);
 

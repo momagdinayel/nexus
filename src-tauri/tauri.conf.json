@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NEXUS",
-  "version": "0.5.1",
+  "version": "0.5.2-beta.1",
   "identifier": "local.nexus.app",
   "build": {
     "beforeDevCommand": "npm run dev --prefix ../app",
@@ -42,6 +42,18 @@
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNCODQ3MUVCQjdCOERGM0QKUldROTM3aTM2M0dFTzJESkpiRGxPNHJjZjZ2Yi9kbUExeFY5RHh1RmlnMEZMUUROWTVINGUyQTcK",
+      "endpoints": [
+        "https://github.com/momagdinayel/nexus/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

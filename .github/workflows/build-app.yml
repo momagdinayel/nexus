@@ -25,15 +25,25 @@ jobs:
         working-directory: app
       # Run from the repo root: the tauri CLI finds src-tauri/ from there, and it runs
       # `npm run build --prefix app` itself via beforeBuildCommand.
+      # The updater artifacts are signed with this key (a repository secret, never in the repo).
+      - name: Check the signing key is set
+        shell: bash
+        env: { KEY: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" }
+        run: '[ -n "$KEY" ] || { echo "Secret TAURI_SIGNING_PRIVATE_KEY is not set: see the README (maintainer section)."; exit 1; }'
       - run: ./app/node_modules/.bin/tauri build --bundles nsis
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: List what was built
         shell: bash
         run: find target/release/bundle -type f \( -name "*.exe" -o -name "*.msi" \) -exec ls -l {} \;
       - uses: actions/upload-artifact@v7
         with:
           name: NEXUS-windows-installer
-          path: target/release/bundle/nsis/*.exe
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
           retention-days: 14
 
@@ -47,11 +57,20 @@ jobs:
         with: { node-version: 22 }
       - run: npm ci
         working-directory: app
-      - run: ./app/node_modules/.bin/tauri build --bundles dmg
+      - name: Check the signing key is set
+        env: { KEY: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" }
+        run: '[ -n "$KEY" ] || { echo "Secret TAURI_SIGNING_PRIVATE_KEY is not set: see the README (maintainer section)."; exit 1; }'
+      - run: ./app/node_modules/.bin/tauri build --bundles app,dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - uses: actions/upload-artifact@v7
         with:
           name: NEXUS-macos-dmg
-          path: target/release/bundle/dmg/*.dmg
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
           retention-days: 14
 
@@ -72,6 +91,10 @@ jobs:
           mkdir out
           cp dl/NEXUS-windows-installer/*.exe out/NEXUS-windows-x64-setup.exe
           cp dl/NEXUS-macos-dmg/*.dmg out/NEXUS-macos-apple-silicon.dmg
+          # Signed update bundles the in-app "Install update" button downloads (and their signatures).
+          cp dl/NEXUS-windows-installer/*.exe.sig out/NEXUS-windows-x64-setup.exe.sig
+          cp dl/NEXUS-macos-dmg/*.app.tar.gz out/NEXUS-macos-apple-silicon.app.tar.gz
+          cp dl/NEXUS-macos-dmg/*.app.tar.gz.sig out/NEXUS-macos-apple-silicon.app.tar.gz.sig
           (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Publish the release
         env:
@@ -81,11 +104,23 @@ jobs:
         run: |
           # The tag name is typed by a person: allow only a plain version-like name.
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,40}$ ]] || { echo "Bad tag name: $TAG"; exit 1; }
-          # The app compares its own version with the latest release. A tag that does not match the
-          # version inside the installer would make every user be told to update to what they have.
-          core="${TAG#v}"; core="${core%%-*}"
+          # The app (and its updater) compares its own full version with the latest release. The tag must
+          # equal the version inside the installer exactly, or users would be told to update to what they
+          # have, or never be offered the next beta.
           built=$(sed -n 's/^  "version": "\(.*\)",/\1/p' src-tauri/tauri.conf.json | head -1)
-          [ "$core" = "$built" ] || { echo "Tag $TAG does not match the app version $built inside the installers."; exit 1; }
+          [ "${TAG#v}" = "$built" ] || { echo "Tag $TAG does not match the app version $built inside the installers."; exit 1; }
+          # The file the in-app updater reads: version, and where to get each signed bundle.
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          python3 - "$built" "$base" <<'PY'
+          import json, sys, datetime
+          v, base = sys.argv[1], sys.argv[2]
+          sig = lambda f: open("out/" + f).read().strip()
+          json.dump({"version": v, "notes": "NEXUS " + v, "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "platforms": {
+              "windows-x86_64": {"signature": sig("NEXUS-windows-x64-setup.exe.sig"), "url": base + "/NEXUS-windows-x64-setup.exe"},
+              "darwin-aarch64": {"signature": sig("NEXUS-macos-apple-silicon.app.tar.gz.sig"), "url": base + "/NEXUS-macos-apple-silicon.app.tar.gz"}}},
+            open("out/latest.json", "w"), indent=2)
+          PY
           notes="Beta build of commit ${GITHUB_SHA::7}. Unsigned: see the README for the first-launch steps. Verify downloads with SHA256SUMS.txt."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"

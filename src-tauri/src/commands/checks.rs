@@ -7,6 +7,42 @@ pub(crate) async fn update_check() -> Result<UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(move || check_for_update(&current)).await.map_err(|e| e.to_string())
 }
 
+/// Install the newer version: download it, check its signature against the key built into this app,
+/// run the installer and restart. Only when the user presses "Install update". Refused while a scan or
+/// another check is running, and in a build without the updater (tests, other platforms).
+#[tauri::command]
+pub(crate) async fn update_install<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    scan_state: tauri::State<'_, ScanState>,
+    extras: tauri::State<'_, Extras>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if app.try_state::<UpdaterOn>().is_none() {
+        return Err("Updating from inside the app is not available in this build. Use the download page.".into());
+    }
+    if scan_state.0.lock_ok().is_some() {
+        return Err("A scan is running. Wait for it to finish, then install the update.".into());
+    }
+    let _busy = take_busy(&extras)?;
+    install_update(&app).await
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+async fn install_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| format!("Could not start the update: {e}"))?;
+    let update = updater.check().await.map_err(|e| format!("Could not check for the update: {e}"))?;
+    let Some(update) = update else { return Err("You already have the newest version.".into()) };
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update was not installed: {e}"))?;
+    // Windows has already started the installer and exited; elsewhere start the new version ourselves.
+    app.restart();
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+async fn install_update<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Result<(), String> {
+    Err("Updating from inside the app is not available on this system.".into())
+}
+
 /// Open the fixed releases page in the browser.
 #[tauri::command]
 pub(crate) fn update_open_page() -> Result<(), String> {

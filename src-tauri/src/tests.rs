@@ -41,6 +41,7 @@ fn app() -> tauri::App<MockRuntime> {
             archive_overview_get,
             update_check,
             update_open_page,
+            update_install,
             disk_now,
             settings_get,
             settings_set_summary,
@@ -1682,7 +1683,9 @@ fn every_manifest_carries_the_same_version_so_the_update_check_never_cries_wolf(
     }
     // and a release tag for this very build is not "newer" than the build itself
     assert!(!nexus_core::is_newer(here, &format!("v{here}")));
-    assert!(!nexus_core::is_newer(here, &format!("v{here}-beta.1")));
+    if !here.contains('-') {
+        assert!(!nexus_core::is_newer(here, &format!("v{here}-beta.1")));
+    }
 }
 
 #[test]
@@ -1889,4 +1892,38 @@ fn monitor_commands_work_before_and_after_a_monitor_exists() {
 fn unknown_command_is_an_error_not_a_panic() {
     let app = app();
     assert!(call(&app, "no_such_command", json!({})).is_err());
+}
+
+#[test]
+fn installing_an_update_is_refused_without_the_updater_and_while_a_scan_runs() {
+    // The test app has no updater plugin: the command must say so and touch nothing, never panic or hang.
+    let app = self::app();
+    let e = call(&app, "update_install", json!({})).unwrap_err();
+    assert!(e.to_string().contains("not available in this build"), "{e}");
+    // with the updater present, a running scan still blocks it
+    let app = self::app();
+    app.manage(UpdaterOn);
+    let st = app.state::<ScanState>();
+    let (guard, _ctl) = claim_slot(&st.0, "busy").unwrap();
+    let e = call(&app, "update_install", json!({})).unwrap_err();
+    assert!(e.to_string().contains("A scan is running"), "{e}");
+    drop(guard);
+}
+
+#[test]
+fn the_updater_is_configured_with_a_key_an_https_github_endpoint_and_signed_artifacts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let conf: Value = serde_json::from_str(&std::fs::read_to_string(root.join("tauri.conf.json")).unwrap()).unwrap();
+    assert_eq!(conf["bundle"]["createUpdaterArtifacts"], true);
+    let u = &conf["plugins"]["updater"];
+    let key = u["pubkey"].as_str().expect("public key");
+    assert!(key.len() > 60, "public key looks empty");
+    assert!(!key.to_lowercase().contains("private"), "a private key must never be in the config");
+    let eps = u["endpoints"].as_array().unwrap();
+    assert_eq!(eps.len(), 1);
+    let ep = eps[0].as_str().unwrap();
+    assert!(ep.starts_with("https://github.com/momagdinayel/nexus/releases/"), "{ep}");
+    // the plugin may only do what the window needs: check/download/install go through our own command
+    let caps = std::fs::read_to_string(root.join("capabilities/default.json")).unwrap();
+    assert!(!caps.contains("updater:"), "the page must not talk to the updater directly");
 }

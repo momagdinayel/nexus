@@ -196,6 +196,8 @@ export const AR: Catalogue = {
   "Add": "إضافة",
   "Check for updates": "التحقق من التحديثات",
   "Open the download page": "فتح صفحة التنزيل",
+  "Install update": "تثبيت التحديث",
+  "Installing… NEXUS will restart.": "جارٍ التثبيت… سيُعاد تشغيل NEXUS.",
   "NEXUS could not read the answer. Nothing was changed.": "تعذّرت على NEXUS قراءة الجواب. لم يتغيّر شيء.",
   "Most recently changed first. “Last changed” ignores build output and dependency folders. Opening a project starts your own editor or terminal; NEXUS never changes a project.": "الأحدث تغييرًا أولًا. يتجاهل «آخر تغيير» مخرجات البناء ومجلدات الاعتماديات. فتح مشروع يشغّل محررك أو الطرفية الخاصة بك؛ ولا يغيّر NEXUS أي مشروع.",
   "No projects found in the scanned folders.": "لم يُعثر على مشاريع في المجلدات المفحوصة.",
