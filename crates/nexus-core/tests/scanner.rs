@@ -7585,3 +7585,19 @@ fn the_secret_check_never_prints_the_secret_itself() {
         assert!(!shown.contains(s), "the report contains part of the secret: {s}");
     }
 }
+
+#[test]
+fn the_update_check_notices_each_beta_that_the_release_page_really_serves() {
+    // The tags the repository's releases have really had, in order. The page serves the newest as "latest".
+    let tags = ["v0.4.0-beta.1", "v0.5.0-beta.1", "v0.5.1-beta.1", "v0.5.1-beta.2", "v0.5.1-beta.3"];
+    let versions = ["0.4.0-beta.1", "0.5.0-beta.1", "0.5.1-beta.1", "0.5.1-beta.2", "0.5.1-beta.3"];
+    let latest = format!(r#"{{"tag_name":"{}","prerelease":false,"draft":false}}"#, tags[4]);
+    for (i, v) in versions.iter().enumerate() {
+        let u = interpret(v, &latest);
+        assert_eq!(u.newer, i < 4, "installed {v}: {u:?}");
+        assert_eq!(u.latest.as_deref(), Some(tags[4]));
+    }
+    // a final release beats every beta of the same number
+    assert!(interpret("0.5.1-beta.3", r#"{"tag_name":"v0.5.1"}"#).newer);
+    assert!(!interpret("0.5.1", r#"{"tag_name":"v0.5.1-beta.3"}"#).newer);
+}
