@@ -89,12 +89,14 @@ jobs:
         shell: bash
         run: |
           mkdir out
-          cp dl/NEXUS-windows-installer/*.exe out/NEXUS-windows-x64-setup.exe
-          cp dl/NEXUS-macos-dmg/*.dmg out/NEXUS-macos-apple-silicon.dmg
+          # Artifacts with files from two folders keep those folders, so look each file up by pattern.
+          pick() { f=$(find dl -type f -name "$1" | head -n 1); [ -n "$f" ] || { echo "Missing build output: $1"; exit 1; }; cp "$f" "out/$2"; }
+          pick "*.exe" NEXUS-windows-x64-setup.exe
+          pick "*.dmg" NEXUS-macos-apple-silicon.dmg
           # Signed update bundles the in-app "Install update" button downloads (and their signatures).
-          cp dl/NEXUS-windows-installer/*.exe.sig out/NEXUS-windows-x64-setup.exe.sig
-          cp dl/NEXUS-macos-dmg/*.app.tar.gz out/NEXUS-macos-apple-silicon.app.tar.gz
-          cp dl/NEXUS-macos-dmg/*.app.tar.gz.sig out/NEXUS-macos-apple-silicon.app.tar.gz.sig
+          pick "*.exe.sig" NEXUS-windows-x64-setup.exe.sig
+          pick "*.app.tar.gz" NEXUS-macos-apple-silicon.app.tar.gz
+          pick "*.app.tar.gz.sig" NEXUS-macos-apple-silicon.app.tar.gz.sig
           (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Publish the release
         env:
