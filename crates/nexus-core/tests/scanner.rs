@@ -7461,3 +7461,127 @@ fn a_folder_or_link_inside_the_archive_is_still_never_moved_as_if_it_were_the_fi
         assert!(link.exists() && target.exists() && !scan.join("a.txt").exists());
     }
 }
+
+// ============================== Secret check against realistic files ==============================
+//
+// The samples are public documentation examples or invented values in the real formats. Each is built
+// from pieces so that no complete key sits in the repository.
+
+/// (file name inside the project, text, the 1-based line numbers that must be reported)
+fn realistic_secret_files() -> Vec<(&'static str, String, Vec<usize>)> {
+    let aws = fake(&["AKIA", "IOSFODNN", "7EXAMPLE"]);
+    let aws_secret = fake(&["wJalrXUtnFEMI/K7MDENG", "/bPxRfiCY", "EXAMPLEKEY"]);
+    let gh = fake(&["ghp_", "aBcDeFgHiJkLmNoPqRsTuVwXyZ", "0123456789"]);
+    let gh_pat = fake(&["github_pat_", "11ABCDEFG0", "abcdefghijklmnopqrstuv_wxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcde"]);
+    let slack = fake(&["xoxb-", "123456789012-", "1234567890123-", "AbCdEfGhIjKlMnOpQrStUvWx"]);
+    let google = fake(&["AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"]);
+    let stripe = fake(&["sk_live_", "4eC39HqLyjWDarjtT1zdp7dc"]);
+    let openai = fake(&["sk-", "proj-", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6kM9nP2rS5uV8"]);
+    let anthropic = fake(&["sk-ant-", "api03-", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6kM9nP2rS5uV8xY1zA4"]);
+    let jwt =
+        fake(&["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"]);
+    let pem = fake(&["-----BEGIN RSA ", "PRIVATE KEY-----"]);
+    let pem_plain = fake(&["-----BEGIN ", "PRIVATE KEY-----"]);
+    let pem_ssh = fake(&["-----BEGIN OPENSSH ", "PRIVATE KEY-----"]);
+    let pem_ec = fake(&["-----BEGIN EC ", "PRIVATE KEY-----"]);
+    let pem_enc = fake(&["-----BEGIN ENCRYPTED ", "PRIVATE KEY-----"]);
+    let pw = fake(&["Tr0ub4dor", "&3xK9"]);
+    vec![
+        (".env", format!("# app\nAWS_ACCESS_KEY_ID={aws}\nAWS_SECRET_ACCESS_KEY={aws_secret}\nDEBUG=true\n"), vec![2, 3]),
+        (".env.production", format!("DATABASE_URL=postgres://app:{pw}@db.internal:5432/app\nPORT=8080\n"), vec![1]),
+        ("config.yaml", format!("db:\n  host: db.internal\n  password: \"{pw}\"\nlog: info\n"), vec![3]),
+        ("docker-compose.yml", format!("services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: {pw}\n      TZ: UTC\n"), vec![4]),
+        ("settings.json", format!("{{\n  \"apiKey\": \"{google}\",\n  \"theme\": \"dark\"\n}}\n"), vec![2]),
+        ("app.py", format!("import os\nclient = Client(token=\"{gh}\")\nname = os.environ[\"NAME\"]\n"), vec![2]),
+        ("deploy.sh", format!("#!/bin/sh\nexport GITHUB_TOKEN={gh_pat}\ncurl -H \"Authorization: Bearer {jwt}\" https://x.example\n"), vec![2, 3]),
+        ("notify.js", format!("const slack = \"{slack}\";\nconst stripe = '{stripe}';\n"), vec![1, 2]),
+        ("ai.ts", format!("const a = \"{openai}\";\nconst b = \"{anthropic}\";\n"), vec![1, 2]),
+        ("keys/id_rsa", format!("{pem}\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n"), vec![1]),
+        ("keys/pkcs8.pem", format!("{pem_plain}\nMIIEvQIBADANBgkqhkiG9w0B\n"), vec![1]),
+        ("keys/ssh_ed25519", format!("{pem_ssh}\nb3BlbnNzaC1rZXktdjEAAAAA\n"), vec![1]),
+        ("keys/ec.key", format!("{pem_ec}\nMHcCAQEE\n"), vec![1]),
+        ("keys/enc.key", format!("{pem_enc}\nMIIFHDBOBgkq\n"), vec![1]),
+        (".npmrc", format!("//registry.npmjs.org/:_authToken={gh}\nregistry=https://registry.npmjs.org/\n"), vec![1]),
+        (".git-credentials", format!("https://octocat:{gh}@github.com\n"), vec![1]),
+        ("application.properties", format!("spring.datasource.url=jdbc:mysql://db/app\nspring.datasource.password={pw}\n"), vec![2]),
+        ("main.tf", format!("provider \"aws\" {{\n  access_key = \"{aws}\"\n  secret_key = \"{aws_secret}\"\n}}\n"), vec![2, 3]),
+        ("appsettings.json", format!("{{\n \"ConnectionStrings\": {{ \"Default\": \"Server=db;User Id=sa;Password={pw};\" }}\n}}\n"), vec![2]),
+        ("curl.txt", format!("curl -u admin:{pw} https://api.example.com/\ncurl -H 'Authorization: Basic YWRtaW46c2VjcmV0cGFzc3dvcmQ=' https://x\n"), vec![2]),
+        ("Dockerfile", format!("FROM alpine\nENV API_KEY={google}\nRUN echo hi\n"), vec![2]),
+        ("README.md", format!("Set it up:\n\n    export STRIPE_SECRET_KEY={stripe}\n"), vec![3]),
+        ("notebook.ipynb", format!("{{\"cells\":[{{\"source\":[\"key = '{aws}'\\n\"]}}]}}\n"), vec![1]),
+        ("crlf.env", format!("A=1\r\nSECRET_KEY={pw}\r\nB=2\r\n"), vec![2]),
+    ]
+}
+
+/// Ordinary things that look a bit like secrets and must not be reported.
+fn realistic_non_secret_files() -> Vec<(&'static str, String)> {
+    vec![
+        (".env.example", "AWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=your-secret-here\nDATABASE_URL=postgres://user:password@localhost:5432/app\nAPI_KEY=<your api key>\nTOKEN=changeme\n".into()),
+        ("package-lock.json", "{\n \"packages\": {\"node_modules/a\": {\"version\": \"1.0.0\", \"integrity\": \"sha512-Xq7hAVuY8gbQkE3B9u3uTn5s8Ez3K0r1pJ0rUq2qJ1j9Nw0nVwCqQ1x4Qq0t3Zb7Yp0dE0f5cXk1w2yq9Q0g==\"}}\n}\n".into()),
+        ("config.py", "import os\nPASSWORD = os.environ['DB_PASSWORD']\nTOKEN = os.getenv('TOKEN')\nSECRET_KEY = settings.SECRET_KEY\napi_key = config.api.key\n".into()),
+        ("auth.js", "const token = req.headers.authorization;\nconst password = form.password.value;\nfunction checkToken(token) { return token !== null; }\nlet secret = process.env.SECRET;\n".into()),
+        ("hashes.txt", "commit 3f786850e387550fdab836ed7e6dc881de23001b\nmd5 d41d8cd98f00b204e9800998ecf8427e\nsha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nid 123e4567-e89b-12d3-a456-426614174000\n".into()),
+        ("docs.md", "Never commit your password or token. Use a secrets manager.\nThe token endpoint returns a short-lived value.\nPassword must be at least 8 characters.\n".into()),
+        ("form.html", "<input type=\"password\" name=\"password\" placeholder=\"Password\">\n<label>Token</label>\n".into()),
+        // (a translation file with `"confirmPassword": "Confirm password"` IS reported: a passphrase can look the same, and a missed secret is worse than a noisy line)
+        ("strings.json", "{\"password\": \"Password\", \"tokenExpired\": \"Your session has expired\", \"passwordLabel\": \"Password\"}\n".into()),
+        ("ci.yml", "env:\n  TOKEN: ${{ secrets.GITHUB_TOKEN }}\n  PASSWORD: ${DB_PASSWORD}\n  KEY: $API_KEY\n".into()),
+        ("k8s.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  password: !Ref DbPassword\n".into()),
+        ("lorem.txt", "Lorem ipsum dolor sit amet, consectetur adipiscing elit. AKIA is a prefix. ghp_ is a prefix.\n".into()),
+        ("minified.js", format!("{}\n", "var a=function(e){return e.length>2?e.slice(0,2):e};".repeat(200))),
+    ]
+}
+
+#[test]
+fn the_secret_check_finds_secrets_in_realistic_files_of_every_common_kind() {
+    let mut missed = Vec::new();
+    for (name, text, want) in realistic_secret_files() {
+        let d = tempfile::tempdir().unwrap();
+        let r = canonicalize(d.path()).unwrap();
+        w(&r, &format!("p/{name}"), text.as_bytes());
+        let rep = leak_scan(&r);
+        let got: Vec<usize> = rep.findings.iter().map(|f| f.line).collect();
+        for l in &want {
+            if !got.contains(l) {
+                missed.push(format!("{name}: line {l} not reported (reported: {got:?})"));
+            }
+        }
+        for g in &got {
+            if !want.contains(g) {
+                missed.push(format!("{name}: line {g} reported but is not a secret"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "\n{}", missed.join("\n"));
+}
+
+#[test]
+fn the_secret_check_stays_quiet_on_realistic_files_that_only_look_a_bit_like_secrets() {
+    let mut noisy = Vec::new();
+    for (name, text) in realistic_non_secret_files() {
+        let d = tempfile::tempdir().unwrap();
+        let r = canonicalize(d.path()).unwrap();
+        w(&r, &format!("p/{name}"), text.as_bytes());
+        let rep = leak_scan(&r);
+        if !rep.findings.is_empty() {
+            noisy.push(format!("{name}: {:?}", rep.findings.iter().map(|f| (f.line, f.kind.to_string())).collect::<Vec<_>>()));
+        }
+    }
+    assert!(noisy.is_empty(), "\n{}", noisy.join("\n"));
+}
+
+#[test]
+fn the_secret_check_never_prints_the_secret_itself() {
+    let aws = fake(&["AKIA", "IOSFODNN", "7EXAMPLE"]);
+    let pw = fake(&["Tr0ub4dor", "&3xK9"]);
+    let d = tempfile::tempdir().unwrap();
+    let r = canonicalize(d.path()).unwrap();
+    w(&r, "p/.env", format!("AWS_ACCESS_KEY_ID={aws}\nDB_PASSWORD={pw}\n").as_bytes());
+    let rep = leak_scan(&r);
+    assert_eq!(rep.findings.len(), 2, "{rep:?}");
+    let shown = format!("{rep:?} {}", serde_json::to_string(&rep).unwrap());
+    for s in [aws.as_str(), pw.as_str(), "IOSFODNN", "3xK9"] {
+        assert!(!shown.contains(s), "the report contains part of the secret: {s}");
+    }
+}

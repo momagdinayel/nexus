@@ -118,7 +118,11 @@ const DETECTORS: &[Detector] = &[
     Detector { kind: "Slack token", re: r"\bxox[abposr]-[A-Za-z0-9-]{10,}", check: None },
     Detector { kind: "Google API key", re: r"\bAIza[0-9A-Za-z_\-]{35}\b", check: None },
     Detector { kind: "JSON web token", re: r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", check: None },
-    Detector { kind: "API secret key", re: r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|[sr]k_live_[A-Za-z0-9]{16,})\b", check: None },
+    Detector {
+        kind: "API secret key",
+        re: r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|[sr]k_live_[A-Za-z0-9]{16,})\b",
+        check: None,
+    },
     Detector { kind: "password in a web address", re: r#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@'"]+:([^\s/@'"]{3,})@[^\s/'"]+"#, check: Some(ok_password_in_url) },
     Detector { kind: "authorization header", re: r#"(?i)authorization["']?\s*[:=]\s*["']?(?:basic|bearer)\s+[A-Za-z0-9._~+/=\-]{12,}"#, check: None },
     Detector {
