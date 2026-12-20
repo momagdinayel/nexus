@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   undoFailureNote, countFrom, asStrings, sanitizeScan, asRulesState, asList, withLists, countHidden, backupHeadline, cleanProfileName, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
   profileLine, profileProblem, riskCounts, type BackupItem, type ImageGroup, type ProfileView,
-} from "./v3";
+} from "./checks";
 
 const item = (risk: BackupItem["risk"]): BackupItem => ({ path: "/p", name: "p", risk, reasons: ["r"] });
 const NOW = 1_000_000_000, D = 86400;

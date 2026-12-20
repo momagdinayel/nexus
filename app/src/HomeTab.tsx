@@ -5,10 +5,10 @@ import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
 import { archiveLine, recentProjects, rulesLine, sanitizeHome, type HomeSummary } from "./home";
-import { changeLines, diskLine, type Hit, type PinView } from "./v2";
+import { changeLines, diskLine, type Hit, type PinView } from "./everyday";
 import { humanBytes } from "./home";
 import type { ScanReport } from "./types";
-import { asList } from "./v3";
+import { asList } from "./checks";
 
 type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive";
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));

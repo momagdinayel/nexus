@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useShort } from "./InfoContext";
-import { withLists } from "./v3";
-import { cleanQuery, moveIndex, searchable, searchRows, type SearchResult } from "./v2";
+import { withLists } from "./checks";
+import { cleanQuery, moveIndex, searchable, searchRows, type SearchResult } from "./everyday";
 import { t, tb } from "./i18n";
 import { humanBytes } from "./home";
 

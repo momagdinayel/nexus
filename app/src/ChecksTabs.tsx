@@ -10,7 +10,7 @@ import {
   asList, withLists, RISK_LABEL, backupHeadline, dims, groupFindings, imageGroupLabel, imageGroupSavings, imageHeadline, leakHeadline,
   profileLine, profileProblem, SCHEDULE_LABEL,
   type BackupItem, type ImageReport, type LeakReport, type ProfileView, type Schedule, type Settings,
-} from "./v3";
+} from "./checks";
 
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 

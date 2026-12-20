@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { MoreBar, useShown } from "./Paged";
 import { visibleSlice } from "./paging";
-import { LeaksBox } from "./Tools3";
-import { countFrom } from "./v3";
+import { LeaksBox } from "./ChecksTabs";
+import { countFrom } from "./checks";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";

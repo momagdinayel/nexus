@@ -9,7 +9,7 @@ import { T, num, t, tb, tp } from "./i18n";
 import {
   asArchivedHits, asRebuildable, asVerify, clampDays, clampMb, findHeadline, idleLabel, kindLabel, rebuildableHeadline, verifyHeadline, verifySections,
   type ArchivedHit, type RebuildableReport, type VerifyReport,
-} from "./v4";
+} from "./fileTools";
 
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 const cancelled = (e: unknown) => String(e).includes("cancelled");

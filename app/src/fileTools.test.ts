@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   asArchivedHits, asRebuildable, asVerify, clampDays, clampMb, findHeadline, idleLabel, kindLabel, rebuildableHeadline, verifyHeadline, verifySections,
   type VerifyReport,
-} from "./v4";
+} from "./fileTools";
 
 const base = (o: Partial<VerifyReport> = {}): VerifyReport => ({
   original: "/a", copy: "/b", files_in_original: 3, files_in_copy: 3, same: 3, missing: [], different: [], extra: [], unchecked: [],

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useShort } from "./InfoContext";
 import type { MonitorStatus, Rule, RulePlan, RulesState } from "./types";
-import { asRulesState } from "./v3";
+import { asRulesState } from "./checks";
 import { t, tb, tp } from "./i18n";
 
 const human = (n: number) => {

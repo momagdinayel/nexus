@@ -6,7 +6,7 @@ import { useShort } from "./InfoContext";
 import { humanBytes } from "./home";
 import { agoLabel } from "./hub";
 import { num, t, T, tb, tp } from "./i18n";
-import { asDiskMap, asTidy, boxStrength, breadcrumb, mapHeadline, parentWithin, sharePercent, tidyHeadline, tidyKindLabel, tidyNote, type DiskMapView, type TidyReport } from "./v5";
+import { asDiskMap, asTidy, boxStrength, breadcrumb, mapHeadline, parentWithin, sharePercent, tidyHeadline, tidyKindLabel, tidyNote, type DiskMapView, type TidyReport } from "./spaceTools";
 
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 const cancelled = (e: unknown) => String(e).includes("cancelled");

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { __useCatalogue, setLang } from "./i18n";
-import { asDiskMap, asTidy, boxStrength, breadcrumb, mapHeadline, parentWithin, sharePercent, tidyHeadline, tidyNote, type TidyReport } from "./v5";
+import { asDiskMap, asTidy, boxStrength, breadcrumb, mapHeadline, parentWithin, sharePercent, tidyHeadline, tidyNote, type TidyReport } from "./spaceTools";
 
 beforeEach(() => { __useCatalogue({}); setLang("en"); });
 afterEach(() => { __useCatalogue(null); });

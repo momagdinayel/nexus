@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeLines, cleanQuery, diskLine, hygieneText, moveIndex, needsAttention, searchable, searchRows, signedBytes, sortHygiene, type ChangeReport, type Hygiene } from "./v2";
+import { changeLines, cleanQuery, diskLine, hygieneText, moveIndex, needsAttention, searchable, searchRows, signedBytes, sortHygiene, type ChangeReport, type Hygiene } from "./everyday";
 
 const G = 1024 ** 3, D = 86400, NOW = 1_000_000_000;
 

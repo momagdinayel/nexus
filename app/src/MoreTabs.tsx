@@ -7,11 +7,11 @@ import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
 import { humanBytes } from "./home";
 import { T, dateLocale, t, tb, tp } from "./i18n";
-import { asList, withLists } from "./v3";
+import { asList, withLists } from "./checks";
 import {
   hygieneText, needsAttention, sortHygiene,
   type BatchInfo, type Comparison, type HygieneReport, type PackInfo, type UpdateInfo,
-} from "./v2";
+} from "./everyday";
 
 /** The update sentence, built here from the fields so it can be translated (the program's own wording is English). */
 export function updateText(u: UpdateInfo): string {
