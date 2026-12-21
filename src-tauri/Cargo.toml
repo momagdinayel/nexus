@@ -1,6 +1,6 @@
 [package]
 name = "nexus-app"
-version = "0.5.3-beta.1"
+version = "0.5.4-beta.1"
 edition = "2021"
 
 [build-dependencies]
