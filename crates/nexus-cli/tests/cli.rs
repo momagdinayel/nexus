@@ -775,8 +775,10 @@ fn a_damaged_protected_list_stops_scans_tidy_and_archive_and_is_left_alone() {
 fn settings_export_and_import_move_rules_and_the_update_choice_but_never_the_consent_switches() {
     let e = env();
     let rules = e.root.join("rules.json");
-    let r = r#"{"rules":[{"name":"PDFs","enabled":true,"watch":"/tmp","extensions":["pdf"],"move_to":"/tmp/out"}]}"#;
-    fs::write(&rules, r).unwrap();
+    let (watch, out_dir) = (e.root.join("dl"), e.root.join("out"));
+    fs::create_dir_all(&watch).unwrap();
+    let r = serde_json::json!({"rules":[{"name":"PDFs","enabled":true,"watch":watch,"extensions":["pdf"],"move_to":out_dir}]});
+    fs::write(&rules, r.to_string()).unwrap();
     let file = e.root.join("bundle.json");
     let o = run(&e, &["rules", "--file", rules.to_str().unwrap(), "list"]);
     assert!(o.status.success());
