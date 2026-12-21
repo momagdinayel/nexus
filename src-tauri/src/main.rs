@@ -25,6 +25,7 @@ mod prelude {
     pub(crate) use crate::commands::scan::*;
     pub(crate) use crate::commands::search::*;
     pub(crate) use crate::commands::settings::*;
+    pub(crate) use crate::commands::tools::*;
     pub(crate) use crate::dropzone::*;
     pub(crate) use crate::paths::*;
     pub(crate) use crate::scheduler::*;
@@ -92,6 +93,15 @@ fn builder<R: tauri::Runtime>() -> tauri::Builder<R> {
             whats_new_seen,
             scan_history,
             export_report,
+            protected_get,
+            protected_add_pick,
+            protected_remove,
+            old_files_find,
+            archive_check_run,
+            rule_try,
+            settings_export,
+            settings_import,
+            portable_status,
             settings_set_summary,
             settings_set_secret_scan,
             secret_check,

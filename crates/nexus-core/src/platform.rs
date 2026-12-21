@@ -20,6 +20,11 @@ pub fn home_from(home: Option<String>, userprofile: Option<String>, windows: boo
 
 /// Where NEXUS keeps its own data (hash cache). Never inside scanned folders.
 pub fn data_dir() -> PathBuf {
+    // Portable mode: a marker file next to the program keeps everything beside it (see `portable`).
+    static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    if let Some(p) = PORTABLE.get_or_init(crate::portable::portable_root) {
+        return p.clone();
+    }
     #[cfg(target_os = "macos")]
     {
         home_dir().join("Library/Application Support/nexus")

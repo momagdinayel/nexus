@@ -17,6 +17,9 @@ import { MoreBar, PagedRows, useShown } from "./Paged";
 import { useArchiveLabel, useInfo, useShort } from "./InfoContext";
 import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
+import { useTextSize } from "./useTextSize";
+import { sizeLabel, nearNameTag, cleanProtectedLeftOut } from "./tools";
+import { OldFilesTab, ArchiveCheckBox, ProtectedBox, SettingsFileBox } from "./ToolsUi";
 import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Progress, type ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
 import { shortenDir, splitPath } from "./pathParts";
@@ -32,7 +35,7 @@ const STARTABLE: ReadonlySet<string> = new Set(["home", "verify", "find", "rules
 const readSaved = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
 const MAX_FOLDERS = 200;
 
-type Tab = "home" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "tidy" | "diskmap" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
+type Tab = "home" | "old" | "backup" | "images" | "hygiene" | "verify" | "find" | "rebuild" | "tidy" | "diskmap" | "archive" | "dupes" | "folders" | "similar" | "projects" | "secrets" | "history" | "rules";
 
 const human = (n: number) => {
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -44,6 +47,7 @@ const human = (n: number) => {
 export function App() {
   useLang(); // draw again when the language changes
   const theme = useTheme();
+  const textSize = useTextSize();
   const short = useShort();
   const archiveLabel = useArchiveLabel();
   const info = useInfo();
@@ -376,6 +380,9 @@ export function App() {
           <span className={`swatch ${theme.choice}`} aria-hidden="true" />
           {t(choiceLabel(theme.choice))}
         </button>
+        <button className="ghost size-btn" onClick={textSize.cycle} title={sizeLabel(textSize.size)}>
+          <span aria-hidden="true">Aa</span> {sizeLabel(textSize.size)}
+        </button>
         <LanguageButton />
       </header>
 
@@ -444,6 +451,10 @@ export function App() {
             </section>
           )}
 
+          {report && cleanProtectedLeftOut((report as { protected_left_out?: unknown }).protected_left_out) > 0 && (
+            <p className="muted" role="status">{tp("{n} file in a protected folder was left out of this scan.|{n} files in protected folders were left out of this scan.", cleanProtectedLeftOut((report as { protected_left_out?: unknown }).protected_left_out))}</p>
+          )}
+
           <nav className="tabs" aria-label={t("Sections")}>
             <TabBtn id="home" tab={tab} set={pick}>{t("Home")}</TabBtn>
             {report && <>
@@ -458,6 +469,7 @@ export function App() {
             {report && <TabBtn id="images" tab={tab} set={pick}>{t("Pictures")}</TabBtn>}
             {report && <TabBtn id="rebuild" tab={tab} set={pick}>{t("Rebuildable")}</TabBtn>}
             {report && <TabBtn id="tidy" tab={tab} set={pick}>{t("Tidy up")}</TabBtn>}
+            {report && <TabBtn id="old" tab={tab} set={pick}>{t("Old big files")}</TabBtn>}
             {report && <TabBtn id="diskmap" tab={tab} set={pick}>{t("Disk map")}</TabBtn>}
             <TabBtn id="verify" tab={tab} set={pick}>{t("Verify a copy")}</TabBtn>
             <TabBtn id="find" tab={tab} set={pick}>{t("Find archived")}</TabBtn>
@@ -566,9 +578,9 @@ export function App() {
                 <p className="muted">{t("Candidates only. NEXUS does not decide which file is newest or correct.")}</p>
                 {visibleSlice(report.similar.filter((g) => match(g.paths)), shownSimilar).map((g, i) => (
                   <div className="card" key={i}>
-                    <div className="card-h">{g.base} <span className="tag">{g.kind === "VersionedName" ? t("versions / copies") : t("archive beside folder")}</span></div>
-                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind === "VersionedName" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
-                    {g.kind === "VersionedName" && g.paths.length >= 2 && (
+                    <div className="card-h">{g.base} <span className="tag">{nearNameTag(g.kind)}</span></div>
+                    {g.paths.map((p) => <PathRow key={p} p={p} checked={selected.has(p)} lockedReason={lastKeeper.get(p)} onToggle={g.kind !== "ArchiveBesideFolder" || p.endsWith(".zip") ? () => toggle(p) : undefined} />)}
+                    {g.kind !== "ArchiveBesideFolder" && g.paths.length >= 2 && (
                       <button className="linklike" onClick={() => setCmp([g.paths[0], g.paths[1]])}>{t("Compare the first two")}</button>
                     )}
                   </div>
@@ -595,11 +607,12 @@ export function App() {
             {tab === "images" && report && <ImagesTab selected={selected} toggle={toggle} onArchive={previewArchive} onShown={setImagePaths} />}
             {tab === "rebuild" && report && <RebuildableTab />}
             {tab === "tidy" && report && <TidyTab />}
+            {tab === "old" && report && <OldFilesTab selected={selected} toggle={toggle} onArchive={previewArchive} />}
             {tab === "diskmap" && report && <DiskMapTab />}
             {tab === "verify" && <VerifyTab />}
             {tab === "find" && <FindArchivedTab onRestored={loadHistory} />}
-            {tab === "archive" && <ArchiveTab onUndo={undo} />}
-            {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /><SettingsBox /></>}
+            {tab === "archive" && <><ArchiveTab onUndo={undo} /><ArchiveCheckBox /></>}
+            {tab === "rules" && <><PacksBox onAdded={() => setRulesKey((k) => k + 1)} /><RulesTab key={rulesKey} onChanged={loadHistory} /><ProtectedBox /><SettingsBox /><SettingsFileBox /></>}
 
             {tab === "history" && (
               <>

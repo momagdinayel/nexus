@@ -13,7 +13,7 @@
 //! lists only the watched folders (no deep scan, no hashing).
 
 use crate::platform::LockOk;
-use crate::rules::{expand_home, list_watched_files, load_rules, now_unix, plan_rules};
+use crate::rules::{expand_home, list_watched_files, load_rules, now_unix};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -53,10 +53,15 @@ pub fn check_now(rules_file: &Path) -> MonitorStatus {
         Err(e) => st.problems.push(e),
         Ok(set) => {
             let files = list_watched_files(&set);
-            let plan = plan_rules(&set, &files, now_unix());
-            st.pending = plan.moves.len();
-            st.pending_bytes = plan.total_bytes;
-            st.problems = plan.rule_errors;
+            match crate::protect::try_load_protected(&crate::protect::protected_file(rules_file.parent().unwrap_or(Path::new(".")))) {
+                Err(e) => st.problems.push(e),
+                Ok(prot) => {
+                    let plan = crate::protect::plan_rules_protected(&set, &files, now_unix(), &prot);
+                    st.pending = plan.moves.len();
+                    st.pending_bytes = plan.total_bytes;
+                    st.problems = plan.rule_errors;
+                }
+            }
             st.watching = watched_dirs(&set);
         }
     }

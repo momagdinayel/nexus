@@ -635,3 +635,185 @@ fn disk_map_shows_a_folder_biggest_first_with_percentages_and_can_drill_in() {
     assert_eq!(v["total_files"], 3);
     assert_eq!(v["entries"][0]["name"], "big");
 }
+
+// ---------------------------------------------------------------- report, old files, archive check, protect, settings file
+
+fn json_of(o: &Output) -> serde_json::Value {
+    serde_json::from_str(&out(o)).unwrap_or_else(|e| panic!("not JSON: {e}\n{}\n{}", out(o), err(o)))
+}
+
+#[test]
+fn report_prints_the_same_summary_the_app_exports_and_needs_a_folder() {
+    let e = env();
+    w(&e.root, "scan/a/same.txt", b"identical-content");
+    w(&e.root, "scan/b/same copy.txt", b"identical-content");
+    w(&e.root, "scan/proj/package.json", b"{}");
+    let o = run(&e, &["report", &scan_dir(&e)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    assert!(t.starts_with("NEXUS scan summary"), "{t}");
+    assert!(t.contains("Files scanned: 3") && t.contains("1 set of duplicate files") && t.contains("1 project"), "{t}");
+    assert!(!t.contains("identical-content"), "a summary never prints file contents");
+    let v = json_of(&run(&e, &["--json", "report", &scan_dir(&e)]));
+    assert_eq!((v["files"].as_u64(), v["duplicate_sets"].as_u64(), v["projects"].as_u64()), (Some(3), Some(1), Some(1)), "{v}");
+    let o = run(&e, &["report"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("at least one folder"));
+    // CSV kinds go to standard output, ready to redirect into a file
+    let o = run(&e, &["report", "--kind", "duplicates", &scan_dir(&e)]);
+    assert!(out(&o).starts_with("group,size_bytes,wasted_bytes,copies,path"), "{}", out(&o));
+    assert!(!out(&o).starts_with('\u{feff}'), "no byte order mark on a pipe");
+    assert!(run(&e, &["report", "--kind", "nope", &scan_dir(&e)]).status.code().is_some_and(|c| c != 0));
+}
+
+#[test]
+fn old_lists_big_untouched_files_and_nothing_else() {
+    let e = env();
+    w(&e.root, "scan/new.bin", &vec![1u8; 2 * 1024 * 1024]);
+    w(&e.root, "scan/old.bin", &vec![2u8; 3 * 1024 * 1024]);
+    w(&e.root, "scan/small_old.txt", b"x");
+    for n in ["old.bin", "small_old.txt"] {
+        let f = fs::OpenOptions::new().write(true).open(e.root.join("scan").join(n)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(900 * 86_400)).unwrap();
+    }
+    let o = run(&e, &["old", &scan_dir(&e), "--min-mb", "1", "--days", "365"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    assert!(t.contains("old.bin") && !t.contains("new.bin") && !t.contains("small_old"), "{t}");
+    let v = json_of(&run(&e, &["--json", "old", &scan_dir(&e), "--min-mb", "1", "--days", "365"]));
+    assert_eq!(v["total"], 1);
+    assert!(run(&e, &["old", &scan_dir(&e), "--min-mb", "99999999999", "--days", "99999999999"]).status.success(), "silly values are clamped");
+    assert!(fs::metadata(e.root.join("scan/old.bin")).is_ok(), "nothing is moved");
+}
+
+#[test]
+fn check_archive_reports_a_clean_archive_then_a_changed_file_and_exits_nonzero() {
+    let e = env();
+    w(&e.root, "scan/a.txt", b"hello");
+    let arch = e.root.join("arch");
+    let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", arch.to_str().unwrap(), "--yes", e.root.join("scan/a.txt").to_str().unwrap()]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let o = run(&e, &["check-archive", arch.to_str().unwrap()]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains("1 file") && out(&o).to_lowercase().contains("all"), "{}", out(&o));
+    let archived = walk_one(&arch);
+    fs::write(&archived, b"HELLO").unwrap();
+    let o = run(&e, &["check-archive", arch.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "a problem is a non-zero exit so scripts notice");
+    assert!(out(&o).contains("CHANGED"), "{}", out(&o));
+    assert_eq!(fs::read(&archived).unwrap(), b"HELLO", "it only reports");
+    let v = json_of(&run(&e, &["--json", "check-archive", arch.to_str().unwrap()]));
+    assert_eq!(v["changed"].as_array().unwrap().len(), 1);
+}
+
+fn walk_one(dir: &Path) -> PathBuf {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".nexus-")) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                return p;
+            }
+        }
+    }
+    panic!("no file in {dir:?}");
+}
+
+#[test]
+fn protect_adds_lists_and_removes_folders_and_a_scan_then_skips_them() {
+    let e = env();
+    w(&e.root, "scan/open/a.txt", b"1");
+    w(&e.root, "scan/private/b.txt", b"2");
+    let private = e.root.join("scan/private");
+    let o = run(&e, &["protect", "add", private.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = run(&e, &["protect", "list"]);
+    assert!(out(&o).contains("private"), "{}", out(&o));
+    let v = json_of(&run(&e, &["--json", "scan", &scan_dir(&e)]));
+    assert_eq!(v["files_scanned"], 1, "the protected folder is not listed: {v}");
+    assert!(run(&e, &["protect", "add", "/definitely/not/here"]).status.code().is_some_and(|c| c != 0));
+    let o = run(&e, &["protect", "remove", private.to_str().unwrap()]);
+    assert!(o.status.success());
+    assert!(out(&run(&e, &["protect", "list"])).contains("No protected"));
+    let v = json_of(&run(&e, &["--json", "scan", &scan_dir(&e)]));
+    assert_eq!(v["files_scanned"], 2);
+}
+
+#[test]
+fn archiving_from_a_protected_folder_is_refused_on_the_command_line() {
+    let e = env();
+    w(&e.root, "scan/private/b.txt", b"2");
+    let private = e.root.join("scan/private");
+    run(&e, &["protect", "add", private.to_str().unwrap()]);
+    let arch = e.root.join("arch");
+    let o = run(&e, &["archive", "--root", &scan_dir(&e), "--to", arch.to_str().unwrap(), "--yes", private.join("b.txt").to_str().unwrap()]);
+    assert!(out(&o).contains("protected"), "{}{}", out(&o), err(&o));
+    assert!(private.join("b.txt").exists(), "never moved");
+}
+
+#[test]
+fn a_damaged_protected_list_stops_scans_tidy_and_archive_and_is_left_alone() {
+    let e = env();
+    w(&e.root, "scan/private/b.txt", b"2");
+    fs::create_dir_all(&e.data).unwrap();
+    let bad = e.data.join("protected.json");
+    fs::write(&bad, "{ broken").unwrap();
+    for args in [vec!["scan", &*scan_dir(&e)], vec!["tidy", &*scan_dir(&e)], vec!["protect", "add", &*scan_dir(&e)]] {
+        let o = run(&e, &args);
+        assert!(!o.status.success(), "{args:?} must refuse: {}{}", out(&o), err(&o));
+        assert!(err(&o).contains("protected"), "{}", err(&o));
+    }
+    assert_eq!(fs::read_to_string(&bad).unwrap(), "{ broken");
+}
+
+#[test]
+fn settings_export_and_import_move_rules_and_the_update_choice_but_never_the_consent_switches() {
+    let e = env();
+    let rules = e.root.join("rules.json");
+    let r = r#"{"rules":[{"name":"PDFs","enabled":true,"watch":"/tmp","extensions":["pdf"],"move_to":"/tmp/out"}]}"#;
+    fs::write(&rules, r).unwrap();
+    let file = e.root.join("bundle.json");
+    let o = run(&e, &["rules", "--file", rules.to_str().unwrap(), "list"]);
+    assert!(o.status.success());
+    let o = run(&e, &["settings", "export", file.to_str().unwrap(), "--rules-file", rules.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("PDFs") && !text.contains("secret_scan") && !text.contains("weekly_summary"), "{text}");
+    // Importing into a clean place adds the rule, switched off.
+    let rules2 = e.root.join("rules2.json");
+    let o = run(&e, &["settings", "import", file.to_str().unwrap(), "--rules-file", rules2.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_of(&run(&e, &["--json", "rules", "--file", rules2.to_str().unwrap(), "list"]));
+    assert_eq!(v["rules"][0]["enabled"], false);
+    // A file that tries to switch on the secret check is refused whole.
+    let evil = e.root.join("evil.json");
+    fs::write(&evil, r#"{"nexus_bundle":1,"settings":{"secret_scan_enabled":true}}"#).unwrap();
+    let o = run(&e, &["settings", "import", evil.to_str().unwrap(), "--rules-file", rules2.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let s = json_of(&run(&e, &["--json", "settings", "show"]));
+    assert_eq!(s["secret_scan_enabled"], false);
+    // Export never overwrites: a second save goes beside the first.
+    let before = fs::read_to_string(&file).unwrap();
+    let o = run(&e, &["settings", "export", file.to_str().unwrap(), "--rules-file", rules.to_str().unwrap()]);
+    assert!(o.status.success() && out(&o).contains("already exists"), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    assert!(e.root.join("bundle (2).json").exists());
+}
+
+#[test]
+fn near_names_are_part_of_the_similar_command() {
+    let e = env();
+    w(&e.root, "scan/quarterly_report.docx", b"1");
+    w(&e.root, "scan/quarterly_reprot.docx", b"2");
+    w(&e.root, "scan/IMG_0001.jpg", b"3");
+    w(&e.root, "scan/IMG_0002.jpg", b"4");
+    let o = run(&e, &["similar", &scan_dir(&e)]);
+    let t = out(&o);
+    assert!(t.contains("NearName") && t.contains("quarterly_reprot"), "{t}");
+    assert!(!t.contains("IMG_0001"), "a numbered series is not a near name: {t}");
+}

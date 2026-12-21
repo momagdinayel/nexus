@@ -180,7 +180,11 @@ pub(crate) async fn rebuildable_find(
     let ctl2 = Arc::clone(&ctl);
     let (days, min_bytes) = (days.unwrap_or(90), min_mb.unwrap_or(50).saturating_mul(1024 * 1024)); // saturating: no number can overflow
     let res = tauri::async_runtime::spawn_blocking(move || find_rebuildable(&d.roots, now_unix(), days, min_bytes, &ctl2)).await;
-    res.map_err(|e| e.to_string())?
+    let mut rep = res.map_err(|e| e.to_string())??;
+    let prot = try_load_protected(&protected_path())?;
+    rep.items.retain(|i| !prot.covers(&i.path) && !prot.covers(&i.project));
+    rep.total_bytes = rep.items.iter().fold(0u64, |a, i| a.saturating_add(i.bytes));
+    Ok(rep)
 }
 
 /// Empty folders, empty files and broken links inside the folders of the LAST scan.
@@ -195,7 +199,13 @@ pub(crate) async fn tidy_find(
     let (_slot, ctl) = claim_slot(&scan_state.0, "A scan is running. Wait for it to finish.")?;
     let ctl2 = Arc::clone(&ctl);
     let res = tauri::async_runtime::spawn_blocking(move || find_tidy(&d.roots, &ctl2)).await;
-    res.map_err(|e| e.to_string())?
+    let mut rep = res.map_err(|e| e.to_string())??;
+    let prot = try_load_protected(&protected_path())?;
+    rep.items.retain(|i| !prot.covers(&i.path));
+    rep.empty_folders = rep.items.iter().filter(|i| i.kind == TidyKind::EmptyFolder).count();
+    rep.zero_byte_files = rep.items.iter().filter(|i| i.kind == TidyKind::ZeroByteFile).count();
+    rep.broken_links = rep.items.iter().filter(|i| i.kind == TidyKind::BrokenLink).count();
+    Ok(rep)
 }
 
 /// What is inside one folder of the last scan, biggest first, with the boxes of a treemap laid out

@@ -39,7 +39,7 @@ pub(crate) fn rules_add_examples() -> Result<RulesState, String> {
 pub(crate) fn plan_from_disk() -> Result<RulePlan, String> {
     let set = load_rules(&rules_path())?;
     let files = list_watched_files(&set);
-    Ok(plan_rules(&set, &files, now_unix()))
+    Ok(plan_rules_protected(&set, &files, now_unix(), &try_load_protected(&protected_path())?))
 }
 
 #[tauri::command]

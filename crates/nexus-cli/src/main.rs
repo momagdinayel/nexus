@@ -153,6 +153,33 @@ enum Cmd {
         #[arg(long, default_value_t = 25)]
         top: usize,
     },
+    /// A short summary of a scan (files, size, duplicate sets, projects), or one spreadsheet-ready list. Prints; saves nothing.
+    Report {
+        paths: Vec<PathBuf>,
+        /// What to print: summary (default), duplicates, large or folders (the last three are CSV).
+        #[arg(long, default_value = "summary", value_parser = ["summary", "duplicates", "large", "folders"])]
+        kind: String,
+    },
+    /// Big files nobody has touched for a long time. Lists only; nothing is changed.
+    Old {
+        paths: Vec<PathBuf>,
+        /// Only files at least this many megabytes (default 100).
+        #[arg(long, default_value_t = 100)]
+        min_mb: u64,
+        /// Only files untouched for at least this many days (default 365).
+        #[arg(long, default_value_t = 365)]
+        days: u64,
+    },
+    /// Check that everything NEXUS archived is still there and unchanged. Reports only; exit code 1 when something is wrong.
+    CheckArchive {
+        /// The archive folder (default: the app's own, ~/NEXUS_Archive).
+        archive: Option<PathBuf>,
+    },
+    /// Folders NEXUS must leave alone: not scanned, never archived from, never touched by rules.
+    Protect {
+        #[command(subcommand)]
+        action: ProtectCmd,
+    },
     /// Restore every file of a batch to its original location.
     Undo { archive: PathBuf, batch_id: String },
     /// Restore ONE file of a batch (give the path it had before it was moved).
@@ -160,9 +187,33 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum ProtectCmd {
+    /// Show the protected folders.
+    List,
+    /// Protect a folder.
+    Add { folder: PathBuf },
+    /// Stop protecting a folder.
+    Remove { folder: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum SettingsCmd {
     /// Show the current switches.
     Show,
+    /// Save rules, pinned and protected folders and the update choice to a file (never the consent switches). Will not overwrite a file.
+    Export {
+        file: PathBuf,
+        /// Rules file to read (default: the app's rules.json).
+        #[arg(long)]
+        rules_file: Option<PathBuf>,
+    },
+    /// Add what such a file holds. Rules arrive switched OFF; consent switches can never be set by a file.
+    Import {
+        file: PathBuf,
+        /// Rules file to add to (default: the app's rules.json).
+        #[arg(long)]
+        rules_file: Option<PathBuf>,
+    },
     /// Allow or forbid the secret check. Turning it ON asks you to confirm at the terminal.
     SecretScan {
         #[arg(value_parser = ["on", "off"])]
@@ -238,6 +289,11 @@ struct Scanned {
     stop: Box<dyn FnOnce()>,
 }
 
+/// Protected folders, or stop: a damaged list must never mean "nothing is protected".
+fn protected_or_stop(cli: &Cli) -> Protected {
+    try_load_protected(&protected_file(&data_root(cli))).unwrap_or_else(|e| fail(&e))
+}
+
 fn scan_for(cli: &Cli, paths: &[PathBuf]) -> Scanned {
     let roots = check_paths(paths);
     let ctl = Arc::new(ScanControl::new());
@@ -252,7 +308,7 @@ fn scan_for(cli: &Cli, paths: &[PathBuf]) -> Scanned {
     }
     let show_progress = !cli.json && std::io::stderr().is_terminal() && ansi_ok();
     let stop = start_progress(Arc::clone(&ctl), show_progress);
-    let w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
+    let mut w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
         Ok(w) => w,
         Err(_) => {
             stop();
@@ -260,6 +316,7 @@ fn scan_for(cli: &Cli, paths: &[PathBuf]) -> Scanned {
             std::process::exit(130);
         }
     };
+    protected_or_stop(cli).filter_walk(&mut w);
     if !w.skipped.is_empty() && !cli.json {
         eprintln!("warning: {} folder(s) could not be read, so results may be incomplete.", w.skipped.len());
     }
@@ -438,6 +495,55 @@ fn run_tools(cli: &Cli) {
                         println!("weekly summary (app only):       {}", if s.weekly_summary_enabled { "on" } else { "off" });
                     }
                 }
+                SettingsCmd::Export { file: out, rules_file } => {
+                    let rules = load_rules(&rules_file.clone().unwrap_or_else(rules_file_path)).unwrap_or_else(|e| fail(&e));
+                    let text = export_bundle(&rules, &load_pins(&pins_file(&data_root(cli))), &protected_or_stop(cli), &s);
+                    match write_export(out, &text) {
+                        Ok(p) if p == *out => println!("Saved {}", p.display()),
+                        Ok(p) => println!("{} already exists, so it was saved as {}", out.display(), p.display()),
+                        Err(e) => fail(&format!("could not save: {e}")),
+                    }
+                }
+                SettingsCmd::Import { file: input, rules_file } => {
+                    let md = std::fs::metadata(input).unwrap_or_else(|e| fail(&format!("could not read that file: {e}")));
+                    if md.len() > MAX_BUNDLE_BYTES as u64 {
+                        fail("that file is too big to be a NEXUS settings file.");
+                    }
+                    let text = String::from_utf8({
+                        use std::io::Read;
+                        let mut v = Vec::new();
+                        std::fs::File::open(input)
+                            .and_then(|f| f.take(MAX_BUNDLE_BYTES as u64 + 1).read_to_end(&mut v))
+                            .unwrap_or_else(|e| fail(&format!("could not read that file: {e}")));
+                        if v.len() > MAX_BUNDLE_BYTES {
+                            fail("that file is too big to be a NEXUS settings file.");
+                        }
+                        v
+                    })
+                    .unwrap_or_else(|_| fail("that is not a NEXUS settings file."));
+                    let rpath = rules_file.clone().unwrap_or_else(rules_file_path);
+                    let mut rules = load_rules(&rpath).unwrap_or_else(|e| fail(&e));
+                    let (pf, prf) = (pins_file(&data_root(cli)), protected_file(&data_root(cli)));
+                    let (mut pins, mut prot) = (load_pins(&pf), protected_or_stop(cli));
+                    let rep = import_bundle(&text, &mut rules, &mut pins, &mut prot, &mut s).unwrap_or_else(|e| fail(&e));
+                    if rep.rules_added > 0 {
+                        save_rules(&rpath, &rules).unwrap_or_else(|e| fail(&e));
+                    }
+                    if rep.pins_added > 0 {
+                        save_pins(&pf, &pins).unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+                    }
+                    if rep.protected_added > 0 {
+                        save_protected(&prf, &prot).unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+                    }
+                    if rep.channel_set {
+                        let ch = s.update_channel;
+                        update_settings(&file, |x| x.update_channel = ch).unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+                    }
+                    println!(
+                        "Added {} rules (switched off), {} pinned and {} protected folders. Skipped {} rules; {} folders are not on this computer.",
+                        rep.rules_added, rep.pins_added, rep.protected_added, rep.rules_skipped, rep.folders_missing
+                    );
+                }
                 SettingsCmd::SecretScan { state } => {
                     let on = state == "on";
                     if on && !s.secret_scan_enabled {
@@ -551,8 +657,13 @@ fn run_tools(cli: &Cli) {
                     c.cancel();
                 });
             }
+            let prot = protected_or_stop(cli);
             let rep = match find_rebuildable(&roots, now, *days, min_mb.saturating_mul(1024 * 1024), &ctl) {
-                Ok(r) => r,
+                Ok(mut r) => {
+                    r.items.retain(|i| !prot.covers(&i.path) && !prot.covers(&i.project));
+                    r.total_bytes = r.items.iter().fold(0u64, |a, i| a.saturating_add(i.bytes));
+                    r
+                }
                 Err(e) if e == "cancelled" => {
                     eprintln!("Cancelled. Nothing was changed.");
                     std::process::exit(130);
@@ -583,6 +694,163 @@ fn run_tools(cli: &Cli) {
                 println!("warning: {} folder(s) could not be read, so the list may be incomplete.", rep.unreadable_folders.len());
             }
         }
+        Cmd::Report { paths, kind } => {
+            let Scanned { roots, walk: w, ctl, stop } = scan_for(cli, paths);
+            let mut cache = HashCache::open(&cli.cache.clone().unwrap_or_else(default_cache)).unwrap_or_else(|_| HashCache::memory());
+            let needs_hash = !matches!(kind.as_str(), "large" | "folders");
+            let dupes = if needs_hash {
+                match find_duplicates_with(&w.files, &mut cache, 1, &ctl) {
+                    Ok(d) => d,
+                    Err(_) => {
+                        stop();
+                        eprintln!("Cancelled. Nothing was changed.");
+                        std::process::exit(130);
+                    }
+                }
+            } else {
+                Default::default()
+            };
+            stop();
+            let _ = cache.flush();
+            let groups: Vec<&DupeGroup> = dupes.groups.iter().filter(|g| !g.noise).collect();
+            let wasted = groups.iter().fold(0u64, |a, g| a.saturating_add(g.wasted_bytes));
+            let bytes = w.files.iter().fold(0u64, |a, f| a.saturating_add(f.size));
+            let projects = find_projects(&w.files, &w.git_roots).len();
+            match kind.as_str() {
+                "duplicates" | "large" | "folders" => {
+                    let ex = match kind.as_str() {
+                        "duplicates" => export_duplicates_csv(&dupes.groups, false),
+                        "large" => export_large_files_csv(&w.files, MAX_EXPORT_ROWS),
+                        _ => export_folders_csv(&biggest_folders(&w.files, &roots, 10)),
+                    };
+                    print!("{}", ex.text);
+                    if ex.truncated {
+                        eprintln!("note: the list was cut short; more rows exist than are shown.");
+                    }
+                }
+                _ if cli.json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "roots": roots, "files": w.files.len(), "bytes": bytes, "duplicate_sets": groups.len(), "wasted_bytes": wasted, "projects": projects,
+                    }))
+                    .unwrap()
+                ),
+                _ => print!(
+                    "{}",
+                    export_summary_text(&SummaryInput {
+                        roots: roots.clone(),
+                        files: w.files.len(),
+                        bytes,
+                        wasted,
+                        groups: groups.len(),
+                        projects,
+                        taken_at: now
+                    })
+                ),
+            }
+        }
+        Cmd::Old { paths, min_mb, days } => {
+            let Scanned { walk: w, stop, .. } = scan_for(cli, paths);
+            stop();
+            let r = find_old_large(&w.files, now, (*min_mb).min(1 << 30).saturating_mul(1024 * 1024), (*days).min(100_000));
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                return;
+            }
+            println!("== {} big files untouched for {} days or more ({}) ==", r.total, days, human(r.total_bytes));
+            for f in &r.files {
+                println!("{:>9}  {:>5} days  {}", human(f.size), f.age_days, f.path.display());
+            }
+            if r.total > r.files.len() {
+                println!("... and {} more not listed", r.total - r.files.len());
+            }
+            if r.unknown_age > 0 {
+                println!("{} big files have no usable date, so their age is unknown and they are not listed.", r.unknown_age);
+            }
+            println!("\nNothing was changed. Archive from the app, where you preview first and can undo.");
+        }
+        Cmd::CheckArchive { archive } => {
+            let dir = canonical_or_self(&archive.clone().unwrap_or_else(default_archive_dir));
+            let ctl = Arc::new(ScanControl::new());
+            {
+                let c = Arc::clone(&ctl);
+                let _ = ctrlc::set_handler(move || {
+                    if c.is_cancelled() {
+                        std::process::exit(130);
+                    }
+                    c.cancel();
+                });
+            }
+            let r = match check_archive(&dir, &ctl) {
+                Ok(r) => r,
+                Err(_) => {
+                    eprintln!("Cancelled. Nothing was changed.");
+                    std::process::exit(130);
+                }
+            };
+            let bad = r.missing.len() + r.changed.len() + r.unreadable.len();
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&r).unwrap());
+            } else {
+                println!("Checked {} in {}", if r.files == 1 { "1 file".to_string() } else { format!("{} files", r.files) }, dir.display());
+                for (label, list) in [("MISSING", &r.missing), ("CHANGED", &r.changed), ("UNREADABLE", &r.unreadable)] {
+                    for p in list {
+                        println!("  {label}  {}  ({})", p.path.display(), p.detail);
+                    }
+                }
+                if r.truncated {
+                    println!("  (more problems exist than are listed)");
+                }
+                if r.newly_fingerprinted > 0 {
+                    println!("{} files were fingerprinted for the first time; later checks compare against that.", r.newly_fingerprinted);
+                }
+                if r.rule_batches_skipped > 0 {
+                    println!("{} batches made by auto-organize rules were not checked (their files live in folders you chose).", r.rule_batches_skipped);
+                }
+                if bad == 0 {
+                    println!("All {} are there and unchanged.", if r.files == 1 { "1 file".to_string() } else { format!("{} files", r.files) });
+                } else {
+                    println!("\n{bad} problem(s). Nothing was changed or repaired.");
+                }
+            }
+            if bad > 0 {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Protect { action } => {
+            let file = protected_file(&data_root(cli));
+            let mut p = protected_or_stop(cli);
+            match action {
+                ProtectCmd::List => {
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&p).unwrap());
+                    } else if p.paths.is_empty() {
+                        println!("No protected folders.");
+                    }
+                    if !cli.json {
+                        for x in &p.paths {
+                            println!("{}", x.display());
+                        }
+                    }
+                }
+                ProtectCmd::Add { folder } => {
+                    if let Err(e) = add_protected(&mut p, folder) {
+                        fail(&e);
+                    }
+                    if let Err(e) = save_protected(&file, &p) {
+                        fail(&format!("could not save: {e}"));
+                    }
+                    println!("Protected: {}", folder.display());
+                }
+                ProtectCmd::Remove { folder } => {
+                    remove_protected(&mut p, folder);
+                    if let Err(e) = save_protected(&file, &p) {
+                        fail(&format!("could not save: {e}"));
+                    }
+                    println!("No longer protected: {}", folder.display());
+                }
+            }
+        }
         Cmd::Tidy { paths } => {
             let roots = check_paths(paths);
             let ctl = Arc::new(ScanControl::new());
@@ -595,8 +863,15 @@ fn run_tools(cli: &Cli) {
                     c.cancel();
                 });
             }
+            let prot = protected_or_stop(cli);
             let rep = match find_tidy(&roots, &ctl) {
-                Ok(r) => r,
+                Ok(mut r) => {
+                    r.items.retain(|i| !prot.covers(&i.path));
+                    r.empty_folders = r.items.iter().filter(|i| i.kind == TidyKind::EmptyFolder).count();
+                    r.zero_byte_files = r.items.iter().filter(|i| i.kind == TidyKind::ZeroByteFile).count();
+                    r.broken_links = r.items.iter().filter(|i| i.kind == TidyKind::BrokenLink).count();
+                    r
+                }
                 Err(e) if e == "cancelled" => {
                     eprintln!("Cancelled. Nothing was changed.");
                     std::process::exit(130);
@@ -691,7 +966,7 @@ fn agoline(mtime: i64, now: i64) -> String {
     }
 }
 
-fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
+fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool, prot: &Protected) {
     let path = file.unwrap_or_else(rules_file_path);
     match action {
         RulesCmd::Init => {
@@ -727,7 +1002,7 @@ fn run_rules(action: &RulesCmd, file: Option<PathBuf>, json: bool) {
                 std::process::exit(1);
             });
             let files = list_watched_files(&set);
-            let plan = plan_rules(&set, &files, now_unix());
+            let plan = plan_rules_protected(&set, &files, now_unix(), prot);
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan).unwrap());
                 if !matches!(action, RulesCmd::Apply { .. }) {
@@ -804,7 +1079,7 @@ fn show_dupes(d: &DupeReport, hide_noise: bool) {
     println!();
 }
 
-fn run_archive(roots: &[PathBuf], to: Option<PathBuf>, yes: bool, files: &[PathBuf], json: bool) {
+fn run_archive(roots: &[PathBuf], to: Option<PathBuf>, yes: bool, files: &[PathBuf], json: bool, prot: &Protected) {
     let roots = check_paths(roots);
     let archive = to.unwrap_or_else(|| roots[0].join("_Archive"));
     let archive = canonical_or_self(&archive);
@@ -812,7 +1087,7 @@ fn run_archive(roots: &[PathBuf], to: Option<PathBuf>, yes: bool, files: &[PathB
         eprintln!("error: list the files to archive (absolute paths).");
         std::process::exit(2);
     }
-    let plan = plan_archive(files, &roots, &archive);
+    let plan = plan_archive_protected(files, &roots, &archive, prot);
     if json && !yes {
         println!("{}", serde_json::to_string_pretty(&plan).unwrap());
         return;
@@ -934,14 +1209,18 @@ fn main() {
             | Cmd::Rebuildable { .. }
             | Cmd::Tidy { .. }
             | Cmd::DiskMap { .. }
+            | Cmd::Report { .. }
+            | Cmd::Old { .. }
+            | Cmd::CheckArchive { .. }
+            | Cmd::Protect { .. }
     ) {
         return run_tools(&cli);
     }
 
     // Commands that do not scan.
     match &cli.cmd {
-        Cmd::Rules { action, file } => return run_rules(action, file.clone(), cli.json),
-        Cmd::Archive { root, to, yes, files } => return run_archive(root, to.clone(), *yes, files, cli.json),
+        Cmd::Rules { action, file } => return run_rules(action, file.clone(), cli.json, &protected_or_stop(&cli)),
+        Cmd::Archive { root, to, yes, files } => return run_archive(root, to.clone(), *yes, files, cli.json, &protected_or_stop(&cli)),
         Cmd::Batches { archive } => {
             let b = list_batches(archive);
             if cli.json {
@@ -1003,7 +1282,7 @@ fn main() {
     let stop_progress = start_progress(Arc::clone(&ctl), show_progress);
 
     let t = Instant::now();
-    let w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
+    let mut w = match walk_with(&roots, &ScanOptions::default(), &ctl) {
         Ok(w) => w,
         Err(_) => {
             stop_progress();
@@ -1011,6 +1290,7 @@ fn main() {
             std::process::exit(130);
         }
     };
+    protected_or_stop(&cli).filter_walk(&mut w);
     let walk_ms = t.elapsed().as_millis();
 
     let is_scan = matches!(cli.cmd, Cmd::Scan { .. });
@@ -1048,7 +1328,12 @@ fn main() {
         (Cmd::Scan { .. }, Some(d)) => Some(find_duplicate_folders(&w.files, d, &roots, 0.8, 3)),
         _ => None,
     };
-    let similar = want("similar").then(|| find_similar(&w.files));
+    let similar = want("similar").then(|| {
+        let mut s = find_similar(&w.files);
+        let near = find_near_names(&w.files, &s);
+        s.extend(near);
+        s
+    });
     let projects = want("projects").then(|| find_projects(&w.files, &w.git_roots));
     let secrets = want("secrets").then(|| find_secret_names(&w.files));
     if let Err(e) = cache.flush() {

@@ -10,3 +10,4 @@ pub(crate) mod rules;
 pub(crate) mod scan;
 pub(crate) mod search;
 pub(crate) mod settings;
+pub(crate) mod tools;

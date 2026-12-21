@@ -49,6 +49,15 @@ fn app() -> tauri::App<MockRuntime> {
             whats_new_seen,
             scan_history,
             export_report,
+            protected_get,
+            protected_add_pick,
+            protected_remove,
+            old_files_find,
+            archive_check_run,
+            rule_try,
+            settings_export,
+            settings_import,
+            portable_status,
             settings_set_summary,
             settings_set_secret_scan,
             secret_check,
@@ -112,6 +121,7 @@ fn write(dir: &std::path::Path, rel: &str, data: &[u8]) {
 
 #[test]
 fn scan_returns_every_field_the_ui_reads() {
+    let (_g, _d0, _r0) = data_env();
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "a/one.txt", b"identical");
     write(d.path(), "b/two.txt", b"identical");
@@ -130,6 +140,7 @@ fn scan_returns_every_field_the_ui_reads() {
 
 #[test]
 fn hub_commands_only_act_on_projects_from_the_last_scan() {
+    let (_g, _d0, _r0) = data_env();
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "proj/package.json", b"{}");
     write(d.path(), "proj/src/a.js", b"x");
@@ -690,6 +701,7 @@ fn registered_names(list: &str) -> Vec<&str> {
 
 #[test]
 fn the_registered_command_names_are_read_the_same_with_windows_or_unix_line_endings() {
+    let (_g, _d0, _r0) = data_env();
     let unix = "scan, scan_progress,\n    rules_get, rules_apply\n";
     let windows = "scan, scan_progress,\r\n    rules_get, rules_apply\r\n";
     assert_eq!(registered_names(unix), registered_names(windows));
@@ -712,6 +724,7 @@ fn program_sources() -> Vec<(&'static str, &'static str)> {
         ("commands/pins.rs", include_str!("commands/pins.rs")),
         ("commands/profiles.rs", include_str!("commands/profiles.rs")),
         ("commands/reports.rs", include_str!("commands/reports.rs")),
+        ("commands/tools.rs", include_str!("commands/tools.rs")),
         ("dropzone.rs", include_str!("dropzone.rs")),
         ("commands/rules.rs", include_str!("commands/rules.rs")),
         ("commands/scan.rs", include_str!("commands/scan.rs")),
@@ -1471,6 +1484,7 @@ fn the_scheduler_does_not_start_a_scan_while_another_one_is_running_even_if_it_i
 
 #[test]
 fn scan_rejects_empty_and_missing_folders_with_readable_errors() {
+    let (_g, _d0, _r0) = data_env();
     let app = app();
     let e = call(&app, "scan", json!({ "paths": [] })).unwrap_err();
     assert!(e.to_string().contains("at least one folder"), "{e}");
@@ -1487,6 +1501,7 @@ fn progress_is_null_when_idle_and_cancel_is_harmless() {
 
 #[test]
 fn a_second_scan_slot_is_refused_and_slot_is_freed_afterwards() {
+    let (_g, _d0, _r0) = data_env();
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "x.txt", b"x");
     let app = app();
@@ -1537,6 +1552,7 @@ fn archive_preview_execute_history_undo_round_trip_through_ipc() {
 
 #[test]
 fn archive_refuses_files_outside_the_chosen_folders() {
+    let (_g, _d, _r) = data_env();
     let inside = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     write(outside.path(), "secret.txt", b"keep me");
@@ -1549,6 +1565,7 @@ fn archive_refuses_files_outside_the_chosen_folders() {
 
 #[test]
 fn file_times_reports_mtimes_only_inside_the_chosen_folders() {
+    let (_g, _d0, _r0) = data_env();
     let inside = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     write(inside.path(), "a.txt", b"a");
@@ -2157,4 +2174,196 @@ fn installing_needs_the_version_the_user_was_shown() {
     app.manage(UpdaterOn);
     assert!(call(&app, "update_install", json!({})).is_err(), "no version: refused before anything happens");
     assert!(call(&app, "update_install", json!({ "version": null })).is_err());
+}
+
+// ---------------------------------------------------------------- protected folders, old files, archive check, trial, settings file
+
+fn pick(path: &std::path::Path, f: impl FnOnce() -> Result<Value, Value>) -> Result<Value, Value> {
+    std::env::set_var("NEXUS_PICK_FOR_TESTS", path);
+    let r = f();
+    std::env::remove_var("NEXUS_PICK_FOR_TESTS");
+    r
+}
+
+#[test]
+fn a_protected_folder_is_left_out_of_scans_archiving_and_rules() {
+    let (_g, d, root0) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "open/a.txt", b"aaaa");
+    write(&root, "private/b.txt", b"bbbb");
+    write(&root, "dl/x.pdf", b"pdf");
+    let app = app();
+    assert_eq!(call(&app, "protected_get", json!({})).unwrap(), json!([]));
+    let r = pick(&root.join("private"), || call(&app, "protected_add_pick", json!({}))).unwrap();
+    assert_eq!(r.as_array().unwrap().len(), 1);
+    assert_eq!(r[0]["exists"], true);
+
+    let rep = scanned(&app, &root);
+    assert_eq!(rep["files_scanned"], 2, "a.txt and x.pdf only: {rep}");
+    assert_eq!(rep["protected_left_out"], 1);
+    // Archiving a file the scan never listed is refused anyway, and a protected path named directly too.
+    let plan = call(&app, "archive_preview", json!({ "files": [root.join("private/b.txt")], "roots": [&root] })).unwrap();
+    assert_eq!(plan["moves"].as_array().unwrap().len(), 0);
+    assert!(plan["rejected"][0]["reason"].as_str().unwrap().contains("protected"), "{plan}");
+
+    // Rules: a protected watch folder yields no moves.
+    call(&app, "rules_save", json!({ "rules": [pdf_rule(&root.join("dl"), &root0.join("out"), true)] })).unwrap();
+    assert_eq!(call(&app, "rules_preview", json!({})).unwrap()["moves"].as_array().unwrap().len(), 1);
+    pick(&root.join("dl"), || call(&app, "protected_add_pick", json!({}))).unwrap();
+    let p = call(&app, "rules_preview", json!({})).unwrap();
+    assert_eq!(p["moves"].as_array().unwrap().len(), 0, "{p}");
+    assert!(call(&app, "rules_apply", json!({})).is_err(), "nothing to move");
+    assert!(root.join("dl/x.pdf").exists());
+
+    // Removing it makes it normal again; a path that is not on the list removes nothing.
+    call(&app, "protected_remove", json!({ "path": "/not/on/the/list" })).unwrap();
+    assert_eq!(call(&app, "protected_get", json!({})).unwrap().as_array().unwrap().len(), 2);
+    call(&app, "protected_remove", json!({ "path": root.join("dl") })).unwrap();
+    assert_eq!(call(&app, "rules_preview", json!({})).unwrap()["moves"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_damaged_protected_list_stops_everything_and_is_never_overwritten() {
+    let (_g, d, _r) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "private/b.txt", b"bbbb");
+    let app = app();
+    let file = crate::paths::protected_path();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{ damaged").unwrap();
+    let show = |r: Result<Value, Value>| r.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(show(call(&app, "scan", json!({ "paths": [&root] }))).contains("protected"), "a scan must refuse");
+    assert!(call(&app, "archive_preview", json!({ "files": [root.join("private/b.txt")], "roots": [&root] })).is_err());
+    assert!(call(&app, "rules_preview", json!({})).is_err());
+    assert!(pick(&root.join("private"), || call(&app, "protected_add_pick", json!({}))).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ damaged", "the damaged file is left exactly as it was");
+    assert!(root.join("private/b.txt").exists());
+}
+
+#[test]
+fn choosing_nothing_or_a_missing_folder_protects_nothing() {
+    let (_g, d, _r) = data_env();
+    let app = app();
+    let r = pick(std::path::Path::new("cancel"), || call(&app, "protected_add_pick", json!({}))).unwrap();
+    assert_eq!(r, json!([]));
+    let gone = nexus_core::canonicalize(d.path()).unwrap().join("nope");
+    assert!(pick(&gone, || call(&app, "protected_add_pick", json!({}))).is_err());
+    assert_eq!(call(&app, "protected_get", json!({})).unwrap(), json!([]));
+}
+
+#[test]
+fn old_big_files_come_only_from_the_last_scan_and_the_limits_are_safe() {
+    let (_g, d, _r) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "new.bin", &vec![1u8; 2 * 1024 * 1024]);
+    write(&root, "old.bin", &vec![2u8; 3 * 1024 * 1024]);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(800 * 86_400);
+    std::fs::File::options().write(true).open(root.join("old.bin")).unwrap().set_modified(long_ago).unwrap();
+    let app = app();
+    assert!(call(&app, "old_files_find", json!({})).unwrap_err().to_string().contains("Scan some folders first"));
+    scanned(&app, &root);
+    let r = call(&app, "old_files_find", json!({ "minMb": 1, "minDays": 365 })).unwrap();
+    assert_eq!(r["total"], 1, "{r}");
+    assert!(r["files"][0]["path"].as_str().unwrap().ends_with("old.bin"));
+    assert!(r["files"][0]["age_days"].as_u64().unwrap() >= 799);
+    // silly limits do not crash or overflow
+    for body in [json!({ "minMb": u64::MAX, "minDays": u64::MAX }), json!({ "minMb": 0, "minDays": 0 }), json!({})] {
+        call(&app, "old_files_find", body).unwrap();
+    }
+}
+
+#[test]
+fn the_archive_check_runs_through_the_app_and_finds_a_changed_file() {
+    let (_g, d, _r) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "a.txt", b"hello");
+    let app = app();
+    scanned(&app, &root);
+    call(&app, "archive_execute", json!({ "files": [root.join("a.txt")], "roots": [&root] })).unwrap();
+    let r = call(&app, "archive_check_run", json!({})).unwrap();
+    assert_eq!((r["files"].as_u64(), r["ok"].as_u64()), (Some(1), Some(1)), "{r}");
+    let batches = call(&app, "archive_batches", json!({})).unwrap();
+    let archived = std::path::PathBuf::from(batches[0]["moves"][0]["to"].as_str().unwrap());
+    std::fs::write(&archived, b"HELLO").unwrap();
+    let r = call(&app, "archive_check_run", json!({})).unwrap();
+    assert_eq!(r["changed"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(std::fs::read(&archived).unwrap(), b"HELLO", "a check never repairs, moves or deletes");
+}
+
+#[test]
+fn trying_a_rule_shows_what_it_would_move_without_saving_or_moving() {
+    let (_g, d, root0) = data_env();
+    let root = nexus_core::canonicalize(d.path()).unwrap().join("scan");
+    write(&root, "dl/a.pdf", b"pdf");
+    let app = app();
+    let p = call(&app, "rule_try", json!({ "rule": pdf_rule(&root.join("dl"), &root0.join("out"), false) })).unwrap();
+    assert_eq!(p["moves"].as_array().unwrap().len(), 1, "{p}");
+    assert!(root.join("dl/a.pdf").exists());
+    assert_eq!(call(&app, "rules_get", json!({})).unwrap()["rules"], json!([]), "a trial saves nothing");
+    // a rule that matches every file is reported, not run
+    let mut bad = pdf_rule(&root.join("dl"), &root0.join("out"), false);
+    bad["extensions"] = json!([]);
+    let p = call(&app, "rule_try", json!({ "rule": bad })).unwrap();
+    assert!(!p["rule_errors"].as_array().unwrap().is_empty());
+    assert_eq!(p["moves"].as_array().unwrap().len(), 0);
+    // unknown fields in the rule are refused at the door
+    let mut extra = pdf_rule(&root.join("dl"), &root0.join("out"), false);
+    extra["delete_after"] = json!(true);
+    assert!(call(&app, "rule_try", json!({ "rule": extra })).is_err());
+}
+
+fn file_for(path: &std::path::Path, f: impl FnOnce() -> Result<Value, Value>) -> Result<Value, Value> {
+    std::env::set_var("NEXUS_FILE_FOR_TESTS", path);
+    let r = f();
+    std::env::remove_var("NEXUS_FILE_FOR_TESTS");
+    r
+}
+
+#[test]
+fn settings_can_be_saved_to_a_file_and_loaded_but_never_switch_on_consent() {
+    let (_g, d, root0) = data_env();
+    let base = nexus_core::canonicalize(d.path()).unwrap();
+    write(&base, "dl/a.pdf", b"x");
+    let app = app();
+    call(&app, "rules_save", json!({ "rules": [pdf_rule(&base.join("dl"), &base.join("out"), true)] })).unwrap();
+    call(&app, "settings_set_update_channel", json!({ "channel": "stable" })).unwrap();
+    std::env::set_var("NEXUS_CONFIRM_FOR_TESTS", "yes");
+    call(&app, "settings_set_secret_scan", json!({ "enabled": true })).unwrap();
+    std::env::remove_var("NEXUS_CONFIRM_FOR_TESTS");
+
+    let out = root0.join("saved");
+    let r = file_for(&out.join("mine"), || call(&app, "settings_export", json!({}))).unwrap();
+    let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
+    assert_eq!(path.file_name().unwrap(), "mine.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("secret_scan") && !text.contains("weekly_summary"), "{text}");
+
+    // A fresh computer: nothing there, then load the file.
+    std::fs::remove_file(rules_path()).unwrap();
+    call(&app, "settings_set_secret_scan", json!({ "enabled": false })).unwrap();
+    call(&app, "settings_set_update_channel", json!({ "channel": "beta" })).unwrap();
+    let r = file_for(&path, || call(&app, "settings_import", json!({}))).unwrap();
+    assert_eq!(r["report"]["rules_added"], 1, "{r}");
+    let rules = call(&app, "rules_get", json!({})).unwrap();
+    assert_eq!(rules["rules"][0]["enabled"], false, "imported rules arrive off");
+    let s = call(&app, "settings_get", json!({})).unwrap();
+    assert_eq!(s["update_channel"], "stable");
+    assert_eq!(s["secret_scan_enabled"], false, "a file never switches the secret check on");
+
+    // Loading the same file again changes nothing; a cancelled dialog and a bad file change nothing.
+    let again = file_for(&path, || call(&app, "settings_import", json!({}))).unwrap();
+    assert_eq!(again["report"]["rules_added"], 0);
+    assert!(file_for(std::path::Path::new("cancel"), || call(&app, "settings_import", json!({}))).unwrap()["report"].is_null());
+    let junk = root0.join("junk.json");
+    std::fs::write(&junk, b"{ nope").unwrap();
+    assert!(file_for(&junk, || call(&app, "settings_import", json!({}))).is_err());
+    let evil = root0.join("evil.json");
+    std::fs::write(&evil, br#"{"nexus_bundle":1,"settings":{"secret_scan_enabled":true}}"#).unwrap();
+    assert!(file_for(&evil, || call(&app, "settings_import", json!({}))).is_err());
+    assert_eq!(call(&app, "settings_get", json!({})).unwrap()["secret_scan_enabled"], false);
+}
+
+#[test]
+fn portable_status_is_off_in_a_normal_run() {
+    assert!(call(&app(), "portable_status", json!({})).unwrap().is_null());
 }

@@ -142,6 +142,11 @@ fn project_dirs(files: &[FileEntry]) -> HashSet<PathBuf> {
         .collect()
 }
 
+/// Everything wrong with one rule (empty = fine). The same checks planning uses.
+pub fn rule_problems(rule: &Rule) -> Vec<String> {
+    validate(rule)
+}
+
 fn validate(rule: &Rule) -> Vec<String> {
     let mut e = Vec::new();
     if rule.name.trim().is_empty() {

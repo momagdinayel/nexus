@@ -68,6 +68,15 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
     finally { setBusy(false); }
   }
 
+  // Tries ONE rule, even while it is off. Shows what it would move; saves nothing and moves nothing.
+  const [trial, setTrial] = useState<{ name: string; plan: RulePlan } | null>(null);
+  async function tryOne(r: Rule) {
+    setBusy(true); setErr(null); setMsg(null);
+    try { setTrial({ name: r.name, plan: await invoke<RulePlan>("rule_try", { rule: r }) }); }
+    catch (e) { setErr(tb(String(e).replace(/^Error:\s*/, ""))); }
+    finally { setBusy(false); }
+  }
+
   async function apply() {
     setBusy(true); setErr(null);
     try {
@@ -138,6 +147,7 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
               <input type="checkbox" checked={r.enabled} onChange={(e) => persist(state.rules.map((x, j) => (j === i ? { ...x, enabled: e.target.checked } : x)))} />
               {tb(r.name)}
             </label>
+            <button className="link" onClick={() => tryOne(r)} disabled={busy} aria-label={t("Try it on rule {name}", { name: r.name })}>{t("Try it")}</button>
             <button className="link" onClick={() => open(i, { ...r })}>{t("Edit")}</button>
             <button className="link" onClick={() => persist(state.rules.filter((_, j) => j !== i))}>{t("Remove")}</button>
           </div>
@@ -152,6 +162,21 @@ export function RulesTab({ onChanged }: { onChanged: () => void }) {
           </div>
         </div>
       ))}
+
+      {trial && (
+        <div className="card" role="region" aria-label={t("Trial of {name}", { name: trial.name })}>
+          <div className="card-h">{t("Trial of “{name}”: {files}, {size}. Nothing has moved.", { name: trial.name, files: tp("{n} file|{n} files", trial.plan.moves.length), size: human(trial.plan.total_bytes) })}</div>
+          {trial.plan.rule_errors.map((e) => <div key={e} className="warn">{tb(e)}</div>)}
+          {trial.plan.moves.slice(0, 200).map((m) => (
+            <div key={m.from} className="mono path" title={`${m.from} → ${m.to}`}>{short(m.from)} → {short(m.to)}</div>
+          ))}
+          {trial.plan.moves.length > 200 && <p className="muted">{t("…and {n} more", { n: trial.plan.moves.length - 200 })}</p>}
+          {trial.plan.skipped.slice(0, 50).map((s) => <div key={s.path} className="mono path warn" title={s.path}>{t("Skipped {path}: {why}", { path: short(s.path), why: tb(s.reason) })}</div>)}
+          {trial.plan.moves.length === 0 && trial.plan.rule_errors.length === 0 && <p className="muted">{t("Nothing matches right now.")}</p>}
+          <p className="muted">{t("A trial works even while the rule is off. To actually move files, switch the rule on and use Preview.")}</p>
+          <div className="row end"><button onClick={() => setTrial(null)}>{t("Close")}</button></div>
+        </div>
+      )}
 
       {plan && (
         <div className="card">

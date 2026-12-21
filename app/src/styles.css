@@ -272,3 +272,11 @@ input.num { width: 5.5em; text-align: end; font-variant-numeric: tabular-nums; }
 .setting.channel { border: 0; padding: 0; margin: 10px 0 0; }
 .setting.channel label { display: block; margin: 4px 0; }
 .setting.channel legend { padding: 0; }
+
+/* Text size: the whole page is scaled (many sizes here are fixed pixels, so the body size alone would change little). */
+:root[data-size="large"] { zoom: 1.15; }
+:root[data-size="larger"] { zoom: 1.3; }
+.size-btn { white-space: nowrap; }
+.field.inline { display: inline-flex; align-items: center; gap: 6px; }
+.field.inline input { width: 7em; }
+.check-box, .protected-box, .settings-file { margin: 16px 0; }

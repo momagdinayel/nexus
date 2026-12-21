@@ -18,9 +18,9 @@ pub(crate) fn trusted_roots(claimed: Vec<String>, last: &LastScan) -> Vec<PathBu
 
 /// Preview only: touches nothing.
 #[tauri::command]
-pub(crate) fn archive_preview(files: Vec<String>, roots: Vec<String>, last: tauri::State<'_, LastScan>) -> ArchivePlan {
+pub(crate) fn archive_preview(files: Vec<String>, roots: Vec<String>, last: tauri::State<'_, LastScan>) -> Result<ArchivePlan, String> {
     let roots = trusted_roots(roots, &last);
-    plan_archive(&to_paths(files), &roots, &archive_root())
+    Ok(plan_archive_protected(&to_paths(files), &roots, &archive_root(), &try_load_protected(&protected_path())?))
 }
 
 /// Re-plans from scratch (never trusts a plan sent back from the UI), then moves.
@@ -29,7 +29,7 @@ pub(crate) async fn archive_execute(files: Vec<String>, roots: Vec<String>, last
     let roots = trusted_roots(roots, &last);
     tauri::async_runtime::spawn_blocking(move || {
         let archive = archive_root();
-        let plan = plan_archive(&to_paths(files), &roots, &archive);
+        let plan = plan_archive_protected(&to_paths(files), &roots, &archive, &try_load_protected(&protected_path())?);
         if plan.moves.is_empty() {
             return Err("Nothing valid to move.".to_string());
         }

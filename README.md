@@ -164,6 +164,18 @@ The footer of the app shows the version and the exact commit it was built from, 
 - **What's new** is shown once after an update.
 - **Update channel.** Settings lets you follow Stable only, or Stable and betas. When a beta is offered NEXUS says so and installing is your choice; nothing is ever installed on its own.
 
+### More tools (v0.5.4)
+
+- **Old big files.** A tab that lists big files nobody has changed for a long time (you set the size and the number of days). Tick some and they go through the normal archive preview: nothing is moved until you confirm, and everything can be undone. A file with no usable date is counted but never listed.
+- **Almost the same names.** The similar-names tab also finds typo, case and punctuation copies (`quarterly_report.docx` / `quarterly_reprot.docx`). They are not byte-identical, so they are only ever suggestions.
+- **Leave these folders alone.** Protect a folder on the Rules page: it is left out of scans and NEXUS never archives a file from it or moves one with a rule. Protecting can only make NEXUS do less.
+- **Try a rule first.** "Try it" on a rule shows what it would move and what it skips, without saving, enabling or moving anything.
+- **Check the archive.** Reads every archived file and reports any that are gone or changed since the last check (BLAKE3 fingerprints are stored under `.nexus-fingerprints` in the archive). It only reports; it never repairs or deletes.
+- **Text size.** The "Aa" button in the header cycles normal, large and larger, and is remembered. (The light, dark and system theme button was already there.)
+- **Settings file.** Save your rules, pinned and protected folders and update choice to one file, and load it on another computer. Loaded rules arrive switched off; the secret check and weekly summary are never carried over.
+- **Portable mode.** Put an empty file named `nexus-portable.txt` next to the program and NEXUS keeps its settings and history in a `nexus-data` folder beside it, so they travel on a USB stick. The archive stays wherever you set it.
+- **From the command line:** `nexus report [--kind summary|duplicates|large|folders]`, `nexus old`, `nexus check-archive`, `nexus protect list|add|remove`, `nexus settings export|import`.
+
 ### More from the command line
 
 ```bash
@@ -330,6 +342,8 @@ Ideas and bug reports are welcome as GitHub issues.
 
 - Early software: the author's own Mac is the only environment used for long periods so far.
 - Installers are unsigned, and the macOS one is Apple Silicon only.
+- Portable mode keeps settings and history next to the program, but not the archive, and it needs that folder to be writable; if it is not, NEXUS falls back to the normal location.
+- The archive check can only compare against what it recorded the first time it saw a file: damage that happened before that first check cannot be detected.
 - Sensitive-name detection is by file name only. It will miss secrets in ordinary file names and flag harmless ones.
 - Duplicate-folder detection compares whole files, so a folder that is mostly but not entirely a copy is reported with its match percentage.
 - The "keep the oldest copy" rule trusts file modified times, which copying can reset. When dates tie or are unknown, NEXUS leaves the choice to you.

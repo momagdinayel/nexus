@@ -21,6 +21,8 @@ pub(crate) struct ScanReport {
     /// Where the space is, biggest first.
     pub(crate) biggest_folders: Vec<FolderSize>,
     pub(crate) disk: DiskStatus,
+    /// Files inside protected folders that the scan did not list.
+    pub(crate) protected_left_out: usize,
 }
 
 /// A project plus what the Project Hub shows about it. Branch and remote are read from `.git`
@@ -58,7 +60,9 @@ pub(crate) fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(S
     let mut cache = HashCache::open(&cache_path()).unwrap_or_else(|_| HashCache::memory());
 
     let t = Instant::now();
-    let w = walk_with(&roots, &ScanOptions::default(), ctl).map_err(|_| "cancelled".to_string())?;
+    let mut w = walk_with(&roots, &ScanOptions::default(), ctl).map_err(|_| "cancelled".to_string())?;
+    // Folders the user marked "leave alone" are not listed, searched, compared or offered for archiving.
+    let left_out = try_load_protected(&protected_path())?.filter_walk(&mut w);
     let walk_ms = t.elapsed().as_millis();
 
     let t = Instant::now();
@@ -110,13 +114,19 @@ pub(crate) fn run_scan(roots: Vec<PathBuf>, ctl: &Arc<ScanControl>) -> Result<(S
         duplicates,
         duplicate_folders,
         roots: roots.clone(),
-        similar: find_similar(&w.files),
+        similar: {
+            let mut s = find_similar(&w.files);
+            let near = find_near_names(&w.files, &s);
+            s.extend(near);
+            s
+        },
         projects,
         repeated_projects,
         secret_name_warnings: find_secret_names(&w.files),
         changes,
         biggest_folders: biggest,
         disk,
+        protected_left_out: left_out,
     };
     let data = ScanData {
         projects: report.projects.iter().map(|p| p.project.clone()).collect(),

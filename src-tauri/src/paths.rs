@@ -43,3 +43,7 @@ pub(crate) fn settings_path() -> PathBuf {
 pub(crate) fn profiles_path() -> PathBuf {
     profiles_file(&data_root())
 }
+
+pub(crate) fn protected_path() -> PathBuf {
+    protected_file(&data_root())
+}
