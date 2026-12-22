@@ -45,6 +45,12 @@ const answers = {
   'plugin:event|listen': 1, 'plugin:event|unlisten': null, autostart_get: false,
 };
 const TABS = [["Home", null], ["True duplicates", null], ["Similar names", null], ["Projects", null], ["Sensitive names", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Find archived", "Find"], ["Rules", null], ["Archive", null], ["History", null]];
+// Tabs under "More tools" are only on the page once that button is pressed.
+async function clickTab(page, sel, opts) {
+  if (!(await page.locator(sel).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  return page.click(sel, opts);
+}
+
 const browser = await chromium.launch();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const problems = [];
@@ -64,7 +70,7 @@ for (const c of configs) {
   if (c.zoom !== 1) await page.evaluate((z) => { document.documentElement.style.zoom = String(z); }, c.zoom);
   await page.click("text=Add folder…"); await page.click("button.primary"); await page.waitForSelector(".tabs .tab");
   for (const [tab, btn] of TABS) {
-    await page.click(`.tabs .tab:has-text("${tab}")`).catch(() => {}); if (btn) await page.click(`button:has-text("${btn}")`).catch(() => {});
+    await clickTab(page, `.tabs .tab:has-text("${tab}")`).catch(() => {}); if (btn) await page.click(`button:has-text("${btn}")`).catch(() => {});
     if (tab === "Projects") await page.click('button:has-text("Check for secrets")').catch(() => {});
     await page.waitForTimeout(60);
     const r = await page.evaluate(() => {

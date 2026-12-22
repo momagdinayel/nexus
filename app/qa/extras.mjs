@@ -54,6 +54,12 @@ const TABS = [["Home", "الرئيسية", null], ["True duplicates", "النس�
 
 
 
+// Tabs under "More tools" are only on the page once that button is pressed.
+async function clickTab(page, sel, opts) {
+  if (!(await page.locator(sel).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  return page.click(sel, opts);
+}
+
 const browser = await chromium.launch();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const problems = [];
@@ -181,7 +187,7 @@ for (const lang of ["en", "ar"]) {
   // ---- the tab is remembered; nonsense falls back to Home
   {
     const { ctx, page } = await open(lang, { whats_new_get: { version: "1", show: false } });
-    await page.click(`.tabs .tab:has-text("${L.rules}")`);
+    await clickTab(page, `.tabs .tab:has-text("${L.rules}")`);
     ok((await page.evaluate(() => localStorage.getItem("nexus.tab"))) === "rules", tag("tab saved"));
     await page.reload(); await page.waitForSelector(".tabs, .home");
     ok(await page.locator(".tabs .tab.active").first().innerText().then((s) => s.includes(L.rules)), tag("reopens on the saved tab"));
@@ -237,7 +243,7 @@ for (const lang of ["en", "ar"]) {
   // ---- update channel choice (Rules tab > Settings)
   {
     const { ctx, page } = await open(lang, { whats_new_get: { version: "1", show: false }, settings_get: { secret_scan_enabled: false, weekly_summary_enabled: false, last_summary_week: null, update_channel: "beta" }, settings_set_update_channel: { secret_scan_enabled: false, weekly_summary_enabled: false, last_summary_week: null, update_channel: "stable" } });
-    await page.click(`.tabs .tab:has-text("${L.rules}")`);
+    await clickTab(page, `.tabs .tab:has-text("${L.rules}")`);
     await page.waitForSelector(".channel");
     ok((await page.locator(".channel input:checked").count()) === 1, tag("exactly one channel is chosen"));
     await page.click(`.channel label:has-text("${L.stable}")`);
@@ -251,7 +257,7 @@ for (const lang of ["en", "ar"]) {
   {
     const { ctx, page, errors } = await open(lang, { whats_new_get: { version: "1", show: false }, scan_history: HIST, export_report: { path: "/Users/me/Documents/nexus-duplicates.csv", truncated: false } });
     await scanIt(page);
-    await page.click(`.tabs .tab:has-text("${L.history}")`);
+    await clickTab(page, `.tabs .tab:has-text("${L.history}")`);
     await page.waitForSelector(".history-box");
     ok((await page.locator(".history-box li").count()) === 2, tag("two scans listed"));
     const first = await page.locator(".history-box li").first().innerText();
@@ -272,7 +278,7 @@ for (const lang of ["en", "ar"]) {
     // cancelled save window (null) shows nothing; a failure shows an alert and the buttons work again
     const { ctx, page } = await open(lang, { whats_new_get: { version: "1", show: false }, scan_history: [], export_report: null });
     await scanIt(page);
-    await page.click(`.tabs .tab:has-text("${L.history}")`);
+    await clickTab(page, `.tabs .tab:has-text("${L.history}")`);
     await page.waitForSelector(".export-bar");
     ok(await page.locator(".history-box .muted").count() >= 2, tag("empty history says so"));
     await page.locator(".export-bar button").nth(1).click();
@@ -282,7 +288,7 @@ for (const lang of ["en", "ar"]) {
     await ctx.close();
     const o = await open(lang, { whats_new_get: { version: "1", show: false }, scan_history: { __throw: "Scan some folders first." }, export_report: { __throw: "Could not save the report: disk full" } });
     await scanIt(o.page);
-    await o.page.click(`.tabs .tab:has-text("${L.history}")`);
+    await clickTab(o.page, `.tabs .tab:has-text("${L.history}")`);
     await o.page.waitForSelector(".export-bar");
     await o.page.locator(".export-bar button").first().click();
     await o.page.waitForSelector(".export-bar .warn");
@@ -292,7 +298,7 @@ for (const lang of ["en", "ar"]) {
     // hostile history rows must not crash
     const h = await open(lang, { whats_new_get: { version: "1", show: false }, scan_history: [null, 5, "x", { taken_at: "z" }, { taken_at: 1, files: NaN, bytes: Infinity, wasted: -5, files_delta: "a", bytes_delta: 1e300, wasted_delta: NaN, archived_files: -3, archived_bytes: "z" }] });
     await scanIt(h.page);
-    await h.page.click(`.tabs .tab:has-text("${L.history}")`);
+    await clickTab(h.page, `.tabs .tab:has-text("${L.history}")`);
     await h.page.waitForSelector(".history-box");
     const t = await h.page.locator(".history-box").innerText();
     ok(!/NaN|undefined|Infinity/.test(t) && h.errors.length === 0, tag("hostile history rows"), { t, e: h.errors });

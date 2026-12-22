@@ -40,6 +40,12 @@ const answers = {
   rules_get: { rules: [], error: null }, settings_get: { secret_scan_enabled: false, weekly_summary_enabled: false, last_summary_week: 0 },
   'plugin:event|listen': 1, 'plugin:event|unlisten': null, autostart_get: false,
 };
+// Tabs under "More tools" are only on the page once that button is pressed.
+async function clickTab(page, sel, opts) {
+  if (!(await page.locator(sel).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  return page.click(sel, opts);
+}
+
 const browser = await chromium.launch();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const ctx = await browser.newContext({ viewport: { width: 1100, height: 760 } });
@@ -67,14 +73,14 @@ await measure("scan shown");
 const tabs = [["True duplicates"], ["Duplicate folders"], ["Similar names"], ["Projects"], ["Sensitive names"], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Verify a copy", "Choose copy…"], ["Verify a copy", "Compare"], ["Find archived", "Find"], ["History"], ["Home"]];
 for (const [tab, button] of tabs) {
   t0 = Date.now();
-  await page.click(`.tabs .tab:has-text("${tab}")`).catch(() => {});
+  await clickTab(page, `.tabs .tab:has-text("${tab}")`).catch(() => {});
   if (tab === "Find archived") await page.fill('input[aria-label="Search archived files"]', "doc").catch(() => {});
   if (button) await page.click(`button:has-text("${button}")`).catch(() => {});
   await page.waitForTimeout(50);
   await measure(tab);
 }
 // Responsiveness: a click must be handled within a second while the largest tab is showing.
-await page.click('.tabs .tab:has-text("True duplicates")');
+await clickTab(page, '.tabs .tab:has-text("True duplicates")');
 t0 = Date.now();
 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const frameMs = Date.now() - t0;

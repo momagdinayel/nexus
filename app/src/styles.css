@@ -280,3 +280,10 @@ input.num { width: 5.5em; text-align: end; font-variant-numeric: tabular-nums; }
 .field.inline { display: inline-flex; align-items: center; gap: 6px; }
 .field.inline input { width: 7em; }
 .check-box, .protected-box, .settings-file { margin: 16px 0; }
+
+.clean-card { border: 1px solid var(--accent); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+.clean-total { font-size: 1.5rem; font-weight: 700; margin: 4px 0 10px; }
+.clean-rows { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 8px; }
+.clean-rows li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.more-btn { font-style: italic; }
+.more-tabs { margin-top: -4px; }

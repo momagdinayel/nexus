@@ -72,6 +72,10 @@ async function open(lang, extra = {}, setup = null) {
 const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const text = (page, sel) => page.locator(sel).first().innerText().catch(() => "");
 async function scanIt(page) { await page.click(".panel .row button:first-child"); await page.click("button.primary"); await page.waitForSelector(".tabs .tab"); }
+async function clickMore(page, name) {
+  if (!(await tab(page, name).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  await tab(page, name).click();
+}
 const tab = (page, name) => page.locator(".tabs .tab").filter({ hasText: new RegExp("^\\s*" + name + "\\s*\\d*\\s*$") }).first();
 
 for (const lang of ["en", "ar"]) {
@@ -82,7 +86,7 @@ for (const lang of ["en", "ar"]) {
     const { ctx, page, errors } = await open(lang);
     await scanIt(page);
     ok((await text(page, "main, body")).includes(L.left) || (await page.locator("p[role=status]").allInnerTexts()).join(" ").includes(L.left), tag("a note says files in protected folders were left out"));
-    await tab(page, lang === "en" ? "Similar names" : "أسماء متشابهة").click().catch(() => {});
+    await clickMore(page, lang === "en" ? "Similar names" : "أسماء متشابهة");
     await page.waitForSelector(".card");
     const tags = (await page.locator(".card .tag").allInnerTexts()).join("|");
     ok(tags.includes(L.near) && tags.includes(L.copies), tag("near names and versions are told apart"), tags);
@@ -90,7 +94,7 @@ for (const lang of ["en", "ar"]) {
     ok(boxes >= 4, tag("near-name files can be ticked for archiving"), boxes);
     ok((await page.locator(".card .linklike").count()) >= 2, tag("both kinds can be compared"));
 
-    await tab(page, L.oldTab).click();
+    await clickMore(page, L.oldTab);
     await page.waitForSelector(".row-item");
     ok((await calls(page, "old_files_find")).length >= 1, tag("old files are asked for on opening"));
     ok((await page.locator(".row-item").count()) === 2, tag("both old files are listed"));
@@ -111,7 +115,7 @@ for (const lang of ["en", "ar"]) {
   // ---- archive check
   {
     const { ctx, page, errors } = await open(lang);
-    await tab(page, lang === "en" ? "Archive" : "الأرشيف").click();
+    await clickMore(page, lang === "en" ? "Archive" : "الأرشيف");
     await page.waitForSelector(".check-box");
     ok(!(await calls(page, "archive_check_run")).length, tag("the archive is never read until you press the button"));
     await page.locator(".check-box button").first().click();
@@ -119,7 +123,7 @@ for (const lang of ["en", "ar"]) {
     ok((await text(page, ".check-box [role=status]")).includes(L.clean), tag("a clean check says so"), await text(page, ".check-box [role=status]"));
     await ctx.close();
     const bad = await open(lang, { archive_check_run: CHECK_BAD });
-    await tab(bad.page, lang === "en" ? "Archive" : "الأرشيف").click();
+    await clickMore(bad.page, lang === "en" ? "Archive" : "الأرشيف");
     await bad.page.locator(".check-box button").first().click();
     await bad.page.waitForSelector(".check-box [role=status]");
     const t2 = await text(bad.page, ".check-box [role=status]");
@@ -127,14 +131,14 @@ for (const lang of ["en", "ar"]) {
     ok(!/repaired by|fixed/.test(t2), tag("never claims to have repaired anything"));
     await bad.ctx.close();
     const garbage = await open(lang, { archive_check_run: { files: "x", missing: [null, 4, { path: 9 }], changed: "no", ok: NaN } });
-    await tab(garbage.page, lang === "en" ? "Archive" : "الأرشيف").click();
+    await clickMore(garbage.page, lang === "en" ? "Archive" : "الأرشيف");
     await garbage.page.locator(".check-box button").first().click();
     await garbage.page.waitForSelector(".check-box [role=status]");
     ok(garbage.errors.length === 0, tag("a garbage reply does not crash the page"), garbage.errors);
     ok(!/NaN|undefined|null/.test(await text(garbage.page, ".check-box")), tag("no NaN or undefined on screen"));
     await garbage.ctx.close();
     const failing = await open(lang, { archive_check_run: { __throw: "Another check is still running. Wait for it to finish." } });
-    await tab(failing.page, lang === "en" ? "Archive" : "الأرشيف").click();
+    await clickMore(failing.page, lang === "en" ? "Archive" : "الأرشيف");
     await failing.page.locator(".check-box button").first().click();
     await failing.page.waitForSelector(".check-box .warn");
     ok((await text(failing.page, ".check-box .warn")).length > 5, tag("a refused check shows a readable message"));
@@ -144,7 +148,7 @@ for (const lang of ["en", "ar"]) {
   // ---- rules page: try a rule, protected folders, settings file
   {
     const { ctx, page, errors } = await open(lang);
-    await tab(page, lang === "en" ? "Rules" : "القواعد").click();
+    await clickMore(page, lang === "en" ? "Rules" : "القواعد");
     await page.waitForSelector(".protected-box");
     ok((await text(page, ".protected-box")).includes(L.protect), tag("protected folders box is on the Rules page"));
     ok((await page.locator(".protected-box li").count()) === 2, tag("both protected folders are listed"));
@@ -166,26 +170,26 @@ for (const lang of ["en", "ar"]) {
     ok((await calls(page, "settings_export")).length === 1, tag("saving settings calls the backend"));
     await ctx.close();
     const imp = await open(lang, { settings_import: { path: null, report: { rules_added: 2, rules_skipped: 1, pins_added: 0, protected_added: 1, folders_missing: 3, channel_set: true } } });
-    await tab(imp.page, lang === "en" ? "Rules" : "القواعد").click();
+    await clickMore(imp.page, lang === "en" ? "Rules" : "القواعد");
     await imp.page.locator(".settings-file button", { hasText: L.load }).click();
     await imp.page.waitForSelector(".settings-file .ok");
     const line = await text(imp.page, ".settings-file .ok");
     ok(line.length > 30 && !/NaN|undefined/.test(line), tag("loading shows what was added"), line);
     await imp.ctx.close();
     const cancel = await open(lang, { settings_import: { path: null, report: null } });
-    await tab(cancel.page, lang === "en" ? "Rules" : "القواعد").click();
+    await clickMore(cancel.page, lang === "en" ? "Rules" : "القواعد");
     await cancel.page.locator(".settings-file button", { hasText: L.load }).click();
     await cancel.page.waitForTimeout(150);
     ok((await cancel.page.locator(".settings-file .ok, .settings-file .warn").count()) === 0, tag("cancelling the file window shows nothing"));
     await cancel.ctx.close();
     const bad = await open(lang, { settings_import: { __throw: "That is not a NEXUS settings file." } });
-    await tab(bad.page, lang === "en" ? "Rules" : "القواعد").click();
+    await clickMore(bad.page, lang === "en" ? "Rules" : "القواعد");
     await bad.page.locator(".settings-file button", { hasText: L.load }).click();
     await bad.page.waitForSelector(".settings-file .warn");
     ok((await text(bad.page, ".settings-file .warn")).length > 10, tag("a bad file shows a readable message"));
     await bad.ctx.close();
     const port = await open(lang, { portable_status: "/Volumes/Stick/nexus-data" });
-    await tab(port.page, lang === "en" ? "Rules" : "القواعد").click();
+    await clickMore(port.page, lang === "en" ? "Rules" : "القواعد");
     await port.page.waitForSelector(".settings-file code");
     ok((await text(port.page, ".settings-file code")).includes("nexus-data"), tag("portable mode shows where the data is"));
     await port.ctx.close();

@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import { t, tb } from "./i18n";
+import { t, tb, tp } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { useInfo, useShort } from "./InfoContext";
 import { fileManagerName } from "./appInfo";
 import { agoLabel } from "./hub";
-import { archiveLine, recentProjects, rulesLine, sanitizeHome, type HomeSummary } from "./home";
+import { archiveLine, cleanSummary, recentProjects, rulesLine, sanitizeHome, type HomeSummary } from "./home";
+import { cleanOldReport, type OldReport } from "./tools";
 import { changeLines, diskLine, type Hit, type PinView } from "./everyday";
 import { humanBytes } from "./home";
 import type { ScanReport } from "./types";
 import { asList } from "./checks";
 
-type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive";
+type Go = "rules" | "history" | "projects" | "dupes" | "hygiene" | "archive" | "old";
 const msg = (e: unknown) => tb(String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, ""));
 const nameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
@@ -25,6 +26,7 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
   const [recent, setRecent] = useState<Hit[]>([]);
   const [pins, setPins] = useState<PinView[]>([]);
   const [pinErr, setPinErr] = useState<string | null>(null);
+  const [old, setOld] = useState<OldReport | null | "loading">("loading");
   const now = Math.floor(Date.now() / 1000);
 
   // Reloaded whenever this tab opens or something that changes the numbers happened.
@@ -36,9 +38,14 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
     invoke("pins_get").then((p) => live && setPins(asList<PinView>(p))).catch(() => {});
     if (report) invoke("recent", { days: 7 }).then((r) => live && setRecent(asList<Hit>(r).slice(0, 8))).catch(() => live && setRecent([]));
     else setRecent([]);
+    if (report) {
+      setOld("loading");
+      invoke("old_files_find", { minMb: 100, minDays: 365 }).then((r) => live && setOld(cleanOldReport(r))).catch(() => live && setOld(null));
+    }
     return () => { live = false; };
   }, [refreshKey, report]);
 
+  const clean = report ? cleanSummary(report.duplicates.groups, old === "loading" ? null : old) : null;
   const rules = home ? rulesLine(home) : null;
   const projects = report ? recentProjects(report.projects, 5) : [];
   const wasted = report ? report.duplicates.groups.filter((g) => !g.noise).reduce((s, g) => s + g.wasted_bytes, 0) : 0;
@@ -62,6 +69,29 @@ export function HomeTab({ report, hasFolders, onGo, refreshKey, onRulesChanged }
 
   return (
     <div className="home">
+      <section className="clean-card" aria-labelledby="home-clean">
+        <h2 id="home-clean">{t("What you can clean")}</h2>
+        {!report && <p>{hasFolders ? t("Press Scan. NEXUS will look and tell you what is safe to tidy up.") : t("Start here: press “Add folder…”, choose a folder such as Downloads, then press Scan.")}</p>}
+        {report && old === "loading" && <p className="muted">{t("Looking…")}</p>}
+        {report && old !== "loading" && clean && clean.rows.length === 0 && <p>{t("Nothing obvious to clean. Your folders look tidy.")}</p>}
+        {report && clean && clean.rows.length > 0 && (
+          <>
+            <p className="clean-total">{t("You could free up to {size}", { size: humanBytes(clean.total) })}</p>
+            <ul className="clean-rows">
+              {clean.rows.map((r) => (
+                <li key={r.id}>
+                  <span>{r.id === "dupes"
+                    ? t("{size} in duplicate copies ({groups})", { size: humanBytes(r.bytes), groups: tp("{n} group|{n} groups", r.count) })
+                    : t("{size} in big files nobody touched for a year ({files})", { size: humanBytes(r.bytes), files: tp("{n} file|{n} files", r.count) })}</span>
+                  <button className="primary" onClick={() => onGo(r.id)}>{t("Review")}</button>
+                </li>
+              ))}
+            </ul>
+            <p className="muted">{t("Nothing is deleted. You look first, and everything can be undone.")}</p>
+          </>
+        )}
+      </section>
+
       <section aria-labelledby="home-attn">
         <h2 id="home-attn">{t("Needs your attention")}</h2>
         {failed && <p className="warn" role="alert">{t("Could not read the archive summary. Your files are not affected.")}</p>}

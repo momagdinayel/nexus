@@ -19,6 +19,7 @@ import { fileManagerName, osName, versionLabel } from "./appInfo";
 import { choiceLabel, nextChoice } from "./theme";
 import { useTextSize } from "./useTextSize";
 import { sizeLabel, nearNameTag, cleanProtectedLeftOut } from "./tools";
+import { isMainTab } from "./home";
 import { OldFilesTab, ArchiveCheckBox, ProtectedBox, SettingsFileBox } from "./ToolsUi";
 import { journalFiles, type ArchivePlan, type DupeGroup, type Journal, type Progress, type ScanReport } from "./types";
 import { KEEP_RULES, planKeepRule, type KeepRule } from "./keepRules";
@@ -360,6 +361,9 @@ export function App() {
     setPendingRule("");
   }
 
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Open on its own when you are on a tool that lives under it, so you never lose your place.
+  const moreShown = moreOpen || !isMainTab(tab);
   const pick = (next: Tab) => { setTab(next); if (next === "history") loadHistory(); };
 
   return (
@@ -457,27 +461,32 @@ export function App() {
 
           <nav className="tabs" aria-label={t("Sections")}>
             <TabBtn id="home" tab={tab} set={pick}>{t("Home")}</TabBtn>
-            {report && <>
-              <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>{t("True duplicates")}</TabBtn>
-              <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>{t("Duplicate folders")}</TabBtn>
-              <TabBtn id="similar" tab={tab} set={pick} n={report.similar.length}>{t("Similar names")}</TabBtn>
-              <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>{t("Projects")}</TabBtn>
-              <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>{t("Sensitive names")}</TabBtn>
-            </>}
-            {report && <TabBtn id="hygiene" tab={tab} set={pick}>{t("Git check")}</TabBtn>}
-            {report && <TabBtn id="backup" tab={tab} set={pick}>{t("Only here?")}</TabBtn>}
-            {report && <TabBtn id="images" tab={tab} set={pick}>{t("Pictures")}</TabBtn>}
-            {report && <TabBtn id="rebuild" tab={tab} set={pick}>{t("Rebuildable")}</TabBtn>}
-            {report && <TabBtn id="tidy" tab={tab} set={pick}>{t("Tidy up")}</TabBtn>}
+            {report && <TabBtn id="dupes" tab={tab} set={pick} n={visibleGroups.length}>{t("True duplicates")}</TabBtn>}
             {report && <TabBtn id="old" tab={tab} set={pick}>{t("Old big files")}</TabBtn>}
-            {report && <TabBtn id="diskmap" tab={tab} set={pick}>{t("Disk map")}</TabBtn>}
-            <TabBtn id="verify" tab={tab} set={pick}>{t("Verify a copy")}</TabBtn>
-            <TabBtn id="find" tab={tab} set={pick}>{t("Find archived")}</TabBtn>
-            <TabBtn id="rules" tab={tab} set={pick}>{t("Rules")}</TabBtn>
             <TabBtn id="archive" tab={tab} set={pick}>{t("Archive")}</TabBtn>
             <TabBtn id="history" tab={tab} set={pick} n={batches.length}>{t("History")}</TabBtn>
+            <button className="tab more-btn" aria-expanded={moreShown} aria-controls="more-tabs" disabled={!isMainTab(tab)} onClick={() => setMoreOpen(!moreOpen)}>
+              {moreShown ? t("Fewer tools") : t("More tools")}
+            </button>
             <input className="search" placeholder={t("Filter by path…")} aria-label={t("Filter results by path")} value={query} onChange={(e) => setQuery(e.target.value)} />
           </nav>
+          {moreShown && (
+            <nav className="tabs more-tabs" id="more-tabs" aria-label={t("More tools")}>
+              {report && <TabBtn id="folders" tab={tab} set={pick} n={report.duplicate_folders.length}>{t("Duplicate folders")}</TabBtn>}
+              {report && <TabBtn id="similar" tab={tab} set={pick} n={report.similar.length}>{t("Similar names")}</TabBtn>}
+              {report && <TabBtn id="projects" tab={tab} set={pick} n={report.projects.length}>{t("Projects")}</TabBtn>}
+              {report && <TabBtn id="secrets" tab={tab} set={pick} n={report.secret_name_warnings.length}>{t("Sensitive names")}</TabBtn>}
+              {report && <TabBtn id="hygiene" tab={tab} set={pick}>{t("Git check")}</TabBtn>}
+              {report && <TabBtn id="backup" tab={tab} set={pick}>{t("Only here?")}</TabBtn>}
+              {report && <TabBtn id="images" tab={tab} set={pick}>{t("Pictures")}</TabBtn>}
+              {report && <TabBtn id="rebuild" tab={tab} set={pick}>{t("Rebuildable")}</TabBtn>}
+              {report && <TabBtn id="tidy" tab={tab} set={pick}>{t("Tidy up")}</TabBtn>}
+              {report && <TabBtn id="diskmap" tab={tab} set={pick}>{t("Disk map")}</TabBtn>}
+              <TabBtn id="verify" tab={tab} set={pick}>{t("Verify a copy")}</TabBtn>
+              <TabBtn id="find" tab={tab} set={pick}>{t("Find archived")}</TabBtn>
+              <TabBtn id="rules" tab={tab} set={pick}>{t("Rules")}</TabBtn>
+            </nav>
+          )}
 
           <main>
             <ErrorBoundary label={N_("this tab")}>

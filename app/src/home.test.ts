@@ -68,3 +68,21 @@ describe("sanitizeHome", () => {
     expect(() => { rulesLine(sanitizeHome({})!); archiveLine(sanitizeHome({})!, 1); }).not.toThrow();
   });
 });
+
+import { cleanSummary, isMainTab, MAIN_TABS } from "./home";
+describe("cleanSummary", () => {
+  const g = (paths: string[], wasted: number, noise = false) => ({ paths, wasted_bytes: wasted, noise });
+  it("adds duplicate waste and old files, never counting a file twice", () => {
+    const s = cleanSummary([g(["/a", "/b"], 100), g(["/c", "/d"], 50, true)], { files: [{ path: "/a", size: 999 }, { path: "/z", size: 40 }] });
+    expect(s.rows).toEqual([{ id: "dupes", bytes: 100, count: 1 }, { id: "old", bytes: 40, count: 1 }]);
+    expect(s.total).toBe(140);
+  });
+  it("says nothing when there is nothing, and survives bad numbers", () => {
+    expect(cleanSummary([], null)).toEqual({ rows: [], total: 0 });
+    expect(cleanSummary([g(["/a"], NaN)], { files: [{ path: "/x", size: -5 }, { path: "/y", size: Infinity }] }).rows).toEqual([]);
+  });
+  it("keeps five main tabs", () => {
+    expect(MAIN_TABS.length).toBe(5);
+    expect(isMainTab("home") && isMainTab("history") && !isMainTab("rules") && !isMainTab("hygiene")).toBe(true);
+  });
+});

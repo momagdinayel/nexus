@@ -28,6 +28,12 @@ const COMMANDS = ["home_summary", "pins_get", "recent", "profiles_get", "setting
 const MODES = ["garbage", "num", "null", "string", "array", "listsofnull", "fail", "failnull"];
 const STEPS = [["Home", null], ["Projects", null], ["Git check", "Check all projects"], ["Only here?", "Check my projects"], ["Pictures", "Find look-alike pictures"], ["Rebuildable", "Find rebuildable folders"], ["Verify a copy", "Choose original…"], ["Verify a copy", "Choose copy…"], ["Verify a copy", "Compare"], ["Find archived", "Find"], ["Archive", null], ["History", null], ["Rules", null]];
 
+// Tabs under "More tools" are only on the page once that button is pressed.
+async function clickTab(page, sel, opts) {
+  if (!(await page.locator(sel).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  return page.click(sel, opts);
+}
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
 await page.addInitScript(({ answers, report }) => {
@@ -70,7 +76,7 @@ for (const mode of MODES) for (const cmd of COMMANDS) {
   await page.click("text=Add folder…").catch(() => {}); await page.click("button.primary").catch(() => {});
   await page.waitForTimeout(120);
   for (const [tab, btn] of STEPS) {
-    await page.click(`.tabs .tab:has-text("${tab}")`, { timeout: 600 }).catch(() => {});
+    await clickTab(page, `.tabs .tab:has-text("${tab}")`, { timeout: 600 }).catch(() => {});
     if (tab === "Find archived") await page.fill('input[aria-label="Search archived files"]', "budget").catch(() => {});
     if (btn) await page.click(`button:has-text("${btn}")`, { timeout: 400 }).catch(() => {});
     if (tab === "Projects") for (const b of ["Check for secrets", "Run the secret check", "Check changes"]) await page.click(`button:has-text("${b}")`, { timeout: 300 }).catch(() => {});

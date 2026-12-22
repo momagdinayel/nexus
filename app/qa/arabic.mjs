@@ -52,6 +52,12 @@ const TABS = [["Home", "الرئيسية", null], ["True duplicates", "النس�
   ["Rebuildable", "قابلة لإعادة البناء", ["Find rebuildable folders", "البحث عن مجلدات قابلة لإعادة البناء"]], ["Tidy up", "ترتيب", ["Find things to tidy", "البحث عمّا يحتاج إلى ترتيب"]], ["Disk map", "خريطة القرص", null],
   ["Verify a copy", "التحقق من نسخة", ["Compare", "مقارنة"]], ["Find archived", "بحث في الأرشيف", null], ["Rules", "القواعد", null], ["Archive", "الأرشيف", null], ["History", "السجل", null]];
 
+// Tabs under "More tools" are only on the page once that button is pressed.
+async function clickTab(page, sel, opts) {
+  if (!(await page.locator(sel).count())) await page.locator(".more-btn:not([disabled])").click({ timeout: 500 }).catch(() => {});
+  return page.click(sel, opts);
+}
+
 const browser = await chromium.launch();
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const problems = [];
@@ -79,7 +85,7 @@ for (const lang of ["ar", "en"]) for (const [w, h] of [[800, 520], [1100, 760], 
   await page.click(".panel .row button:first-child"); await page.click("button.primary"); await page.waitForSelector(".tabs .tab");
   for (const [en, ar, btn] of TABS) {
     const name = lang === "ar" ? ar : en;
-    await page.click(`.tabs .tab:has-text("${name}")`).catch(() => problems.push({ tag, tab: en, couldNotOpen: true }));
+    await clickTab(page, `.tabs .tab:has-text("${name}")`).catch(() => problems.push({ tag, tab: en, couldNotOpen: true }));
     if (btn) await page.click(`button:has-text("${lang === "ar" ? btn[1] : btn[0]}")`).catch(() => {});
     if (en === "Find archived") { await page.fill('input[type="text"], input:not([type])', "budget").catch(() => {}); await page.keyboard.press("Enter").catch(() => {}); }
     await page.waitForTimeout(50);
@@ -108,7 +114,7 @@ for (const lang of ["ar", "en"]) for (const [w, h] of [[800, 520], [1100, 760], 
     if (SHOTS && zoom === 1 && w === 1100) await page.screenshot({ path: `${SHOTS}/${lang}-${en.replace(/\W+/g, "_")}.png` });
   }
   // A Latin path inside an Arabic sentence must keep its own order: ~ then / then NEXUS_Archive, left to right.
-  await page.click(`.tabs .tab:has-text("${lang === "ar" ? "النسخ المكررة الفعلية" : "True duplicates"}")`).catch(() => {});
+  await clickTab(page, `.tabs .tab:has-text("${lang === "ar" ? "النسخ المكررة الفعلية" : "True duplicates"}")`).catch(() => {});
   const order = await page.evaluate(() => {
     const w = document.createTreeWalker(document.querySelector(".summary-p") || document.body, NodeFilter.SHOW_TEXT);
     let n; while ((n = w.nextNode())) { const i = n.textContent.indexOf("~/NEXUS_Archive"); if (i < 0) continue;
